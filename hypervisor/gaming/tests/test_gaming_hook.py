@@ -159,3 +159,141 @@ def test_site_value_validation():
     assert ok.search(good) and not part.search(good)
     assert part.search(good + "-part1")
     assert not ok.search("/dev/nvme9n1") and not ok.search("/dev/disk/by-id/../../nvme9n1 x")
+
+
+# --- the guest's VPN exit (GAMING_VPN_CONF): vpn_conf, the guard's VPN variant, the network hook -----------
+KEY_A, KEY_B, KEY_C = ("A" * 43 + "=", "B" * 43 + "=", "C" * 43 + "=")   # key-shaped placeholders, not keys
+VPN_ENV = ("NET=gaming-nat BR=virbr-gaming SUBNET=192.168.150 WG_IF=wg-gaming VPN_TABLE=51888 VPN_PRIO=5188 "
+           "WG_UNIT=wg-quick@wg-gaming.service VPN_STATUS=/run/gaming-vpn.status\n")
+
+
+def bash_fn(name):
+    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", SRC, re.S | re.M).group(0)
+
+
+def provider_conf(tmp_path, iface="", peer="", dns="DNS = 10.64.0.1, fc00::1", allowed="0.0.0.0/0, ::/0",
+                  endpoint="198.51.100.2:51820"):
+    f = tmp_path / "provider.conf"
+    f.write_text(f"""[Interface]
+PrivateKey = {KEY_A}
+Address = 10.66.0.2/32, fc00:bbbb::2/128
+{dns}
+{iface}
+[Peer]
+PublicKey = {KEY_B}   # comment
+AllowedIPs = {allowed}
+Endpoint = {endpoint}
+{peer}
+""")
+    return f
+
+
+def vpn_conf(mode, path):
+    return subprocess.run(["bash", "-c", VPN_ENV + bash_fn("vpn_conf") + 'vpn_conf "$1" "$2"', "-", mode, str(path)],
+                          capture_output=True, text=True, timeout=30)
+
+
+def guard(dns="", mtu=""):
+    r = subprocess.run(["bash", "-c", VPN_ENV + f"VPN_DNS={dns} VPN_MTU={mtu}\n" + bash_fn("write_guard_nft")
+                        + "write_guard_nft /dev/stdout"], capture_output=True, text=True, timeout=30, check=True)
+    return r.stdout
+
+
+def test_vpn_conf_meta_takes_the_first_ipv4_resolver():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        r = vpn_conf("meta", provider_conf(Path(d), iface="PostUp = touch /x\nTable = auto"))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["10.64.0.1", "1420", "198.51.100.2:51820", "postup,table"]
+
+
+def test_vpn_conf_render_carries_only_allow_listed_fields(tmp_path):
+    src = provider_conf(tmp_path, iface="PostUp = touch /x\nPreDown = rm -rf /\nTable = auto\nMTU = 1380\nFwMark = 7",
+                        peer=f"PresharedKey = {KEY_C}")
+    out = vpn_conf("render", src).stdout
+    assert "touch" not in out and "rm -rf" not in out and "FwMark" not in out and "fc00" not in out
+    assert "\nDNS" not in out                      # wg-quick must never set the host's resolver
+    assert "Table = off" in out and "MTU = 1380" in out
+    assert "AllowedIPs = 0.0.0.0/0\n" in out and "Address = 10.66.0.2/32\n" in out
+    assert f"PrivateKey = {KEY_A}" in out and f"PublicKey = {KEY_B}" in out and f"PresharedKey = {KEY_C}" in out
+    # only the gaming bridge looks the tunnel's table up; the rule goes away with the tunnel
+    assert "PostUp = ip -4 route replace default dev %i table 51888" in out
+    assert "PostUp = ip -4 rule add iif virbr-gaming lookup 51888 priority 5188" in out
+    assert "PreDown = ip -4 rule del iif virbr-gaming lookup 51888 priority 5188" in out
+    # every executable line is one this script wrote
+    hooks = [l for l in out.splitlines() if re.match(r"(Pre|Post)(Up|Down)", l)]
+    assert len(hooks) == 5 and all(re.match(r"(PostUp|PreDown) = (ip -4 |sysctl -qw net\.ipv4\.conf\.%i\.)", l) for l in hooks)
+
+
+@pytest.mark.parametrize("kw, reason", [
+    (dict(dns=""), "needs a 'DNS = <IPv4>' line"),
+    (dict(dns="DNS = fc00::1"), "needs a 'DNS = <IPv4>' line"),
+    (dict(allowed="10.0.0.0/8"), "must contain 0.0.0.0/0"),
+    (dict(endpoint="198.51.100.2:51820; touch /x"), "Endpoint must be host:port"),
+    (dict(endpoint="$(id):51820"), "Endpoint must be host:port"),
+    (dict(iface="MTU = 9000"), "MTU must be 1280-1500"),
+    (dict(peer="[Peer]\nPublicKey = " + KEY_C), "exactly one [Peer]"),
+    (dict(peer="[Hook]\nx = y"), "unknown section"),
+])
+def test_vpn_conf_refuses(tmp_path, kw, reason):
+    for mode in ("meta", "render"):
+        r = vpn_conf(mode, provider_conf(tmp_path, **kw))
+        assert r.returncode != 0 and reason in r.stderr and r.stdout == ""
+
+
+def test_vpn_conf_refuses_a_bad_key_without_printing_it(tmp_path):
+    f = provider_conf(tmp_path)
+    f.write_text(f.read_text().replace(KEY_A, "not-a-key $(id)"))
+    r = vpn_conf("render", f)
+    assert r.returncode != 0 and "PrivateKey is missing or not a WireGuard key" in r.stderr
+    assert "not-a-key" not in r.stderr + r.stdout
+
+
+def test_plain_guard_is_unchanged_without_vpn():
+    g = guard()
+    assert "wg-gaming" not in g and "dnat" not in g and "masquerade" not in g
+    assert 'iifname "virbr-gaming" ip daddr 192.168.150.1 udp dport 53 accept' in g
+    assert g.rstrip().endswith("}") and g.count("{") == g.count("}")
+
+
+def test_vpn_guard_has_the_kill_switch_before_any_accept():
+    g = guard(dns="10.64.0.1", mtu="1420")
+    fwd = g[g.index("chain forward"):g.index("chain dns")]
+    rules = [l.strip() for l in fwd.splitlines() if l.strip().startswith(("iifname", "oifname"))]
+    assert rules[0].startswith('iifname "virbr-gaming" oifname != "wg-gaming" counter drop')
+    # the only accept is the VPN's resolver on port 53; private ranges stay dropped after it
+    accepts = [r for r in rules if " accept" in r]
+    assert len(accepts) == 1 and "ip daddr 10.64.0.1" in accepts[0] and "th dport 53" in accepts[0]
+    assert rules.index(accepts[0]) < next(i for i, r in enumerate(rules) if "@nonpublic4" in r)
+    assert "maxseg size set 1380" in fwd                                   # MTU 1420 - 40
+    # all of the guest's DNS goes to the VPN's resolver, and the host's dnsmasq no longer answers it
+    assert 'iifname "virbr-gaming" meta l4proto { tcp, udp } th dport 53 counter dnat ip to 10.64.0.1' in g
+    assert "udp dport 53 accept" not in g and "tcp dport 53 accept" not in g
+    # nothing from the tunnel's far side reaches the host
+    inp = g[g.index("chain input"):g.index("chain forward")]
+    assert 'iifname "wg-gaming" counter drop' in inp
+    assert g.count("{") == g.count("}")
+
+
+def test_vpn_hook_acts_on_gaming_nat_only(tmp_path):
+    hook = tmp_path / "hook"
+    subprocess.run(["bash", "-c", VPN_ENV + bash_fn("write_vpn_hook") + 'write_vpn_hook "$1"', "-", str(hook)], check=True)
+    subprocess.run(["sh", "-n", str(hook)], check=True)
+    # a stub systemctl records any call: other networks and other operations must not reach it
+    stub = tmp_path / "bin"; stub.mkdir()
+    (stub / "systemctl").write_text(f"#!/bin/sh\necho \"$@\" >>{tmp_path}/calls\n"); (stub / "systemctl").chmod(0o755)
+    env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}")
+    for args in (["default", "start", "begin"], ["walter-net", "stopped", "end"], ["gaming-nat", "started", "begin"],
+                 ["gaming-nat", "port-created", "begin"]):
+        assert subprocess.run(["sh", str(hook), *args, "-"], env=env, stdin=subprocess.DEVNULL).returncode == 0
+    assert not (tmp_path / "calls").exists()
+    text = hook.read_text()
+    assert "oifname != \"wg-gaming\"" in text and text.index("nft list table") < text.index("systemctl start")
+
+
+def test_vpn_site_value_validation():
+    rx = re.search(r"\[\[ -z \$VPN_SRC \|\| \( \$VPN_SRC =~ (\S+) && ", SRC)
+    assert rx
+    ok = re.compile(rx.group(1))
+    assert ok.search("/etc/wireguard/gaming-exit.conf")
+    assert not ok.search("relative.conf") and not ok.search("/etc/wireguard/x.conf; id") and not ok.search("/etc/a b")

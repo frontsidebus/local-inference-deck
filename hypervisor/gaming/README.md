@@ -5,7 +5,7 @@ The hypervisor can lend Walter's second GPU to a gaming VM (`linux-gaming`, Bazz
 | File | Runs as | What it does |
 |---|---|---|
 | `gpu-mode` (with `game-mode` and `ai-mode` symlinks) | the operator (group `libvirt`), no sudo | switches the GPUs between the two modes below |
-| `gaming-setup.sh` | root (`sudo`), plan by default, `--apply` to change | one-time host prep: guard firewall, NAT network, disk, libvirt hook, VM definitions, the exporter's firewall |
+| `gaming-setup.sh` | root (`sudo`), plan by default, `--apply` to change | one-time host prep: guard firewall, NAT network, the optional [VPN exit](#vpn-exit-hide-the-hosts-address-optional), disk, libvirt hook, VM definitions, the exporter's firewall |
 | `gaming-exporter` (`gaming-exporter.service`) | the operator, a `systemd --user` unit | telemetry for Walter's Prometheus (see [Telemetry](#telemetry)) |
 
 All three read their site values from `~/.config/deck/site.env` (keys below). None of them sources it; each line is parsed.
@@ -39,6 +39,7 @@ Each switch restarts Walter once (chat, API and telemetry are down for a few min
 - `linux-gaming` is defined as the setup or final variant and is shut off;
 - Walter is running, and its live and saved config both match the baseline (both GPUs, full RAM);
 - GPU1 is on `vfio-pci` and `gaming-guard.service` is active;
+- with `GAMING_VPN_CONF` set, the VPN hook is installed;
 - no eval run or GPU guard is running;
 - it's outside Walter's backup window (03:25–04:45 UTC);
 - the host has at least 16 GiB `MemAvailable`;
@@ -49,7 +50,7 @@ Then it:
 2. waits up to 10 min for Walter to go idle, then shuts it down;
 3. removes GPU1 from Walter's config and lowers its RAM;
 4. starts Walter, pins it to `GAMING_HOST_CPUS`, and checks that it sees exactly GPU0 and that `coder` answers;
-5. starts `gaming-nat` and `linux-gaming`.
+5. starts `gaming-nat` and `linux-gaming`. With `GAMING_VPN_CONF` set, starting `gaming-nat` brings the tunnel up first, and the script says whether it got a handshake.
 
 **ai-mode**, from any state:
 1. shuts `linux-gaming` down cleanly, asking before a forced stop;
@@ -73,6 +74,7 @@ Rules:
   - **While it runs**, host processes (`system.slice`, `user.slice`, `init.scope`) are moved onto `GAMING_HOST_CPUS`. On release every online CPU is written back first (systemd 255 keeps the last cpuset when `AllowedCPUs` is only cleared), then the property is cleared.
   - It guards against mistakes. It is not a security boundary: group `libvirt` is root-equivalent.
 - **The `gaming_guard` nft table:** the guest on `virbr-gaming` reaches the public internet (libvirt NAT) and its own network's DHCP/DNS, nothing else: no host address, LAN, Walter, other VM networks or docker, and no IPv6. Moonlight works because the host opens the connections. `gaming-guard.service` loads it at boot; a libvirt network hook refuses to start `gaming-nat` without it.
+- **With a [VPN exit](#vpn-exit-hide-the-hosts-address-optional)**, the same table also holds the kill switch: the guest's traffic leaves through `wg-gaming` or not at all.
 - **Network and autostart:** `gaming-nat` and `linux-gaming` never autostart.
 
 ## One-time setup
@@ -101,6 +103,7 @@ Rules:
    - The steps, in order:
      - **guard:** the nft table above;
      - **network:** `gaming-nat`;
+     - **vpn:** nothing unless `GAMING_VPN_CONF` is set (see [VPN exit](#vpn-exit-hide-the-hosts-address-optional));
      - **storage:** the preallocated 160 GiB raw disk, and the ISO, copied and verified (sha256 and the pinned cosign key);
      - **packages:** `vainfo`;
      - **guests:** a longer libvirt-guests shutdown timeout;
@@ -164,6 +167,132 @@ A whole spare drive can go to the guest as a second disk (`vdb`), so games don't
    ```
    Then Steam, Settings, Storage, add `/var/mnt/games`. Enable `fstrim.timer` if it is off (`systemctl is-enabled fstrim.timer`).
 5. **Undo:** remove the key from site.env, run steps 3 again (the hook then refuses the drive, and `vm-final` drops it), and remove the guest's fstab line.
+
+## VPN exit: hide the host's address (optional)
+
+For modded games, emulators and anything else you don't want tied to your home connection. With `GAMING_VPN_CONF` set, everything the guest sends to the internet leaves through a WireGuard tunnel (`wg-gaming`) that ends on the **host**, not in the guest. Game servers, peers, mod sites and trackers see the VPN's address; your ISP sees one encrypted UDP flow to the VPN.
+
+```
+linux-gaming --virbr-gaming--> host: ip rule "iif virbr-gaming" -> table 51888 -> wg-gaming ==> VPN exit --> internet
+                               host, Walter, the edge tunnel: main table, unchanged
+Moonlight <--virbr-gaming--> Sunshine: local, never in the tunnel
+```
+
+**What enforces it** (all on the host, so a mod, a game or a compromised guest can't switch it off):
+
+- **Kill switch.** `gaming_guard` drops every packet from the guest that would leave through anything but `wg-gaming`. Tunnel down, peer dead, config removed: the guest is offline. It never falls back to the host's connection.
+- **DNS.** Every DNS query from the guest (to the bridge's dnsmasq or to a hard-coded server) is redirected to the VPN's resolver, through the tunnel. The host's resolver and your ISP's never see the guest's names.
+- **No IPv6**, as before, so there is no second path.
+- **The host is not in the tunnel.** `wg-quick` runs with `Table = off`: no routes and no DNS change on the host. Only packets arriving on `virbr-gaming` look up the tunnel's table. Nothing from the tunnel's far side reaches a host service or anything but the guest's replies.
+- **The provider's config is data.** `gaming-setup.sh` copies only the keys, the IPv4 address, the MTU and the endpoint into `/etc/wireguard/wg-gaming.conf`. A `PostUp`, `Table` or `DNS` line in the source never reaches `wg-quick`.
+- **On demand.** A libvirt network hook starts the tunnel when `gaming-nat` starts and stops it when `gaming-nat` stops (`ai-mode`). Outside game mode the host has no connection to the VPN.
+
+### What it hides, and what it doesn't
+
+| Hidden from the services the guest talks to | Not hidden |
+|---|---|
+| your public IP address and ISP | **accounts.** A Steam, Nintendo, Discord or Google account you log in to is you, VPN or not. For anything that must not link back, use an account made and only ever used behind the tunnel |
+| your location (they see the exit's) | **who rents the exit.** The VPN provider or cloud host knows the address you connect from, and who pays |
+| the guest's DNS lookups, from your ISP | the fact that you use a VPN (the exit's address shows it; your ISP sees the tunnel) |
+| | the guest's hardware as a game sees it (GPU model, CPU model, that it is a VM) |
+
+**Picking the exit.** Any WireGuard endpoint works; the config file is the only interface.
+
+- **A commercial WireGuard VPN** is the better fit for "not tied to me": the exit address is shared by many customers, and some take cash or a voucher instead of a card. Download a plain WireGuard config for one server.
+- **Your own cloud VM** (DigitalOcean, AWS, ...) gives a stable address and full control, but the address is yours alone and the account is billed to you: it hides your home address from game servers, not your identity from anyone who can ask the provider. **Never use Covenant** (the edge) for this: its address is published in DNS under your domain. Use a separate VM, ideally in a separate account. A minimal server is in [Your own exit](#your-own-exit) below.
+- Either way, cloud and VPN addresses are flagged by some services: some games, anti-cheat systems and stores refuse them or ask for extra verification. Online play with modified game files can get an account banned whatever address it comes from.
+- A SOCKS proxy is not a substitute: it carries only the programs configured to use it, usually not UDP (most game traffic), and everything else leaks.
+
+### Setup
+
+Do this in AI mode, with the VM shut off.
+
+1. **Put the WireGuard client config on the host**, root-only. It must be a full-tunnel config (`AllowedIPs = 0.0.0.0/0`) with one `[Peer]` and a `DNS = <IPv4>` line (the resolver the guest's DNS is sent to; a commercial config has one):
+   ```bash
+   sudo install -d -m 700 /etc/wireguard
+   sudo install -o root -g root -m 600 ~/Downloads/<provider>.conf /etc/wireguard/gaming-exit.conf
+   shred -u ~/Downloads/<provider>.conf
+   ```
+   Don't run `wg-quick up` on that file: as written by a provider it would route the whole host, Walter included, through the VPN.
+2. **Name it in site.env:**
+   ```
+   GAMING_VPN_CONF=/etc/wireguard/gaming-exit.conf
+   ```
+3. **Apply:** `sudo ./gaming-setup.sh guard vpn` (plan), then `sudo ./gaming-setup.sh --apply guard vpn`, then `sudo systemctl reload libvirtd`.
+   - **guard** reloads `gaming_guard` as the VPN variant (kill switch, DNS redirect).
+   - **vpn** installs `wireguard-tools` if missing, writes `/etc/wireguard/wg-gaming.conf` and the hook `/etc/libvirt/hooks/network.d/20-gaming-vpn`, then brings the tunnel up once to prove the keys and the endpoint (a handshake within 10 s) and takes it down again.
+4. **`~/bin/game-mode`.** Step 5 prints `VPN exit: wg-gaming is up: ...`, or a warning when there was no handshake (the game starts, without internet).
+
+### Verify
+
+In the guest (ssh, or a terminal in the stream):
+
+```bash
+curl -4 https://ifconfig.co          # the exit's address, not your home address
+curl -4 https://ifconfig.co/json     # its ISP ("asn_org") and country: the VPN's, not yours
+resolvectl query example.com         # answers; then run a DNS leak test in the browser: only the VPN's resolvers may show
+```
+
+On the host:
+
+```bash
+~/bin/gpu-mode status                               # guest VPN exit: wg-gaming is up ...
+sudo wg show wg-gaming                              # latest handshake under 3 minutes, transfer counters rising
+sudo nft list table inet gaming_guard               # the dnat counter rises with the guest's DNS lookups
+curl -4 https://ifconfig.co                         # the host itself: still your normal address
+```
+
+**Test the kill switch once:** while the guest runs, `sudo systemctl stop wg-quick@wg-gaming`. In the guest `curl -4 --max-time 5 https://ifconfig.co` must now time out, and the counter on `oifname != "wg-gaming"` rises. `sudo systemctl start wg-quick@wg-gaming` brings it back.
+
+### Your own exit
+
+A small VM with a public IPv4 address, UDP port 51820 open in the provider's firewall, and nothing else on it:
+
+```bash
+sudo apt install -y wireguard-tools && umask 077
+wg genkey | sudo tee /etc/wireguard/server.key | wg pubkey          # prints the server's public key
+wg genkey | tee client.key | wg pubkey                              # prints the client's public key
+sudo tee /etc/wireguard/wg0.conf >/dev/null <<EOF
+[Interface]
+Address = 10.99.0.1/24
+ListenPort = 51820
+PrivateKey = $(sudo cat /etc/wireguard/server.key)
+PostUp = sysctl -qw net.ipv4.ip_forward=1; iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o $(ip -4 route show default | awk '{print $5; exit}') -j MASQUERADE
+PostDown = iptables -t nat -D POSTROUTING -s 10.99.0.0/24 -o $(ip -4 route show default | awk '{print $5; exit}') -j MASQUERADE
+[Peer]
+PublicKey = <the client's public key>
+AllowedIPs = 10.99.0.2/32
+EOF
+sudo systemctl enable --now wg-quick@wg0
+```
+
+The client config for step 1 (then delete `client.key` from the VM):
+
+```
+[Interface]
+PrivateKey = <contents of client.key>
+Address = 10.99.0.2/32
+DNS = 9.9.9.9
+[Peer]
+PublicKey = <the server's public key>
+Endpoint = <the VM's public address>:51820
+AllowedIPs = 0.0.0.0/0
+```
+
+### Files and secrets
+
+| Name | Path | Mode | Source |
+|---|---|---|---|
+| the exit's client config (private key) | the path in `GAMING_VPN_CONF` | root:root 0600 | from the VPN provider, or written by hand; never in site.env or the repo |
+| the installed tunnel config (same key) | `/etc/wireguard/wg-gaming.conf` | root:root 0600 | written by the `vpn` step; don't edit it |
+| the hook | `/etc/libvirt/hooks/network.d/20-gaming-vpn` | root 0755 | written by the `vpn` step |
+| tunnel status for `gpu-mode` | `/run/gaming-vpn.status` | 0644 | written by the hook: `handshake` or `no-handshake` |
+
+To rotate the key or change server: replace the file in `GAMING_VPN_CONF`, then `sudo ./gaming-setup.sh --apply guard vpn` (guard too: the resolver may have changed).
+
+### Undo
+
+Remove `GAMING_VPN_CONF` from site.env, then `sudo ./gaming-setup.sh --apply vpn guard` and `sudo systemctl reload libvirtd`. The vpn step removes the tunnel config and the hook; the guard step reloads the plain table. Then delete the provider's file. Until the guard step has run, the guest stays offline.
 
 ## Telemetry
 
@@ -240,6 +369,9 @@ In AI mode, `hv_gaming_vm_running` is 0 and there are no `hv_gaming_gpu_*` lines
 | `gpu-mode status` shows the host CPUs limited in AI mode | The hook's release did not restore them (fixed in the current hook). Run `for u in system.slice user.slice init.scope; do sudo systemctl set-property --runtime $u AllowedCPUs=0-$(( $(nproc --all) - 1 )) && sudo systemctl set-property --runtime $u AllowedCPUs=; done`, then `sudo ./gaming-setup.sh --apply hook`. |
 | `gaming-setup.sh` stops: "GAMING_DATA_DISK ... has a mounted filesystem", "holds /...", or "is already used by domain ..." | The drive in `GAMING_DATA_DISK` is in use on the host or by another VM. Check the by-id name (`readlink -f` on it), unmount it and remove its fstab line, or pick the right drive. |
 | Starting `linux-gaming` fails: "hook ... block disk ... (only GAMING_DATA_DISK may be a block device)" | The VM definition has a block device that isn't `GAMING_DATA_DISK`, or the key changed and the hook is older. Re-run `gaming-setup.sh --apply hook`, reload libvirtd, then `--apply vm-final`. |
+| `game-mode` warns "VPN exit: wg-gaming is up but had NO handshake", or the guest has no internet | The tunnel has no working peer, and the kill switch keeps the guest offline. `sudo wg show wg-gaming`: no "latest handshake" means wrong keys, a wrong or unreachable endpoint, or an expired VPN account. Fix the file in `GAMING_VPN_CONF`, then `sudo ./gaming-setup.sh --apply guard vpn` (the vpn step tests the handshake). |
+| Starting `gaming-nat` fails: "gaming-vpn hook: gaming_guard has no kill switch" | `GAMING_VPN_CONF` is set but the loaded guard is the plain variant. `sudo ./gaming-setup.sh --apply guard`. |
+| Some sites or downloads stall in the guest, small requests work | A tunnel MTU problem. Add `MTU = 1380` (or lower) under `[Interface]` in the file in `GAMING_VPN_CONF`, then `--apply guard vpn`. |
 | `ai-mode` stops: "Walter's config does not match the baseline" | Restore it: `virsh -c qemu:///system define ~/vm-backups/<walter-domain>-baseline.xml`, then re-run `ai-mode`. |
 
 ## Undo
@@ -247,6 +379,7 @@ In AI mode, `hv_gaming_vm_running` is 0 and there are no `hv_gaming_gpu_*` lines
 `ai-mode` first. Then remove the exporter (see Telemetry, Rollback). Then, as root:
 - `virsh undefine --nvram linux-gaming`;
 - `virsh net-destroy gaming-nat; virsh net-undefine gaming-nat`;
+- the VPN exit, if set up: `systemctl stop wg-quick@wg-gaming; rm /etc/wireguard/wg-gaming.conf /etc/libvirt/hooks/network.d/20-gaming-vpn` and the file in `GAMING_VPN_CONF`;
 - `rm /etc/libvirt/hooks/qemu.d/10-linux-gaming /etc/libvirt/hooks/network.d/10-gaming-guard`, then `systemctl reload libvirtd`;
 - `systemctl disable --now gaming-guard.service; rm /etc/gaming-guard.nft /etc/systemd/system/gaming-guard.service`, then `systemctl daemon-reload`;
 - `rm -r ${GAMING_VMS_DIR}`.
