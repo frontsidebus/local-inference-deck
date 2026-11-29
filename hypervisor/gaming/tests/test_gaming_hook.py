@@ -297,3 +297,98 @@ def test_vpn_site_value_validation():
     ok = re.compile(rx.group(1))
     assert ok.search("/etc/wireguard/gaming-exit.conf")
     assert not ok.search("relative.conf") and not ok.search("/etc/wireguard/x.conf; id") and not ok.search("/etc/a b")
+
+
+# --- the exit's allow list (GAMING_VPN_ALLOW_CONF): gaming-vpn-allow and its place in the hook --------------
+ALLOW_SCRIPT = Path(__file__).resolve().parents[1] / "gaming-vpn-allow"
+
+
+def allow_mod():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("gaming_vpn_allow", str(ALLOW_SCRIPT))
+    spec = importlib.util.spec_from_loader("gaming_vpn_allow", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def allow_conf(tmp_path, **over):
+    v = dict(region="us-east-1", group_id="sg-0123456789abcdef0", rule_id="sgr-0123456789abcdef0", port="51820",
+             access_key_id="AKIDEXAMPLEEXAMPLE00", secret_access_key="x" * 40)
+    v.update(over)
+    f = tmp_path / "allow.conf"
+    f.write_text("# comment\n" + "".join(f"{k}={val}\n" for k, val in v.items() if val is not None))
+    return f
+
+
+def test_allow_conf_is_read_as_data(tmp_path):
+    m = allow_mod()
+    assert m.read_conf(str(allow_conf(tmp_path)))["rule_id"] == "sgr-0123456789abcdef0"
+    for over, field in ((dict(rule_id=None), "rule_id"), (dict(group_id="sg-1; id"), "group_id"),
+                        (dict(region="us-east-1.evil.example"), "region"), (dict(secret_access_key="short"), "secret_access_key")):
+        with pytest.raises(m.Refused) as e:
+            m.read_conf(str(allow_conf(tmp_path, **over)))
+        assert field in str(e.value) and "short" not in str(e.value)
+    f = allow_conf(tmp_path)
+    f.write_text(f.read_text() + "endpoint=https://evil.example\n")
+    with pytest.raises(m.Refused):
+        m.read_conf(str(f))
+
+
+@pytest.mark.parametrize("text, ok", [("8.8.8.8\n", True), ("192.168.1.5", False), ("10.0.0.1", False),
+                                      ("127.0.0.1", False), ("192.0.2.1", False), ("0.0.0.0", False),
+                                      ("8.8.8.8/0", False), ("<html>", False), ("2001:db8::1", False)])
+def test_allow_only_a_single_public_ipv4_address(text, ok):
+    m = allow_mod()
+    if ok:
+        assert m.public_v4(text) == text.strip()
+    else:
+        with pytest.raises(m.Refused):
+            m.public_v4(text)
+
+
+def test_allow_request_changes_one_rule_to_one_address(tmp_path):
+    import datetime
+    from urllib.parse import parse_qs
+    m = allow_mod()
+    conf = m.read_conf(str(allow_conf(tmp_path)))
+    q = parse_qs(m.request_body(conf, "198.51.100.7/32").decode())
+    assert q["Action"] == ["ModifySecurityGroupRules"] and q["GroupId"] == ["sg-0123456789abcdef0"]
+    assert q["SecurityGroupRule.1.SecurityGroupRuleId"] == ["sgr-0123456789abcdef0"]
+    assert q["SecurityGroupRule.1.SecurityGroupRule.CidrIpv4"] == ["198.51.100.7/32"]
+    assert q["SecurityGroupRule.1.SecurityGroupRule.IpProtocol"] == ["udp"]
+    assert q["SecurityGroupRule.1.SecurityGroupRule.FromPort"] == q["SecurityGroupRule.1.SecurityGroupRule.ToPort"] == ["51820"]
+    assert not any(k.startswith("SecurityGroupRule.2") for k in q)
+    # the request goes to the region's EC2 endpoint and nowhere else; the secret is in no header
+    host, h = m.signed_headers(conf, b"x", datetime.datetime(2026, 1, 2, 3, 4, 5))
+    assert host == "ec2.us-east-1.amazonaws.com" and "x" * 40 not in str(h)
+    assert re.fullmatch(r"AWS4-HMAC-SHA256 Credential=AKIDEXAMPLEEXAMPLE00/20260102/us-east-1/ec2/aws4_request, "
+                        r"SignedHeaders=content-type;host;x-amz-date, Signature=[0-9a-f]{64}", h["Authorization"])
+    assert m.CLOSED == "192.0.2.1/32"
+
+
+def test_allow_usage_errors_touch_nothing(tmp_path):
+    for args in ([], ["open"], ["--conf", "/nonexistent", "frobnicate"], ["--conf", "/nonexistent", "close", "extra"]):
+        assert subprocess.run([str(ALLOW_SCRIPT), *args], capture_output=True, timeout=30).returncode == 2
+    r = subprocess.run([str(ALLOW_SCRIPT), "--conf", "/nonexistent", "close"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1 and "cannot read" in r.stderr
+    r = subprocess.run([str(ALLOW_SCRIPT), "--conf", str(allow_conf(tmp_path)), "open", "10.1.2.3"], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 1 and "not a public address" in r.stderr
+
+
+def vpn_hook_text(tmp_path, allow_conf_path=""):
+    hook = tmp_path / "hook"
+    subprocess.run(["bash", "-c", VPN_ENV + f"ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow ALLOW_CONF={allow_conf_path}\n"
+                    + bash_fn("write_vpn_hook") + 'write_vpn_hook "$1"', "-", str(hook)], check=True)
+    subprocess.run(["sh", "-n", str(hook)], check=True)
+    return hook.read_text()
+
+
+def test_vpn_hook_opens_before_the_tunnel_and_closes_after_it(tmp_path):
+    t = vpn_hook_text(tmp_path, "/etc/wireguard/gaming-exit-allow.conf")
+    opened = t.index("gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf open")
+    closed = t.index("gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf close")
+    assert t.index("nft list table") < opened < t.index("systemctl start") < t.index("systemctl stop") < closed
+    assert "gaming-vpn-allow" not in vpn_hook_text(tmp_path)          # without the key the hook never calls it

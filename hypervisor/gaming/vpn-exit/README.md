@@ -9,7 +9,8 @@ Read [What it hides, and what it doesn't](../README.md#what-it-hides-and-what-it
 | Resource | Notes |
 |---|---|
 | `aws_instance.exit` | Ubuntu 24.04 arm64, `t4g.small` by default, in the default VPC. No SSH, no key pair, no IAM role; IMDSv2 only; standard CPU credits; encrypted 8 GiB root disk |
-| `aws_security_group.exit` | in: the WireGuard UDP port from `client_cidrs` (default: anywhere). Nothing else |
+| `aws_security_group.exit` and its one ingress rule | in: the WireGuard UDP port, from **one address**. It starts closed; the hypervisor opens it for itself (see [Allow list](#allow-list)). Nothing else |
+| `aws_iam_user.allow` | the hypervisor's credential for that: it may modify that one rule, nothing else. Its access key is made outside Terraform |
 | `aws_eip.exit` (+ association) | the tunnel's endpoint. It survives a replacement of the instance |
 
 **On the instance** ([user-data.sh.tftpl](user-data.sh.tftpl), run once at first boot):
@@ -19,6 +20,25 @@ Read [What it hides, and what it doesn't](../README.md#what-it-hides-and-what-it
 - WireGuard keeps no connection log, and nothing else on the instance logs the guest's traffic.
 
 There is no way to log in. To change something, change the code and apply: the instance is replaced.
+
+## Allow list
+
+The exit's port is not open to the internet. Its security group has a single ingress rule with a single source address, and the hypervisor sets it:
+
+```
+game-mode -> gaming-nat starts -> hook: gaming-vpn-allow open   (rule = this host's public address /32)
+                                  hook: wg-gaming up, handshake
+ai-mode   -> gaming-nat stops  -> hook: wg-gaming down
+                                  hook: gaming-vpn-allow close  (rule = 192.0.2.1/32, an address nobody has)
+```
+
+- **Outside game mode the exit accepts nobody**; in game mode, only the address your connection has at that moment. A new home address is picked up at the next start.
+- [`gaming-vpn-allow`](../gaming-vpn-allow) asks `https://checkip.amazonaws.com` for the host's public address (over the host's own connection, never the tunnel), refuses anything that is not a single public IPv4 address, and makes one signed call, `ec2:ModifySecurityGroupRules`. It uses the Python standard library only.
+- **The credential** is an access key of `aws_iam_user.allow`, in a root-only file on the hypervisor. Its policy names the one group and the one rule. Stolen, it can point that rule at another address (whoever holds it still needs the WireGuard key to get anything) or close it. It can't read, create or change anything else in the account.
+- Opening takes effect at once. Closing, or moving to another address, takes a few seconds.
+- Terraform creates the rule closed and ignores its address from then on (`ignore_changes`), so `terraform apply` never reopens or closes it.
+- **If your address changes during a session** the tunnel stops and the guest goes offline (the kill switch). `sudo gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf open` lets the new address in; WireGuard reconnects by itself.
+- **Without it** (no `GAMING_VPN_ALLOW_CONF`): set `client_cidr = "0.0.0.0/0"` before the first apply. WireGuard never answers a packet without a valid key, so an open port is tolerable, but then the port is visible to anyone.
 
 ## Cost
 
@@ -44,10 +64,22 @@ terraform output -raw server_public_key_command | sh         # WG_EXIT_PUBLIC_KE
 ./client-conf.sh conf ~/.config/deck/gaming-exit.key "$(terraform output -raw endpoint)" <server public key> ~/.config/deck/gaming-exit.conf
 sudo install -d -m 700 /etc/wireguard
 sudo install -o root -g root -m 600 ~/.config/deck/gaming-exit.conf /etc/wireguard/gaming-exit.conf
-shred -u ~/.config/deck/gaming-exit.conf
+# 6. the allow list's credential and config for GAMING_VPN_ALLOW_CONF (the key is printed nowhere)
+aws iam create-access-key --user-name "$(terraform output -raw allow_user)" \
+    --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text \
+  | ./client-conf.sh allow "$(terraform output -raw allow_settings)" ~/.config/deck/gaming-exit-allow.conf
+sudo install -o root -g root -m 600 ~/.config/deck/gaming-exit-allow.conf /etc/wireguard/gaming-exit-allow.conf
+shred -u ~/.config/deck/gaming-exit.conf ~/.config/deck/gaming-exit-allow.conf
 ```
 
-Then continue with [Setup](../README.md#setup), step 2 (`GAMING_VPN_CONF=/etc/wireguard/gaming-exit.conf`, `gaming-setup.sh --apply guard vpn`). Its `vpn` step proves the tunnel with a handshake.
+Then continue with [Setup](../README.md#setup), step 2, with both keys in site.env:
+
+```
+GAMING_VPN_CONF=/etc/wireguard/gaming-exit.conf
+GAMING_VPN_ALLOW_CONF=/etc/wireguard/gaming-exit-allow.conf
+```
+
+`sudo ./gaming-setup.sh --apply guard vpn` installs root's copy of `gaming-vpn-allow` (`/usr/local/sbin/`) and proves the whole path: it opens the port, waits for a handshake, and closes the port again.
 
 `client-conf.sh` puts `DNS = 9.9.9.9` in the config: the guest's DNS goes through the tunnel to that resolver, which sees the exit's address. Set `VPN_EXIT_DNS` to use another.
 
@@ -57,6 +89,7 @@ Then continue with [Setup](../README.md#setup), step 2 (`GAMING_VPN_CONF=/etc/wi
 |---|---|---|---|
 | the client's private key | `~/.config/deck/gaming-exit.key` | 0600 | made by `client-conf.sh key`; keep it to rebuild the config after the instance is replaced |
 | the client config (same key) | `/etc/wireguard/gaming-exit.conf` | root 0600 | what `GAMING_VPN_CONF` names |
+| the allow list's access key | `/etc/wireguard/gaming-exit-allow.conf` | root 0600 | what `GAMING_VPN_ALLOW_CONF` names; made by `aws iam create-access-key` and `client-conf.sh allow`. It may modify one firewall rule |
 | the server's private key | `/etc/wireguard/server.key` on the instance | root 0600 | never leaves the instance; a replaced instance makes a new one |
 | `terraform.tfvars`, `terraform.tfstate` | this directory | gitignored | no secret, but the account id and the exit's address: never commit them. The state is local: keep a copy |
 
@@ -64,6 +97,7 @@ Then continue with [Setup](../README.md#setup), step 2 (`GAMING_VPN_CONF=/etc/wi
 
 - **A new address** (the old one got flagged or blocked): `terraform apply -replace=aws_eip.exit`, then steps 5 onwards with the new endpoint, then `sudo ./gaming-setup.sh --apply guard vpn`.
 - **A new instance or new keys:** `terraform apply -replace=aws_instance.exit` (after `./client-conf.sh key` on a new key file and a new `client_public_key`, to rotate the client's key too). The server's key is new: repeat steps 4 onwards.
+- **Rotate the allow list's key:** step 6 again, `sudo ./gaming-setup.sh --apply vpn`, then delete the old key (`aws iam list-access-keys --user-name <allow_user>`, `aws iam delete-access-key ...`).
 - **Another region:** change `region`. Everything is recreated, with a new address.
 
 ## Large downloads
@@ -72,4 +106,4 @@ To keep a big game download off the transfer bill, take the VPN off for it: remo
 
 ## Destroy
 
-`terraform destroy`, after removing `GAMING_VPN_CONF` as in [Undo](../README.md#undo). Then delete `~/.config/deck/gaming-exit.key` and `/etc/wireguard/gaming-exit.conf`.
+Remove `GAMING_VPN_CONF` and `GAMING_VPN_ALLOW_CONF` as in [Undo](../README.md#undo), delete the allow user's access key (`aws iam delete-access-key`; Terraform can't delete a user that still has one), then `terraform destroy`. Then delete `~/.config/deck/gaming-exit.key`, `/etc/wireguard/gaming-exit.conf` and `/etc/wireguard/gaming-exit-allow.conf`.

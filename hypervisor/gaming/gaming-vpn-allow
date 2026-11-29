@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Open or close the VPN exit's WireGuard port for this host (see vpn-exit/README.md, Allow list).
+
+  gaming-vpn-allow --conf FILE open [ADDRESS]   allow this host's current public IPv4 address (or ADDRESS), only it
+  gaming-vpn-allow --conf FILE close            allow nobody (a documentation address no host has)
+
+The exit's security group has one ingress rule. This sets that rule's source address, with a credential
+that may modify that one rule and nothing else. The libvirt network hook written by gaming-setup.sh
+(step vpn) runs "open" before the tunnel starts and "close" after it stops, as root.
+
+FILE (root 0600) holds key=value lines: region, group_id, rule_id, port, access_key_id, secret_access_key.
+Python standard library only (no AWS CLI needed as root). The secret is never printed.
+"""
+import datetime
+import hashlib
+import hmac
+import ipaddress
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CLOSED = "192.0.2.1/32"                       # TEST-NET-1: nobody has it, so the port is closed
+CHECKIP = "https://checkip.amazonaws.com"     # answers with the address the request came from
+FIELDS = {
+    "region": r"[a-z]{2}(-[a-z]+)+-[0-9]",
+    "group_id": r"sg-[0-9a-f]{8,17}",
+    "rule_id": r"sgr-[0-9a-f]{8,17}",
+    "port": r"[0-9]{1,5}",
+    "access_key_id": r"[A-Z0-9]{16,128}",
+    "secret_access_key": r"[A-Za-z0-9/+=]{40,128}",
+}
+TIMEOUT = 8
+
+
+class Refused(Exception):
+    pass
+
+
+def read_conf(path):
+    conf = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise Refused("cannot read %s (%s)" % (path, e.strerror))
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        k, eq, v = line.partition("=")
+        if not eq or k.strip() not in FIELDS:
+            raise Refused("%s: unknown line (allowed keys: %s)" % (path, ", ".join(FIELDS)))
+        conf[k.strip()] = v.strip()
+    for k, rx in FIELDS.items():
+        if not re.fullmatch(rx, conf.get(k, "")):
+            raise Refused("%s: %s is missing or malformed" % (path, k))   # never the value
+    return conf
+
+
+def public_v4(text):
+    """The one global IPv4 address in text, or Refused. A private or reserved address is never allowed in."""
+    try:
+        ip = ipaddress.IPv4Address(text.strip())
+    except ValueError:
+        raise Refused("not an IPv4 address")
+    if not ip.is_global:
+        raise Refused("%s is not a public address" % ip)
+    return str(ip)
+
+
+def my_address():
+    try:
+        with urllib.request.urlopen(CHECKIP, timeout=TIMEOUT) as r:
+            return public_v4(r.read(64).decode("ascii", "replace"))
+    except (urllib.error.URLError, OSError) as e:
+        raise Refused("cannot learn this host's public address from %s (%s)" % (CHECKIP, getattr(e, "reason", e)))
+
+
+def request_body(conf, cidr):
+    p = "SecurityGroupRule.1."
+    return urllib.parse.urlencode({
+        "Action": "ModifySecurityGroupRules", "Version": "2016-11-15", "GroupId": conf["group_id"],
+        p + "SecurityGroupRuleId": conf["rule_id"],
+        p + "SecurityGroupRule.IpProtocol": "udp",
+        p + "SecurityGroupRule.FromPort": conf["port"], p + "SecurityGroupRule.ToPort": conf["port"],
+        p + "SecurityGroupRule.CidrIpv4": cidr,
+        p + "SecurityGroupRule.Description": "WireGuard (address set by gaming-vpn-allow)",
+    }).encode()
+
+
+def signed_headers(conf, body, now):
+    """AWS Signature Version 4 for a POST to the regional EC2 endpoint."""
+    host = "ec2.%s.amazonaws.com" % conf["region"]
+    amz, ctype = now.strftime("%Y%m%dT%H%M%SZ"), "application/x-www-form-urlencoded; charset=utf-8"
+    names = "content-type;host;x-amz-date"
+    canonical = "\n".join(["POST", "/", "", "content-type:%s\nhost:%s\nx-amz-date:%s\n" % (ctype, host, amz), names,
+                           hashlib.sha256(body).hexdigest()])
+    scope = "%s/%s/ec2/aws4_request" % (amz[:8], conf["region"])
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    key = ("AWS4" + conf["secret_access_key"]).encode()
+    for part in (amz[:8], conf["region"], "ec2", "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return host, {"Content-Type": ctype, "X-Amz-Date": amz, "Authorization":
+                  "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s"
+                  % (conf["access_key_id"], scope, names, sig)}
+
+
+def set_rule(conf, cidr):
+    body = request_body(conf, cidr)
+    host, headers = signed_headers(conf, body, datetime.datetime.now(datetime.timezone.utc))
+    req = urllib.request.Request("https://%s/" % host, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            answer = r.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        text = e.read(4096).decode("utf-8", "replace")
+        code = re.search(r"<Code>([A-Za-z0-9.]{1,64})</Code>", text)
+        raise Refused("AWS refused the change (%s, HTTP %d)" % (code.group(1) if code else "no error code", e.code))
+    except (urllib.error.URLError, OSError) as e:
+        raise Refused("cannot reach %s (%s)" % (host, getattr(e, "reason", e)))
+    if "<return>true</return>" not in answer:
+        raise Refused("AWS did not confirm the change")
+
+
+def main(argv):
+    if len(argv) < 3 or argv[0] != "--conf" or argv[2:3] not in (["open"], ["close"]) or len(argv) > 4 \
+            or (argv[2] == "close" and len(argv) > 3):
+        sys.stderr.write(__doc__)
+        return 2
+    try:
+        conf = read_conf(argv[1])
+        if argv[2] == "close":
+            set_rule(conf, CLOSED)
+            print("gaming-vpn-allow: the exit's WireGuard port is closed")
+        else:
+            ip = public_v4(argv[3]) if len(argv) == 4 else my_address()
+            set_rule(conf, ip + "/32")
+            print("gaming-vpn-allow: the exit's WireGuard port is open for %s only" % ip)
+    except Refused as e:
+        sys.stderr.write("gaming-vpn-allow: %s\n" % e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

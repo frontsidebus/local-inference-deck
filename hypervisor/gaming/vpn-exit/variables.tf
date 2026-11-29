@@ -12,10 +12,10 @@ variable "client_public_key" {
   }
 }
 
-variable "client_cidrs" {
-  description = "Who may reach the WireGuard port. Your home address as a /32 is tightest; the default is open, which WireGuard tolerates (it never answers a packet without a valid key) and which survives a change of your home address."
-  type        = list(string)
-  default     = ["0.0.0.0/0"]
+variable "client_cidr" {
+  description = "The WireGuard rule's first address only. The default is a documentation address nobody has, so the port starts closed; gaming-vpn-allow on the hypervisor then owns the rule (its current public address while the tunnel is up, closed otherwise) and Terraform ignores later changes. Without gaming-vpn-allow, set 0.0.0.0/0 here before the first apply."
+  type        = string
+  default     = "192.0.2.1/32"
 }
 
 variable "name" {

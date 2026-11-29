@@ -6,6 +6,9 @@
 #       (for terraform.tfvars: client_public_key)
 #   client-conf.sh conf KEYFILE ENDPOINT SERVER_PUBLIC_KEY OUTFILE
 #       writes the WireGuard client config that GAMING_VPN_CONF names to OUTFILE (mode 600)
+#   client-conf.sh allow "ALLOW_SETTINGS" OUTFILE   (stdin: ACCESS_KEY_ID SECRET_ACCESS_KEY)
+#       writes gaming-vpn-allow's config, the file GAMING_VPN_ALLOW_CONF names, to OUTFILE (mode 600);
+#       ALLOW_SETTINGS is Terraform's output allow_settings
 #
 # Needs only openssl (no wireguard-tools). The private key is never printed.
 set -euo pipefail
@@ -50,5 +53,15 @@ AllowedIPs = 0.0.0.0/0
 CONF
         chmod 600 "$out"
         echo "client-conf: wrote $out (mode 600)" >&2 ;;
-    *) sed -n '2,10p' "$0"; exit 2 ;;
+    allow)
+        (($# == 3)) || die 'usage: client-conf.sh allow "ALLOW_SETTINGS" OUTFILE  (stdin: ACCESS_KEY_ID SECRET_ACCESS_KEY)'
+        out=$3
+        [[ $2 =~ ^region=[a-z0-9-]+\ group_id=sg-[0-9a-f]+\ rule_id=sgr-[0-9a-f]+\ port=[0-9]+$ ]] \
+            || die "ALLOW_SETTINGS must be Terraform's output allow_settings"
+        read -r kid secret || die "stdin must be: ACCESS_KEY_ID SECRET_ACCESS_KEY"
+        [[ $kid =~ ^[A-Z0-9]{16,128}$ && $secret =~ ^[A-Za-z0-9/+=]{40,128}$ ]] || die "stdin does not hold an access key"
+        { tr ' ' '\n' <<<"$2"; printf 'access_key_id=%s\nsecret_access_key=%s\n' "$kid" "$secret"; } >"$out"
+        chmod 600 "$out"
+        echo "client-conf: wrote $out (mode 600)" >&2 ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

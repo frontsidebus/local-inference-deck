@@ -1,5 +1,4 @@
 # Copy to terraform.tfvars (gitignored) and fill in.
 region            = "us-east-1"
 client_public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" # from: ./client-conf.sh key <keyfile>
-# client_cidrs    = ["198.51.100.7/32"]                             # your home address; default: open
 # instance_type   = "t4g.small"

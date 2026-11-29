@@ -35,26 +35,58 @@ data "aws_ssm_parameter" "ubuntu" {
 
 resource "aws_security_group" "exit" {
   name_prefix = "${var.name}-"
-  description = "WireGuard in, anything out"
+  description = "WireGuard in from the allowed client only, anything out"
   vpc_id      = data.aws_vpc.default.id
 
-  ingress {
-    description = "WireGuard"
-    protocol    = "udp"
-    from_port   = var.wg_port
-    to_port     = var.wg_port
-    cidr_blocks = var.client_cidrs
-  }
-  egress {
-    description = "guest traffic and the instance updates"
-    protocol    = "-1"
-    from_port   = 0
-    to_port     = 0
-    cidr_blocks = ["0.0.0.0/0"]
-  }
   lifecycle {
     create_before_destroy = true
   }
+}
+
+# The one way in. Terraform creates this rule closed (var.client_cidr) and then leaves its address alone:
+# gaming-vpn-allow on the hypervisor sets it to the hypervisor's current public address while the tunnel
+# is up, and back to the closed placeholder when it goes down.
+resource "aws_vpc_security_group_ingress_rule" "wg" {
+  security_group_id = aws_security_group.exit.id
+  description       = "WireGuard (address set by gaming-vpn-allow)"
+  ip_protocol       = "udp"
+  from_port         = var.wg_port
+  to_port           = var.wg_port
+  cidr_ipv4         = var.client_cidr
+  lifecycle {
+    ignore_changes = [cidr_ipv4, description]
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "all" {
+  security_group_id = aws_security_group.exit.id
+  description       = "guest traffic and the instance updates"
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
+# The hypervisor's credential for that: it may modify this one rule of this one group, nothing else.
+# Its access key is made outside Terraform (README, Deploy), so no secret is in the state.
+data "aws_caller_identity" "current" {}
+
+resource "aws_iam_user" "allow" {
+  name = "${var.name}-allow"
+}
+
+resource "aws_iam_user_policy" "allow" {
+  name = "modify-wg-rule"
+  user = aws_iam_user.allow.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = "ec2:ModifySecurityGroupRules"
+      Resource = [
+        "arn:aws:ec2:${var.region}:${data.aws_caller_identity.current.account_id}:security-group/${aws_security_group.exit.id}",
+        "arn:aws:ec2:${var.region}:${data.aws_caller_identity.current.account_id}:security-group-rule/${aws_vpc_security_group_ingress_rule.wg.security_group_rule_id}",
+      ]
+    }]
+  })
 }
 
 resource "aws_instance" "exit" {
