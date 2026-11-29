@@ -199,7 +199,7 @@ Moonlight <--virbr-gaming--> Sunshine: local, never in the tunnel
 **Picking the exit.** Any WireGuard endpoint works; the config file is the only interface.
 
 - **A commercial WireGuard VPN** is the better fit for "not tied to me": the exit address is shared by many customers, and some take cash or a voucher instead of a card. Download a plain WireGuard config for one server.
-- **Your own cloud VM** (DigitalOcean, AWS, ...) gives a stable address and full control, but the address is yours alone and the account is billed to you: it hides your home address from game servers, not your identity from anyone who can ask the provider. **Never use Covenant** (the edge) for this: its address is published in DNS under your domain. Use a separate VM, ideally in a separate account. A minimal server is in [Your own exit](#your-own-exit) below.
+- **Your own cloud VM** (DigitalOcean, AWS, ...) gives a stable address and full control, but the address is yours alone and the account is billed to you: it hides your home address from game servers, not your identity from anyone who can ask the provider. **Never use Covenant** (the edge) for this: its address is published in DNS under your domain. Use a separate VM, ideally in a separate account. [vpn-exit/](vpn-exit/README.md) is Terraform for exactly that on AWS; a by-hand server is in [Your own exit](#your-own-exit) below.
 - Either way, cloud and VPN addresses are flagged by some services: some games, anti-cheat systems and stores refuse them or ask for extra verification. Online play with modified game files can get an account banned whatever address it comes from.
 - A SOCKS proxy is not a substitute: it carries only the programs configured to use it, usually not UDP (most game traffic), and everything else leaks.
 
@@ -246,7 +246,7 @@ curl -4 https://ifconfig.co                         # the host itself: still you
 
 ### Your own exit
 
-A small VM with a public IPv4 address, UDP port 51820 open in the provider's firewall, and nothing else on it:
+On AWS, use the Terraform in [vpn-exit/](vpn-exit/README.md): it builds the server below without SSH, and a helper writes the client config. By hand, anywhere else: a small VM with a public IPv4 address, UDP port 51820 open in the provider's firewall, and nothing else on it:
 
 ```bash
 sudo apt install -y wireguard-tools && umask 077

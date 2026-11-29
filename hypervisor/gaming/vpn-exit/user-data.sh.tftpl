@@ -1,0 +1,77 @@
+#!/bin/bash
+# First boot of the gaming VM's VPN exit (rendered by Terraform; holds no secret). The server's private
+# key is made here and never leaves the instance; its public key goes to the serial console on every boot.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q --no-install-recommends wireguard-tools nftables unattended-upgrades
+
+umask 077
+install -d -m 700 /etc/wireguard
+[ -s /etc/wireguard/server.key ] || wg genkey >/etc/wireguard/server.key
+wg pubkey </etc/wireguard/server.key >/etc/wireguard/server.pub
+EGRESS=$(ip -4 route show default | awk '{print $5; exit}')
+
+cat >/etc/wireguard/wg0.conf <<CONF
+[Interface]
+Address = 10.99.0.1/24
+ListenPort = ${wg_port}
+PrivateKey = $(cat /etc/wireguard/server.key)
+
+[Peer]
+PublicKey = ${client_public_key}
+AllowedIPs = 10.99.0.2/32
+CONF
+
+umask 022
+echo 'net.ipv4.ip_forward = 1' >/etc/sysctl.d/90-wg-exit.conf
+sysctl -q --system
+
+# Only WireGuard comes in; only the one peer is forwarded, only to public addresses (never the instance
+# metadata service or the VPC), and it leaves as this instance.
+cat >/etc/nftables.conf <<NFT
+#!/usr/sbin/nft -f
+flush ruleset
+table inet wg_exit {
+  set nonpublic4 {
+    type ipv4_addr; flags interval
+    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+                 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+  }
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    udp dport ${wg_port} accept
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+    ct state established,related accept
+    iifname "wg0" oifname "$EGRESS" ip saddr 10.99.0.2 ip daddr != @nonpublic4 accept
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname "$EGRESS" ip saddr 10.99.0.0/24 masquerade
+  }
+}
+NFT
+systemctl enable --now nftables
+systemctl restart nftables
+systemctl enable --now wg-quick@wg0
+
+cat >/etc/apt/apt.conf.d/20auto-upgrades <<'APT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT
+cat >/etc/apt/apt.conf.d/52-wg-exit-reboot <<'APT'
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "${reboot_time}";
+APT
+
+# The public key, on the serial console at every boot (aws ec2 get-console-output). It is not a secret.
+cat >/var/lib/cloud/scripts/per-boot/wg-exit-pubkey <<'SH'
+#!/bin/sh
+echo "WG_EXIT_PUBLIC_KEY=$(cat /etc/wireguard/server.pub)" >/dev/console
+SH
+chmod 755 /var/lib/cloud/scripts/per-boot/wg-exit-pubkey
+/var/lib/cloud/scripts/per-boot/wg-exit-pubkey
