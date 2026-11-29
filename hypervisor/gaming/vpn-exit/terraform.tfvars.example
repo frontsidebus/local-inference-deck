@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+region            = "us-east-1"
+client_public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" # from: ./client-conf.sh key <keyfile>
+# instance_type   = "t4g.small"

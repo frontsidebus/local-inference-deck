@@ -53,6 +53,9 @@ read -ra BUS <<<"$(site WALTER_GPU_BUS_IDS '00000000:05:00.0 00000000:09:00.0')"
 WALTER_MEM_GIB=$(site WALTER_MEM_GIB 80) SPLIT_MEM_GIB=$(site WALTER_SPLIT_MEM_GIB 64)
 WALTER_CPUS=$(site GAMING_HOST_CPUS 8-15,24-31)   # Walter and the host in game mode; the game gets the rest
 GUEST_IP="$(site GAMING_SUBNET 192.168.150).10"
+# The guest's VPN exit (gaming-setup.sh, step vpn). Set = the guest leaves through wg-gaming only.
+# shellcheck disable=SC2034  # VPN_HOOK is read by a chk expression in precheck
+VPN_ON=$(site GAMING_VPN_CONF '') VPN_HOOK=/etc/libvirt/hooks/network.d/20-gaming-vpn VPN_STATUS=/run/gaming-vpn.status
 BASELINE=$BK/$DOM-baseline.xml
 ((${#GPU1[@]} >= 1 && ${#BUS[@]} == 2)) || die "GAMING_GPU_PCI or WALTER_GPU_BUS_IDS malformed in $SITE"
 WALTER_SSH="$(site BACKEND_SSH_USER)@$(site BACKEND_LAN_IP)"
@@ -210,6 +213,7 @@ precheck() {
     chk "Walter's saved config matches the baseline and has ${WALTER_MEM_GIB} GiB" '[[ $(have_cfg) == "$(want_full)" && $(cfg_mem) == "$WALTER_MEM_GIB $WALTER_MEM_GIB" ]]'
     chk "GPU1 (${GPU1[*]}) is on vfio-pci" 'gpu1_on_vfio'
     chk "gaming-guard.service is active (the hooks re-check the table as root)" 'systemctl is-active -q gaming-guard.service'
+    [[ -z $VPN_ON ]] || chk "the VPN hook is installed (GAMING_VPN_CONF is set: sudo gaming-setup.sh --apply guard vpn)" '[[ -x $VPN_HOOK ]]'
     chk "no eval run or GPU guard running" '! pgrep -f "^[^ ]*python[0-9.]*( [^ ]+)* [^ ]*evals/run\.py|^[^ ]*(ba)?sh [^ ]*(evals/tools/gpu-guard|run-b-day[^ ]*)\.sh" >/dev/null'
     # shellcheck disable=SC2034  # read by the chk expression below
     now=$((10#$(date -u +%H%M)))
@@ -220,12 +224,23 @@ precheck() {
     return $fail
 }
 
+# One line on the guest's VPN exit; returns 1 when the guest is offline because of it.
+vpn_state() {
+    [[ -n $VPN_ON ]] || { echo "off (the guest uses the host's connection)"; return 0; }
+    if [[ ! -e /sys/class/net/wg-gaming ]]; then echo "wg-gaming is down (it comes up with $NET; without it the guest is offline)"; return 1; fi
+    case $(cat "$VPN_STATUS" 2>/dev/null) in
+        handshake) echo "wg-gaming is up: the guest's traffic and DNS leave through it" ;;
+        *) echo "wg-gaming is up but had NO handshake: the guest is offline (sudo wg show wg-gaming)"; return 1 ;;
+    esac
+}
+
 cmd_status() {
     step "gpu-mode status"
     say "state file: $( [[ -e $STATE ]] && tr '\n' ' ' <"$STATE" || echo 'none (AI mode)')"
     say "Walter: $(state_of "$DOM"); running hostdevs: $(have_live | tr '\n' ' ')"
     say "Walter config: $(cfg_mem | sed 's/ / GiB, current /') GiB; hostdevs: $(have_cfg | tr '\n' ' ')"
     say "$GDOM: $(state_of "$GDOM"); $NET: $("${VIRSH[@]}" net-info "$NET" 2>/dev/null | awk '/^Active:/{print $2}')"
+    say "guest VPN exit: $(vpn_state || true)"
     say "GPU1 driver: $(for d in "${GPU1[@]}"; do basename "$(readlink "/sys/bus/pci/devices/$d/driver" 2>/dev/null)"; done | tr '\n' ' ')"
     say "judge: $(systemctl --user is-active "${JUDGE_UNITS[@]}" | tr '\n' ' ')"
     say "host CPUs: $(for u in system.slice user.slice init.scope; do printf '%s=%s ' "$u" "$(cat "/sys/fs/cgroup/$u/cpuset.cpus.effective" 2>/dev/null)"; done)"
@@ -296,7 +311,13 @@ cmd_game() {
     step "5/5 start $GDOM on GPU1"
     write_state gaming-start
     gpu1_on_vfio || die "GPU1 is not on vfio-pci after Walter released it. Run ai-mode."
-    [[ $("${VIRSH[@]}" net-info "$NET" | awk '/^Active:/{print $2}') == yes ]] || "${VIRSH[@]}" net-start "$NET" >/dev/null
+    [[ $("${VIRSH[@]}" net-info "$NET" | awk '/^Active:/{print $2}') == yes ]] \
+        || "${VIRSH[@]}" net-start "$NET" >/dev/null || die "$NET did not start (the hook's reason is above). Run ai-mode."
+    local v
+    if [[ -n $VPN_ON ]]; then
+        if v=$(vpn_state); then ok "VPN exit: $v"
+        else say "WARNING: VPN exit: $v"; say "         The game still starts; it has no internet until the tunnel works."; fi
+    fi
     "${VIRSH[@]}" start "$GDOM" >/dev/null || die "$GDOM did not start (the hook's reason is above). Run ai-mode."
     wait_state "$GDOM" running 30 || die "$GDOM is not running. Run ai-mode."
     write_state "done"
