@@ -44,6 +44,9 @@
 # prints its undo.
 
 set -euo pipefail
+# Under pipefail, never end a pipeline in "grep -q" when the left side can print more than one pipe buffer
+# (nft list, virsh dumpxml): grep leaves at the first match, the writer dies of SIGPIPE, and the pipeline
+# counts as failed although the text matched. Use "grep ... >/dev/null", which reads to the end.
 
 NET=gaming-nat
 BR=virbr-gaming
@@ -238,7 +241,7 @@ data_disk_check() {
         lsblk -nrpso NAME,TYPE "$s" 2>/dev/null | awk '$2=="disk"{print $1}'; done | grep -qxF "$dev" \
         && die "GAMING_DATA_DISK ($dev) holds swap"
     for dom in $("${VIRSH[@]}" list --all --name | grep -vx linux-gaming); do
-        "${VIRSH[@]}" dumpxml --inactive "$dom" | grep -qF -e "'$DATA_DISK'" -e "'$dev'" -e "'$dev"p \
+        "${VIRSH[@]}" dumpxml --inactive "$dom" | grep -F -e "'$DATA_DISK'" -e "'$dev'" -e "'$dev"p >/dev/null \
             && die "GAMING_DATA_DISK ($dev) is already used by domain $dom"
     done
     ok "GAMING_DATA_DISK $DATA_DISK ($dev, $(lsblk -ndo SIZE "$dev" | xargs)) is a whole, unused disk"
@@ -350,7 +353,7 @@ state_of_walter_pinned() {
     echo yes
 }
 
-guard_loaded() { nft list table inet gaming_guard 2>/dev/null | grep -q -- "$BR"; }
+guard_loaded() { nft list table inet gaming_guard 2>/dev/null | grep -- "$BR" >/dev/null; }
 
 # ---------------------------------------------------------------------------------------------
 write_guard_nft() {
@@ -428,7 +431,7 @@ EOF
 # yes when the loaded guard is the variant the site values ask for (VPN kill switch present or absent)
 guard_variant_ok() {
     local ks=0
-    nft list table inet gaming_guard 2>/dev/null | grep -qF "oifname != \"$WG_IF\"" && ks=1
+    nft list table inet gaming_guard 2>/dev/null | grep -F "oifname != \"$WG_IF\"" >/dev/null && ks=1
     [[ -n $VPN_SRC ]] && ((ks)) || { [[ -z $VPN_SRC ]] && ((!ks)); }
 }
 
@@ -1203,7 +1206,7 @@ define_vm() {   # $1 = install | setup | final
     if "${VIRSH[@]}" dominfo linux-gaming >/dev/null 2>&1; then
         state=$("${VIRSH[@]}" domstate linux-gaming)
         [[ $state == "shut off" ]] || { rm -f "$xml"; die "linux-gaming is '$state': shut it down first"; }
-        if "${VIRSH[@]}" dumpxml --inactive linux-gaming | grep -q "\[$mode\]</title>" \
+        if "${VIRSH[@]}" dumpxml --inactive linux-gaming | grep "\[$mode\]</title>" >/dev/null \
            && [[ $("${VIRSH[@]}" dumpxml --inactive linux-gaming | disks_of) == "$(disks_of <"$xml")" ]]; then
             ok "linux-gaming is defined as the $mode variant"; rm -f "$xml"; return 0
         fi
@@ -1237,7 +1240,7 @@ step_vm-setup() { define_vm setup; }
 step_vm-final() { define_vm final; }
 
 # ---------------------------------------------------------------------------------------------
-exporter_loaded() { nft list table inet gaming_exporter_guard 2>/dev/null | grep -q -- "dport $EXP_PORT"; }
+exporter_loaded() { nft list table inet gaming_exporter_guard 2>/dev/null | grep -- "dport $EXP_PORT" >/dev/null; }
 
 # Renders gaming-exporter-guard.nft.tmpl to $1. Its only variables: BACKEND_LAN_IP, HYPERVISOR_BRIDGE_IP.
 write_exporter_nft() {

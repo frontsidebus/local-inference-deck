@@ -62,14 +62,11 @@ terraform init && terraform plan && terraform apply
 terraform output -raw server_public_key_command | sh         # WG_EXIT_PUBLIC_KEY=...
 # 5. the client config for GAMING_VPN_CONF
 ./client-conf.sh conf ~/.config/deck/gaming-exit.key "$(terraform output -raw endpoint)" <server public key> ~/.config/deck/gaming-exit.conf
-sudo install -d -m 700 /etc/wireguard
-sudo install -o root -g root -m 600 ~/.config/deck/gaming-exit.conf /etc/wireguard/gaming-exit.conf
-# 6. the allow list's credential and config for GAMING_VPN_ALLOW_CONF (the key is printed nowhere)
-aws iam create-access-key --user-name "$(terraform output -raw allow_user)" \
-    --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text \
-  | ./client-conf.sh allow "$(terraform output -raw allow_settings)" ~/.config/deck/gaming-exit-allow.conf
-sudo install -o root -g root -m 600 ~/.config/deck/gaming-exit-allow.conf /etc/wireguard/gaming-exit-allow.conf
-shred -u ~/.config/deck/gaming-exit.conf ~/.config/deck/gaming-exit-allow.conf
+# 6. the allow list's credential and config for GAMING_VPN_ALLOW_CONF (the key is printed nowhere).
+#    It lists the user's existing keys and asks before deleting them (an IAM user holds two at most).
+./allow-key.sh
+# 7. both configs into /etc/wireguard (root, 0600); your copies are shredded
+sudo ./install-confs.sh
 ```
 
 Then continue with [Setup](../README.md#setup), step 2, with both keys in site.env:
@@ -89,7 +86,7 @@ GAMING_VPN_ALLOW_CONF=/etc/wireguard/gaming-exit-allow.conf
 |---|---|---|---|
 | the client's private key | `~/.config/deck/gaming-exit.key` | 0600 | made by `client-conf.sh key`; keep it to rebuild the config after the instance is replaced |
 | the client config (same key) | `/etc/wireguard/gaming-exit.conf` | root 0600 | what `GAMING_VPN_CONF` names |
-| the allow list's access key | `/etc/wireguard/gaming-exit-allow.conf` | root 0600 | what `GAMING_VPN_ALLOW_CONF` names; made by `aws iam create-access-key` and `client-conf.sh allow`. It may modify one firewall rule |
+| the allow list's access key | `/etc/wireguard/gaming-exit-allow.conf` | root 0600 | what `GAMING_VPN_ALLOW_CONF` names; made by `allow-key.sh`. It may modify one firewall rule |
 | the server's private key | `/etc/wireguard/server.key` on the instance | root 0600 | never leaves the instance; a replaced instance makes a new one |
 | `terraform.tfvars`, `terraform.tfstate` | this directory | gitignored | no secret, but the account id and the exit's address: never commit them. The state is local: keep a copy |
 
@@ -97,7 +94,7 @@ GAMING_VPN_ALLOW_CONF=/etc/wireguard/gaming-exit-allow.conf
 
 - **A new address** (the old one got flagged or blocked): `terraform apply -replace=aws_eip.exit`, then steps 5 onwards with the new endpoint, then `sudo ./gaming-setup.sh --apply guard vpn`.
 - **A new instance or new keys:** `terraform apply -replace=aws_instance.exit` (after `./client-conf.sh key` on a new key file and a new `client_public_key`, to rotate the client's key too). The server's key is new: repeat steps 4 onwards.
-- **Rotate the allow list's key:** step 6 again, `sudo ./gaming-setup.sh --apply vpn`, then delete the old key (`aws iam list-access-keys --user-name <allow_user>`, `aws iam delete-access-key ...`).
+- **Rotate the allow list's key:** `./allow-key.sh` (answer `y` to delete the old key), `sudo ./install-confs.sh`, then `sudo ./gaming-setup.sh --apply vpn`.
 - **Another region:** change `region`. Everything is recreated, with a new address.
 
 ## Large downloads

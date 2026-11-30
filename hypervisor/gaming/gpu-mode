@@ -206,7 +206,7 @@ precheck() {
     chk() { if eval "$2"; then ok "$1"; else printf '  FAIL: %s\n' "$1"; fail=1; fi; }
     [[ -r $BASELINE ]] || die "no baseline $BASELINE"
     chk "no gpu-mode state (not already in game mode; after a failure run ai-mode first)" '[[ ! -e $STATE ]]'
-    chk "$GDOM is defined with GPU1 (setup or final variant)" '"${VIRSH[@]}" dumpxml --inactive $GDOM 2>/dev/null | grep -qE "\[(setup|final)\]</title>"'
+    chk "$GDOM is defined with GPU1 (setup or final variant)" '"${VIRSH[@]}" dumpxml --inactive $GDOM 2>/dev/null | grep -E "\[(setup|final)\]</title>" >/dev/null'
     chk "$GDOM is shut off" '[[ $(state_of $GDOM) == "shut off" ]]'
     chk "Walter is running" '[[ $(state_of $DOM) == running ]]'
     chk "Walter's running hostdevs match the baseline (both GPUs)" '[[ $(have_live) == "$(want_full)" ]]'
@@ -323,7 +323,7 @@ cmd_game() {
     write_state "done"
     ok "$GDOM is running on GPU1"
     say ""
-    if "${VIRSH[@]}" dumpxml --inactive "$GDOM" | grep -q "\[setup\]</title>"; then
+    if "${VIRSH[@]}" dumpxml --inactive "$GDOM" | grep "\[setup\]</title>" >/dev/null; then
         say "Setup variant: console via virt-manager (qemu:///system) or virt-viewer --attach -c qemu:///system $GDOM"
     else
         say "Play: start Moonlight and connect to $GDOM (add host $GUEST_IP by IP the first time)."
