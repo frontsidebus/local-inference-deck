@@ -66,8 +66,8 @@ rules:
   - {"key": "GAMING_SUBNET", "action": "check", "class": "check"}
   - {"key": "GAMING_VMS_DIR", "action": "check", "class": "check"}
   - {"key": "GAMING_DATA_DISK", "action": "check", "class": "check"}
-  - {"key": "GAMING_VPN_CONF", "action": "check", "class": "check"}
-  - {"key": "GAMING_VPN_ALLOW_CONF", "action": "check", "class": "check"}
+  - {"key": "GAMING_VPN_CONF", "action": "skip", "class": "generic"}
+  - {"key": "GAMING_VPN_ALLOW_CONF", "action": "skip", "class": "generic"}
   - {"key": "JUDGE_MODE", "action": "skip", "class": "judge-knob"}
   - {"key": "JUDGE_LOCAL_MODEL", "action": "skip", "class": "judge-knob"}
   - {"key": "JUDGE_FRONTIER_CMD", "action": "skip", "class": "judge-knob"}
