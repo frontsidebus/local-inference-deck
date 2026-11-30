@@ -380,7 +380,7 @@ def test_allow_usage_errors_touch_nothing(tmp_path):
 
 def vpn_hook_text(tmp_path, allow_conf_path=""):
     hook = tmp_path / "hook"
-    subprocess.run(["bash", "-c", VPN_ENV + f"ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow ALLOW_CONF={allow_conf_path}\n"
+    subprocess.run(["bash", "-c", VPN_ENV + f"ALLOW_UNIT=gaming-vpn-allow.service ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow ALLOW_CONF={allow_conf_path}\n"
                     + bash_fn("write_vpn_hook") + 'write_vpn_hook "$1"', "-", str(hook)], check=True)
     subprocess.run(["sh", "-n", str(hook)], check=True)
     return hook.read_text()
@@ -388,7 +388,32 @@ def vpn_hook_text(tmp_path, allow_conf_path=""):
 
 def test_vpn_hook_opens_before_the_tunnel_and_closes_after_it(tmp_path):
     t = vpn_hook_text(tmp_path, "/etc/wireguard/gaming-exit-allow.conf")
-    opened = t.index("gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf open")
-    closed = t.index("gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf close")
-    assert t.index("nft list table") < opened < t.index("systemctl start") < t.index("systemctl stop") < closed
+    opened = t.index("systemctl restart gaming-vpn-allow.service")
+    closed = t.index("systemctl stop gaming-vpn-allow.service")
+    assert t.index("nft list table") < opened < t.index("systemctl start wg-quick@") \
+        < t.index("systemctl stop wg-quick@") < closed
+    # never run from the hook itself: libvirtd's AppArmor profile denies a hook the exec of /usr/local/sbin/*
+    assert "/usr/local/" not in t and "--conf" not in t
     assert "gaming-vpn-allow" not in vpn_hook_text(tmp_path)          # without the key the hook never calls it
+
+
+def test_allow_unit_opens_on_start_and_closes_on_stop():
+    out = subprocess.run(["bash", "-c", "ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow ALLOW_CONF=/etc/wireguard/a.conf\n"
+                          + bash_fn("allow_unit_text") + "allow_unit_text"], check=True, capture_output=True,
+                         text=True).stdout
+    assert "ExecStart=/usr/local/sbin/gaming-vpn-allow --conf /etc/wireguard/a.conf open\n" in out
+    assert "ExecStop=/usr/local/sbin/gaming-vpn-allow --conf /etc/wireguard/a.conf close\n" in out
+    assert "Type=oneshot\nRemainAfterExit=yes\n" in out            # "started" = open, so stop runs ExecStop
+    assert "[Install]" not in out                                   # on demand only, never at boot
+
+
+def test_networkmanager_conf_unmanages_only_the_tunnel():
+    fn = re.search(r"^nm_conf_text\(\) \{.*\}$", SRC, re.M).group(0)
+    out = subprocess.run(["bash", "-c", "WG_IF=wg-gaming\n" + fn + "\nnm_conf_text"], check=True, capture_output=True,
+                         text=True).stdout
+    lines = [ln for ln in out.splitlines() if not ln.startswith("#")]
+    # a [device] section of its own: an unmanaged-devices list here would replace the lists in other files
+    assert lines == ["[device-gaming-vpn]", "match-device=interface-name:wg-gaming", "managed=0"]
+    assert "unmanaged-devices" not in SRC.split("nm_conf_text() {")[1].split("\n")[0]
+    # the file goes when GAMING_VPN_CONF is unset
+    assert 'run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN" "$ALLOW_UNIT_FILE" "$NM_CONF"' in SRC

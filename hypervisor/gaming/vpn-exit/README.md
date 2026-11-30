@@ -26,10 +26,10 @@ There is no way to log in. To change something, change the code and apply: the i
 The exit's port is not open to the internet. Its security group has a single ingress rule with a single source address, and the hypervisor sets it:
 
 ```
-game-mode -> gaming-nat starts -> hook: gaming-vpn-allow open   (rule = this host's public address /32)
+game-mode -> gaming-nat starts -> hook: start gaming-vpn-allow.service = gaming-vpn-allow open   (rule = this host's public address /32)
                                   hook: wg-gaming up, handshake
 ai-mode   -> gaming-nat stops  -> hook: wg-gaming down
-                                  hook: gaming-vpn-allow close  (rule = 192.0.2.1/32, an address nobody has)
+                                  hook: stop gaming-vpn-allow.service = gaming-vpn-allow close   (rule = 192.0.2.1/32, an address nobody has)
 ```
 
 - **Outside game mode the exit accepts nobody**; in game mode, only the address your connection has at that moment. A new home address is picked up at the next start.
@@ -37,7 +37,7 @@ ai-mode   -> gaming-nat stops  -> hook: wg-gaming down
 - **The credential** is an access key of `aws_iam_user.allow`, in a root-only file on the hypervisor. Its policy names the one group and the one rule. Stolen, it can point that rule at another address (whoever holds it still needs the WireGuard key to get anything) or close it. It can't read, create or change anything else in the account.
 - Opening takes effect at once. Closing, or moving to another address, takes a few seconds.
 - Terraform creates the rule closed and ignores its address from then on (`ignore_changes`), so `terraform apply` never reopens or closes it.
-- **If your address changes during a session** the tunnel stops and the guest goes offline (the kill switch). `sudo gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf open` lets the new address in; WireGuard reconnects by itself.
+- **If your address changes during a session** the tunnel stops and the guest goes offline (the kill switch). `sudo systemctl restart gaming-vpn-allow` lets the new address in; WireGuard reconnects by itself.
 - **Without it** (no `GAMING_VPN_ALLOW_CONF`): set `client_cidr = "0.0.0.0/0"` before the first apply. WireGuard never answers a packet without a valid key, so an open port is tolerable, but then the port is visible to anyone.
 
 ## Cost
@@ -76,7 +76,7 @@ GAMING_VPN_CONF=/etc/wireguard/gaming-exit.conf
 GAMING_VPN_ALLOW_CONF=/etc/wireguard/gaming-exit-allow.conf
 ```
 
-`sudo ./gaming-setup.sh --apply guard vpn` installs root's copy of `gaming-vpn-allow` (`/usr/local/sbin/`) and proves the whole path: it opens the port, waits for a handshake, and closes the port again.
+`sudo ./gaming-setup.sh --apply guard vpn` installs root's copy of `gaming-vpn-allow` (`/usr/local/sbin/`) and `gaming-vpn-allow.service`, the unit the hook starts and stops, and proves the whole path: it opens the port, waits for a handshake, and closes the port again.
 
 `client-conf.sh` puts `DNS = 9.9.9.9` in the config: the guest's DNS goes through the tunnel to that resolver, which sees the exit's address. Set `VPN_EXIT_DNS` to use another.
 
