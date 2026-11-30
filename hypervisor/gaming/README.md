@@ -221,7 +221,7 @@ Do this in AI mode, with the VM shut off.
    ```
 3. **Apply:** `sudo ./gaming-setup.sh guard vpn` (plan), then `sudo ./gaming-setup.sh --apply guard vpn`, then `sudo systemctl reload libvirtd`.
    - **guard** reloads `gaming_guard` as the VPN variant (kill switch, DNS redirect).
-   - **vpn** installs `wireguard-tools` if missing, writes `/etc/wireguard/wg-gaming.conf` and the hook `/etc/libvirt/hooks/network.d/20-gaming-vpn`, then brings the tunnel up once to prove the keys and the endpoint (a handshake within 10 s) and takes it down again.
+   - **vpn** installs `wireguard-tools` if missing, writes `/etc/wireguard/wg-gaming.conf` and the hook `/etc/libvirt/hooks/network.d/20-gaming-vpn`, then brings the tunnel up once to prove the keys and the endpoint (a handshake within 10 s) and takes it down again. Where NetworkManager is installed it also writes `/etc/NetworkManager/conf.d/90-gaming-vpn.conf`, which marks `wg-gaming` unmanaged, so the desktop shows no "connection failed" notification each time the tunnel stops.
 4. **`~/bin/game-mode`.** Step 5 prints `VPN exit: wg-gaming is up: ...`, or a warning when there was no handshake (the game starts, without internet).
 
 ### Verify
@@ -287,6 +287,7 @@ AllowedIPs = 0.0.0.0/0
 | the exit's client config (private key) | the path in `GAMING_VPN_CONF` | root:root 0600 | from the VPN provider, or written by hand; never in site.env or the repo |
 | the installed tunnel config (same key) | `/etc/wireguard/wg-gaming.conf` | root:root 0600 | written by the `vpn` step; don't edit it |
 | the hook | `/etc/libvirt/hooks/network.d/20-gaming-vpn` | root 0755 | written by the `vpn` step |
+| NetworkManager: leave `wg-gaming` alone | `/etc/NetworkManager/conf.d/90-gaming-vpn.conf` | root 0644 | written by the `vpn` step where NetworkManager is installed; no secret |
 | the allow list's config (an access key for one firewall rule) | the path in `GAMING_VPN_ALLOW_CONF` | root:root 0600 | optional, from [vpn-exit](vpn-exit/README.md#deploy); never in site.env or the repo |
 | root's copy of `gaming-vpn-allow` | `/usr/local/sbin/gaming-vpn-allow` | root 0755 | installed by the `vpn` step when that key is set |
 | tunnel status for `gpu-mode` | `/run/gaming-vpn.status` | 0644 | written by the hook: `handshake` or `no-handshake` |
@@ -382,7 +383,7 @@ In AI mode, `hv_gaming_vm_running` is 0 and there are no `hv_gaming_gpu_*` lines
 `ai-mode` first. Then remove the exporter (see Telemetry, Rollback). Then, as root:
 - `virsh undefine --nvram linux-gaming`;
 - `virsh net-destroy gaming-nat; virsh net-undefine gaming-nat`;
-- the VPN exit, if set up: `systemctl stop wg-quick@wg-gaming; rm /etc/wireguard/wg-gaming.conf /etc/libvirt/hooks/network.d/20-gaming-vpn /usr/local/sbin/gaming-vpn-allow` and the files in `GAMING_VPN_CONF` and `GAMING_VPN_ALLOW_CONF`;
+- the VPN exit, if set up: `systemctl stop wg-quick@wg-gaming; rm /etc/wireguard/wg-gaming.conf /etc/libvirt/hooks/network.d/20-gaming-vpn /usr/local/sbin/gaming-vpn-allow /etc/NetworkManager/conf.d/90-gaming-vpn.conf` and the files in `GAMING_VPN_CONF` and `GAMING_VPN_ALLOW_CONF`;
 - `rm /etc/libvirt/hooks/qemu.d/10-linux-gaming /etc/libvirt/hooks/network.d/10-gaming-guard`, then `systemctl reload libvirtd`;
 - `systemctl disable --now gaming-guard.service; rm /etc/gaming-guard.nft /etc/systemd/system/gaming-guard.service`, then `systemctl daemon-reload`;
 - `rm -r ${GAMING_VMS_DIR}`.

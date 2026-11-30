@@ -392,3 +392,15 @@ def test_vpn_hook_opens_before_the_tunnel_and_closes_after_it(tmp_path):
     closed = t.index("gaming-vpn-allow --conf /etc/wireguard/gaming-exit-allow.conf close")
     assert t.index("nft list table") < opened < t.index("systemctl start") < t.index("systemctl stop") < closed
     assert "gaming-vpn-allow" not in vpn_hook_text(tmp_path)          # without the key the hook never calls it
+
+
+def test_networkmanager_conf_unmanages_only_the_tunnel():
+    fn = re.search(r"^nm_conf_text\(\) \{.*\}$", SRC, re.M).group(0)
+    out = subprocess.run(["bash", "-c", "WG_IF=wg-gaming\n" + fn + "\nnm_conf_text"], check=True, capture_output=True,
+                         text=True).stdout
+    lines = [ln for ln in out.splitlines() if not ln.startswith("#")]
+    # a [device] section of its own: an unmanaged-devices list here would replace the lists in other files
+    assert lines == ["[device-gaming-vpn]", "match-device=interface-name:wg-gaming", "managed=0"]
+    assert "unmanaged-devices" not in SRC.split("nm_conf_text() {")[1].split("\n")[0]
+    # the file goes when GAMING_VPN_CONF is unset
+    assert 'run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN" "$NM_CONF"' in SRC

@@ -65,6 +65,7 @@ VPN_HOOK=/etc/libvirt/hooks/network.d/20-gaming-vpn
 VPN_STATUS=/run/gaming-vpn.status   # written by the hook, read by gpu-mode: "handshake" or "no-handshake"
 ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow   # root's copy of gaming-vpn-allow (only with GAMING_VPN_ALLOW_CONF)
 ALLOW_SRC=$(dirname "$(readlink -f "$0")")/gaming-vpn-allow
+NM_CONF=/etc/NetworkManager/conf.d/90-gaming-vpn.conf   # NetworkManager leaves $WG_IF alone (only where NM is installed)
 VPN_TABLE=51888      # routing table that holds only "default dev $WG_IF"
 VPN_PRIO=5188        # ip rule: packets arriving on $BR look that table up (after local, before main)
 EXP_PORT=9188        # fixed: gaming-exporter's port (Walter's Prometheus job "hypervisor")
@@ -631,6 +632,13 @@ EOF
 }
 
 # seconds; 0 once the tunnel's peer has completed a handshake
+# NetworkManager adopts any new WireGuard device as an "external" connection and shows a desktop
+# notification ("connection failed") when wg-quick removes it again. A [device] section marks this one
+# interface unmanaged without touching unmanaged-devices lists in other files.
+nm_conf_text() { printf '# Installed by gaming-setup.sh (hypervisor/gaming, step vpn): %s belongs to wg-quick.\n[device-gaming-vpn]\nmatch-device=interface-name:%s\nmanaged=0\n' "$WG_IF" "$WG_IF"; }
+nm_present() { [[ -d $(dirname "$NM_CONF") ]]; }
+nm_reload() { ! systemctl is-active -q NetworkManager.service || run nmcli general reload conf; }
+
 wait_handshake() {
     local i hs
     for ((i = 0; i < $1 * 2; i++)); do
@@ -646,14 +654,15 @@ step_vpn() {
     local need=0 tmpd f net_active=no
     [[ $("${VIRSH[@]}" net-info "$NET" 2>/dev/null | awk '/^Active:/{print $2}') == yes ]] && net_active=yes
     if [[ -z $VPN_SRC ]]; then
-        for f in "$WG_CONF" "$VPN_HOOK" "$ALLOW_BIN"; do [[ ! -e $f ]] || { todo "remove $f (GAMING_VPN_CONF is unset)"; need=1; }; done
+        for f in "$WG_CONF" "$VPN_HOOK" "$ALLOW_BIN" "$NM_CONF"; do [[ ! -e $f ]] || { todo "remove $f (GAMING_VPN_CONF is unset)"; need=1; }; done
         if ip link show "$WG_IF" >/dev/null 2>&1; then todo "stop $WG_UNIT"; need=1; fi
         ((need)) || { ok "GAMING_VPN_CONF is unset: no VPN, the guest uses the host's connection"; return 0; }
         guard_variant_ok || note "the loaded guard is still the VPN variant: the guest is offline until the guard step is re-run"
         confirm || return 0
         backup "$VPN_HOOK"
         run systemctl stop "$WG_UNIT"
-        run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN"
+        run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN" "$NM_CONF"
+        nm_reload
         note "an exit with an allow list stays as it was left: closed, unless the tunnel was up just now"
         note "then: sudo systemctl reload libvirtd (so libvirt forgets the hook), and re-run the guard step"
         return 0
@@ -684,6 +693,9 @@ step_vpn() {
     else todo "write $WG_CONF (600 root; Table = off, table $VPN_TABLE, ip rule 'iif $BR' at priority $VPN_PRIO)"; need=1; fi
     if [[ -e $VPN_HOOK ]] && cmp -s "$tmpd/hook" "$VPN_HOOK"; then ok "$VPN_HOOK is current"
     else todo "install $VPN_HOOK ($WG_IF comes up and goes down with $NET)"; need=1; fi
+    if ! nm_present; then :
+    elif [[ -e $NM_CONF && $(<"$NM_CONF") == "$(nm_conf_text)" ]]; then ok "$NM_CONF is current (NetworkManager leaves $WG_IF alone)"
+    else todo "write $NM_CONF (NetworkManager leaves $WG_IF alone: no notification when the tunnel stops)"; need=1; fi
     if systemctl is-enabled -q "$WG_UNIT" 2>/dev/null; then todo "disable $WG_UNIT at boot (the hook starts it on demand)"; need=1; fi
     if guard_loaded && guard_variant_ok; then ok "gaming_guard has the kill switch for $WG_IF"
     else
@@ -709,10 +721,14 @@ step_vpn() {
             "$VPN_HOOK" "$f" start begin - </dev/null || { rm -f "$VPN_HOOK"; rm -rf "$tmpd"; die "$VPN_HOOK would block network $f; removed it"; }
         done
         echo "  wrote $WG_CONF and $VPN_HOOK"
+        if nm_present; then
+            backup "$NM_CONF"; nm_conf_text >"$NM_CONF"; chmod 644 "$NM_CONF"; echo "  wrote $NM_CONF"
+        fi
     else
         echo "  would write $WG_CONF and $VPN_HOOK"
     fi
     rm -rf "$tmpd"
+    ! nm_present || nm_reload
     systemctl is-enabled -q "$WG_UNIT" 2>/dev/null && run systemctl disable "$WG_UNIT"
     # Prove the keys and the endpoint now, not at the end of a game-mode switch. With $NET active the tunnel
     # stays up (the guest is using it); otherwise it goes down again and the hook starts it with $NET.
