@@ -64,6 +64,8 @@ WG_UNIT=wg-quick@$WG_IF.service
 VPN_HOOK=/etc/libvirt/hooks/network.d/20-gaming-vpn
 VPN_STATUS=/run/gaming-vpn.status   # written by the hook, read by gpu-mode: "handshake" or "no-handshake"
 ALLOW_BIN=/usr/local/sbin/gaming-vpn-allow   # root's copy of gaming-vpn-allow (only with GAMING_VPN_ALLOW_CONF)
+ALLOW_UNIT=gaming-vpn-allow.service           # start = open the exit's port for this host, stop = close it
+ALLOW_UNIT_FILE=/etc/systemd/system/$ALLOW_UNIT
 ALLOW_SRC=$(dirname "$(readlink -f "$0")")/gaming-vpn-allow
 NM_CONF=/etc/NetworkManager/conf.d/90-gaming-vpn.conf   # NetworkManager leaves $WG_IF alone (only where NM is installed)
 VPN_TABLE=51888      # routing table that holds only "default dev $WG_IF"
@@ -594,8 +596,10 @@ write_vpn_hook() {
     # is up. A failure to open it is not fatal here: it shows up as "no handshake".
     local allow_open='' allow_close=''
     if [[ -n ${ALLOW_CONF:-} ]]; then
-        allow_open="    $ALLOW_BIN --conf $ALLOW_CONF open >&2 || echo \"gaming-vpn hook: could not open the exit's port for this host\" >&2"
-        allow_close="    $ALLOW_BIN --conf $ALLOW_CONF close >&2 || echo \"gaming-vpn hook: could not close the exit's port\" >&2"
+        # Through systemd, not by running $ALLOW_BIN here: libvirtd's AppArmor profile denies a hook the exec
+        # of a program under /usr/local, and systemctl is what the hook may already use for $WG_UNIT.
+        allow_open="    systemctl restart $ALLOW_UNIT || echo \"gaming-vpn hook: could not open the exit's port for this host (journalctl -u $ALLOW_UNIT)\" >&2"
+        allow_close="    systemctl stop $ALLOW_UNIT || echo \"gaming-vpn hook: could not close the exit's port (journalctl -u $ALLOW_UNIT)\" >&2"
     fi
     cat >"$1" <<EOF
 #!/bin/sh
@@ -632,6 +636,15 @@ EOF
 }
 
 # seconds; 0 once the tunnel's peer has completed a handshake
+# The allow list as a unit: start opens the exit's port for this host's current address, stop closes it.
+# Not enabled at boot: the hook starts and stops it with $NET.
+allow_unit_text() {
+    printf '%s\n' "[Unit]" \
+        "Description=Gaming VM VPN exit: the exit accepts this host's address only while the tunnel is up" \
+        "After=network-online.target" "" "[Service]" "Type=oneshot" "RemainAfterExit=yes" \
+        "ExecStart=$ALLOW_BIN --conf $ALLOW_CONF open" "ExecStop=$ALLOW_BIN --conf $ALLOW_CONF close"
+}
+
 # NetworkManager adopts any new WireGuard device as an "external" connection and shows a desktop
 # notification ("connection failed") when wg-quick removes it again. A [device] section marks this one
 # interface unmanaged without touching unmanaged-devices lists in other files.
@@ -654,14 +667,16 @@ step_vpn() {
     local need=0 tmpd f net_active=no
     [[ $("${VIRSH[@]}" net-info "$NET" 2>/dev/null | awk '/^Active:/{print $2}') == yes ]] && net_active=yes
     if [[ -z $VPN_SRC ]]; then
-        for f in "$WG_CONF" "$VPN_HOOK" "$ALLOW_BIN" "$NM_CONF"; do [[ ! -e $f ]] || { todo "remove $f (GAMING_VPN_CONF is unset)"; need=1; }; done
+        for f in "$WG_CONF" "$VPN_HOOK" "$ALLOW_BIN" "$ALLOW_UNIT_FILE" "$NM_CONF"; do [[ ! -e $f ]] || { todo "remove $f (GAMING_VPN_CONF is unset)"; need=1; }; done
         if ip link show "$WG_IF" >/dev/null 2>&1; then todo "stop $WG_UNIT"; need=1; fi
         ((need)) || { ok "GAMING_VPN_CONF is unset: no VPN, the guest uses the host's connection"; return 0; }
         guard_variant_ok || note "the loaded guard is still the VPN variant: the guest is offline until the guard step is re-run"
         confirm || return 0
         backup "$VPN_HOOK"
         run systemctl stop "$WG_UNIT"
-        run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN" "$NM_CONF"
+        [[ ! -e $ALLOW_UNIT_FILE ]] || run systemctl stop "$ALLOW_UNIT"
+        run rm -f "$WG_CONF" "$VPN_HOOK" "$VPN_STATUS" "$ALLOW_BIN" "$ALLOW_UNIT_FILE" "$NM_CONF"
+        run systemctl daemon-reload
         nm_reload
         note "an exit with an allow list stays as it was left: closed, unless the tunnel was up just now"
         note "then: sudo systemctl reload libvirtd (so libvirt forgets the hook), and re-run the guard step"
@@ -681,9 +696,11 @@ step_vpn() {
         ok "allow list: the exit's port opens for this host only while $WG_IF is up ($ALLOW_CONF)"
         if [[ -e $ALLOW_BIN ]] && cmp -s "$ALLOW_SRC" "$ALLOW_BIN" && [[ $(modeof "$ALLOW_BIN") == "755 root:root" ]]; then ok "$ALLOW_BIN is current"
         else todo "install $ALLOW_BIN (root's copy of gaming-vpn-allow)"; need=1; fi
+        if [[ -e $ALLOW_UNIT_FILE && $(<"$ALLOW_UNIT_FILE") == "$(allow_unit_text)" ]]; then ok "$ALLOW_UNIT is current"
+        else todo "write $ALLOW_UNIT_FILE (start opens the exit's port, stop closes it; the hook does both)"; need=1; fi
     else
         note "no allow list (GAMING_VPN_ALLOW_CONF unset): the exit's port must be open to this host by itself"
-        [[ ! -e $ALLOW_BIN ]] || { todo "remove $ALLOW_BIN"; need=1; }
+        for f in "$ALLOW_BIN" "$ALLOW_UNIT_FILE"; do [[ ! -e $f ]] || { todo "remove $f"; need=1; }; done
     fi
     tmpd=$(mktemp -d)   # 0700: the rendered config holds the private key
     vpn_conf render "$VPN_SRC" >"$tmpd/conf" || { rm -rf "$tmpd"; die "could not render $WG_CONF"; }
@@ -715,7 +732,14 @@ step_vpn() {
         install -o root -g root -m 600 "$tmpd/conf" "$WG_CONF"
         install -d -o root -g root -m 755 "$(dirname "$VPN_HOOK")"
         install -o root -g root -m 755 "$tmpd/hook" "$VPN_HOOK"
-        if [[ -n $ALLOW_CONF ]]; then install -o root -g root -m 755 "$ALLOW_SRC" "$ALLOW_BIN"; else rm -f "$ALLOW_BIN"; fi
+        if [[ -n $ALLOW_CONF ]]; then
+            install -o root -g root -m 755 "$ALLOW_SRC" "$ALLOW_BIN"
+            backup "$ALLOW_UNIT_FILE"; allow_unit_text >"$ALLOW_UNIT_FILE"; chmod 644 "$ALLOW_UNIT_FILE"
+        else
+            [[ ! -e $ALLOW_UNIT_FILE ]] || systemctl stop "$ALLOW_UNIT" || true
+            rm -f "$ALLOW_BIN" "$ALLOW_UNIT_FILE"
+        fi
+        systemctl daemon-reload
         # It must pass every other network untouched (Walter's above all).
         for f in $("${VIRSH[@]}" net-list --all --name | grep -vx "$NET") default; do
             "$VPN_HOOK" "$f" start begin - </dev/null || { rm -f "$VPN_HOOK"; rm -rf "$tmpd"; die "$VPN_HOOK would block network $f; removed it"; }
@@ -732,12 +756,13 @@ step_vpn() {
     systemctl is-enabled -q "$WG_UNIT" 2>/dev/null && run systemctl disable "$WG_UNIT"
     # Prove the keys and the endpoint now, not at the end of a game-mode switch. With $NET active the tunnel
     # stays up (the guest is using it); otherwise it goes down again and the hook starts it with $NET.
-    [[ -z $ALLOW_CONF ]] || run "$ALLOW_BIN" --conf "$ALLOW_CONF" open
+    # The allow list goes through its unit, as in the hook.
+    [[ -z $ALLOW_CONF ]] || run systemctl restart "$ALLOW_UNIT"
     run systemctl restart "$WG_UNIT"
     if ((APPLY)); then
         if wait_handshake 10; then ok "$WG_IF: handshake with $VPN_ENDPOINT"
         else
-            [[ $net_active == yes ]] || { systemctl stop "$WG_UNIT"; [[ -z $ALLOW_CONF ]] || "$ALLOW_BIN" --conf "$ALLOW_CONF" close || true; }
+            [[ $net_active == yes ]] || { systemctl stop "$WG_UNIT"; [[ -z $ALLOW_CONF ]] || systemctl stop "$ALLOW_UNIT" || true; }
             die "$WG_IF: no handshake with $VPN_ENDPOINT after 10 s (keys, endpoint, or UDP blocked?): wg show $WG_IF"
         fi
         if [[ $net_active == yes ]]; then
@@ -745,7 +770,7 @@ step_vpn() {
             ok "$NET is active: left $WG_IF up"
         else
             systemctl stop "$WG_UNIT"; ok "$NET is not active: $WG_IF is down again until game mode starts it"
-            [[ -z $ALLOW_CONF ]] || "$ALLOW_BIN" --conf "$ALLOW_CONF" close || note "could not close the exit's port again"
+            [[ -z $ALLOW_CONF ]] || systemctl stop "$ALLOW_UNIT" || note "could not close the exit's port again"
         fi
     fi
     note "libvirt notices hook files when libvirtd starts or reloads: afterwards run 'sudo systemctl reload libvirtd'"
