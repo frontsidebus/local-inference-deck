@@ -62,6 +62,7 @@ keys:
   - {"name": "HARNESS_KEYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": true, "default": "\"claude-code codex hermes opencode open-webui\"", "sanitize": "names"}
   - {"name": "LAB_KEY_ALIASES", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_WEBUI", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
+  - {"name": "LAB_SANDBOX", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "TELEMETRY_GROUP", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": true, "default": "telemetry-viewers", "sanitize": "generic"}
   - {"name": "DIGEST_GROUP", "active": true, "owner": "digest", "consumers": ["covenant"], "required": false, "default": "digest-viewers", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when the digest is on"}
   - {"name": "CHAT_GROUP", "active": true, "owner": "walter", "consumers": ["walter"], "required": true, "default": "chat-users", "sanitize": "generic"}

@@ -52,6 +52,16 @@ Interpreter, web search and memory arrive as tools. Its legacy mode instead
 puts the Code Interpreter instructions into a user message and runs the
 <code_interpreter> blocks the model writes; a lab request whose system or user
 text carries that prompt is refused with 400. Logged without request content.
+
+One exception: the sandbox key. A key whose metadata has lab: true AND
+lab_tools: true (provision-keys.py sets both for the lab-sandbox key only, when
+LAB_SANDBOX is on) keeps the tool fields a CLIENT executes: function tools,
+tool_choice, functions, function_call, parallel_tool_calls. It is for an eval
+harness that runs every tool call inside a sandbox without a network. The
+gateway cannot see where a client runs its tools: holding that key is the whole
+control, so it goes to that harness and nothing else. Still removed for it:
+mcp_servers and every tool that is not a plain function (those would run on the
+gateway or a provider, outside any sandbox). The Code Interpreter refusal stays.
 """
 
 import logging
@@ -356,6 +366,12 @@ def key_has_lab(user_api_key_dict):
     return isinstance(meta, dict) and meta.get("lab") is True
 
 
+def key_has_lab_tools(user_api_key_dict):
+    """The sandbox key: lab AND lab_tools, both exactly True. Anything else keeps the strip."""
+    meta = getattr(user_api_key_dict, "metadata", None)
+    return isinstance(meta, dict) and meta.get("lab") is True and meta.get("lab_tools") is True
+
+
 def lab_guard(user_api_key_dict, data, call_type):
     """Raise 403 for a lab model without lab key metadata. Logs no request content."""
     if not isinstance(data, dict) or not is_lab_model(data.get("model")):
@@ -370,6 +386,11 @@ def lab_guard(user_api_key_dict, data, call_type):
 
 # --- no tools on lab models ------------------------------------------------------
 LAB_TOOL_FIELDS = ("tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "mcp_servers")
+# What the sandbox key never keeps: fields the gateway or a provider would act on itself.
+LAB_SERVER_TOOL_FIELDS = ("mcp_servers",)
+# A tool the CLIENT executes: chat/responses {"type": "function"}, messages {"name", "input_schema"}
+# (no type, or "custom"). Every other type (web search, code execution, computer use, MCP) is dropped.
+_CLIENT_TOOL_TYPES = (None, "function", "custom")
 # Open WebUI's legacy-mode Code Interpreter prompt (DEFAULT_CODE_INTERPRETER_PROMPT, v0.11.4)
 CODE_INTERPRETER_MARKER = '<code_interpreter type="code"'
 _INSTRUCTION_ROLES = ("system", "developer", "user")
@@ -403,9 +424,31 @@ def _instruction_texts(data):
             yield from _texts(m.get("content"))
 
 
-def lab_no_tools(data, call_type):
+def _keep_client_tools(data):
+    """For the sandbox key: drop the server-side fields and every non-function tool.
+    Returns what was removed (field names, and "tools[<type>]" per dropped tool)."""
+    removed = [f for f in LAB_SERVER_TOOL_FIELDS if f in data]
+    for f in removed:
+        del data[f]
+    if "tools" in data:
+        tools = data["tools"]
+        kept = [t for t in tools if isinstance(t, dict) and t.get("type") in _CLIENT_TOOL_TYPES] \
+            if isinstance(tools, list) else []
+        dropped = (len(tools) - len(kept)) if isinstance(tools, list) else 1
+        if dropped:
+            removed.append("tools[%d not a function]" % dropped)
+        if kept:
+            data["tools"] = kept
+        else:
+            for f in ("tools", "tool_choice", "parallel_tool_calls"):
+                data.pop(f, None)
+    return removed
+
+
+def lab_no_tools(data, call_type, user_api_key_dict=None):
     """Strip tool fields from a lab request; raise 400 for Open WebUI's legacy Code Interpreter.
-    Returns the removed field names."""
+    The sandbox key (key_has_lab_tools) keeps client-executed function tools. Returns the removed
+    field names."""
     if not isinstance(data, dict) or not is_lab_model(data.get("model")):
         return []
     if any(CODE_INTERPRETER_MARKER in t for t in _instruction_texts(data)):
@@ -413,9 +456,15 @@ def lab_no_tools(data, call_type):
                     data.get("model"), call_type)
         raise _HTTPException(status_code=400, detail={
             "error": "lab models cannot use Code Interpreter or other tools; turn it off for this chat"})
-    removed = [f for f in LAB_TOOL_FIELDS if f in data]
-    for f in removed:
-        del data[f]
+    if key_has_lab_tools(user_api_key_dict):
+        removed = _keep_client_tools(data)
+        if any(f in data for f in LAB_TOOL_FIELDS):
+            log.info("spark_hooks: lab request keeps its function tools for sandbox key alias %r (%s, model=%r)",
+                     getattr(user_api_key_dict, "key_alias", None), call_type, data.get("model"))
+    else:
+        removed = [f for f in LAB_TOOL_FIELDS if f in data]
+        for f in removed:
+            del data[f]
     if removed:
         log.warning("spark_hooks: removed %s from a lab request (%s, model=%r)",
                     ", ".join(removed), call_type, data.get("model"))
@@ -460,7 +509,7 @@ class SparkHooks(CustomLogger):
                 log.info("spark_hooks: output cap %s (%s, model=%s)", ", ".join(changes), call_type, data.get("model"))
         except Exception as e:
             log.warning("spark_hooks: output cap skipped: %r", e)
-        lab_no_tools(data, call_type)   # last and outside the try blocks: never skipped
+        lab_no_tools(data, call_type, user_api_key_dict)   # last and outside the try blocks: never skipped
         return data
 
 

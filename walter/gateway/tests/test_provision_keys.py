@@ -81,7 +81,7 @@ def test_served_matches_litellm_static_models(pk):
     assert sorted(pk.SERVED) == sorted(static)
     for cls, models in pk.KEY_CLASSES.items():
         assert models, cls
-        if cls == "open-webui-lab":   # lab models only, through the local/* route
+        if cls in ("open-webui-lab", "lab-sandbox"):   # lab models only, through the local/* route
             assert all(pk_lab(m) for m in models) and "local/*" in wild
             continue
         for m in models:
@@ -355,3 +355,66 @@ def test_dry_run_previews_the_lab_connection_before_the_key_exists(tmp_path, cap
     load(render(tmp_path, LAB_WEBUI="1"), tmp_path, dry=True).webui_env()
     assert env.read_text() == before
     assert "lab connection: 1 model(s) local/lab-a" in capsys.readouterr().err
+
+
+# --- sandbox key (LAB_SANDBOX) ---------------------------------------------------------
+
+def test_sandbox_key_class_and_flags(tmp_path, pk):
+    on = load(render(tmp_path, LAB_SANDBOX="1"), tmp_path)
+    assert on.desired("lab-sandbox", "harness") == (["local/lab-*", "lab"], True)
+    assert on.desired_tools("lab-sandbox", "harness") is True
+    assert pk.LAB_SANDBOX is False
+    assert pk.desired("lab-sandbox", "harness") == (["local/lab-*", "lab"], False)
+    assert pk.desired_tools("lab-sandbox", "harness") is False
+    # always synced, created only while the switch is on, listed once even when in HARNESS_KEYS
+    assert ("lab-sandbox", "harness") in pk.managed_names()
+    assert on.creatable("lab-sandbox") and not pk.creatable("lab-sandbox")
+    dup = load(render(tmp_path, LAB_SANDBOX="1", HARNESS_KEYS="hermes lab-sandbox"), tmp_path)
+    assert [n for n, _ in dup.managed_names()].count("lab-sandbox") == 1
+
+
+def test_no_other_key_ever_gets_lab_tools(tmp_path):
+    on = load(render(tmp_path, LAB_SANDBOX="1", LAB_WEBUI="1", LAB_KEY_ALIASES="alice"), tmp_path)
+    for name, kind in on.managed_names():
+        assert on.desired_tools(name, kind) is (name == "lab-sandbox"), name
+    assert on.desired_tools("lab-sandbox", "user") is False
+    for name, kind in on.managed_names():
+        if name == "lab-sandbox":
+            continue
+        body = on.plan_update(name, kind, {"models": [], "metadata": {}})
+        assert "lab_tools" not in (body or {}).get("metadata", {}), name
+
+
+def test_sandbox_key_update_sets_and_clears_both_flags(tmp_path, pk):
+    on = load(render(tmp_path, LAB_SANDBOX="1"), tmp_path)
+    cur = {"models": ["local/lab-*", "lab"], "metadata": {"kind": "harness", "lab": False}}
+    body = on.plan_update("lab-sandbox", "harness", cur)
+    assert body == {"metadata": {"kind": "harness", "lab": True, "lab_tools": True}}
+    assert "lab false -> true; lab_tools false -> true" in on.describe("lab-sandbox", cur, body)
+    live = {"models": ["local/lab-*", "lab"], "metadata": {"kind": "harness", "lab": True, "lab_tools": True}}
+    assert on.plan_update("lab-sandbox", "harness", live) is None
+    # switched off: both flags go to false on the next run
+    body = pk.plan_update("lab-sandbox", "harness", live)
+    assert body == {"metadata": {"kind": "harness", "lab": False, "lab_tools": False}}
+    assert "lab true -> false; lab_tools true -> false" in pk.describe("lab-sandbox", live, body)
+
+
+def test_a_stray_lab_tools_flag_on_another_key_is_cleared(pk):
+    cur = {"models": list(pk.KEY_CLASSES["agent"]), "metadata": {"lab": False, "lab_tools": True}}
+    assert pk.plan_update("hermes", "harness", cur) == {"metadata": {"lab": False, "lab_tools": False}}
+
+
+def test_sandbox_name_is_reserved(tmp_path):
+    mod = load(render(tmp_path, SPARK_USERS="alice lab-sandbox"), tmp_path)
+    with pytest.raises(SystemExit):
+        mod.check_lab_aliases()
+
+
+def test_dry_run_announces_the_sandbox_key_with_lab_tools(tmp_path, capsys):
+    mod = load(render(tmp_path, LAB_SANDBOX="1"), tmp_path, dry=True)
+    mod.main()
+    err = capsys.readouterr().err
+    assert "would create harness key lab-sandbox" in err and "lab_tools" in err
+    off = load(render(tmp_path), tmp_path, dry=True)
+    off.main()
+    assert "would create harness key lab-sandbox" not in capsys.readouterr().err

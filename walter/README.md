@@ -193,6 +193,7 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
      | digest | `digest` | the aliases |
      | user | `SPARK_USERS` | the aliases, `local/*`, `claude-*`; plus `lab` for names in `LAB_KEY_ALIASES` |
      | open-webui-lab | `open-webui-lab` (created only with `LAB_WEBUI`) | `local/lab-*`, `lab`: lab models only |
+     | lab-sandbox | `lab-sandbox` (created only with `LAB_SANDBOX`) | `local/lab-*`, `lab`: lab models only. The one key whose lab requests keep function tools; for a sandboxed eval harness only |
 
      Each run also brings **existing** managed keys to their list (`POST /key/update`, only where
      they differ) and lists keys it does not manage without touching them. Preview first; the dry
@@ -206,9 +207,18 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
      key then has `metadata.lab=true` and the `lab` access group. Removing the name sets
      `lab: false` on the next run. The master key has no lab metadata, so it is refused too.
    - **No tools on lab models.** The same hook removes every tool field (`tools`, `tool_choice`,
-     `functions`, `function_call`, `parallel_tool_calls`, `mcp_servers`) from a lab request, for
-     every key, and refuses with 400 a lab request that carries Open WebUI's legacy Code Interpreter
-     prompt. Lab models answer; they never act.
+     `functions`, `function_call`, `parallel_tool_calls`, `mcp_servers`) from a lab request, and
+     refuses with 400 a lab request that carries Open WebUI's legacy Code Interpreter prompt. Lab
+     models answer; they never act.
+   - **The one exception: the sandbox key** (`LAB_SANDBOX="1"` in site.env, then deploy).
+     provision-keys creates the `lab-sandbox` key (lab models only, `metadata.lab=true` and
+     `metadata.lab_tools=true`). For that key the hook keeps the tool fields a client executes
+     (function tools, `tool_choice`, `functions`, `function_call`, `parallel_tool_calls`) and still
+     removes `mcp_servers` and every tool that is not a plain function. It exists for an eval
+     harness that runs every tool call in a sandbox without a network. The gateway cannot see where
+     a client runs its tools, so holding the key is the whole control: copy
+     `/srv/gateway/keys/lab-sandbox.key` to that harness only, never to an interactive agent.
+     Turning `LAB_SANDBOX` off sets both flags to false on the next run.
    - **Lab models in Open WebUI** (`LAB_WEBUI="1"` in site.env, then deploy). provision-keys creates
      the `open-webui-lab` key (lab models only, `metadata.lab=true`; the shared `open-webui` key never
      gets lab access) and adds a third connection to `/srv/webui/.env`: the gateway again, with that
