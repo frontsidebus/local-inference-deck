@@ -346,3 +346,69 @@ def test_tool_strip_is_never_skipped_by_hook_errors(monkeypatch):
     monkeypatch.setattr(H, "normalize", lambda *a, **k: 1 / 0)
     d = _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]})
     assert "tools" not in d
+
+
+# --- the sandbox key: the one key whose lab requests keep function tools ------------------
+
+SANDBOX_KEY = Key({"lab": True, "lab_tools": True}, "lab-sandbox")
+MSG_TOOL = {"name": "bash", "input_schema": {"type": "object"}}
+
+
+@pytest.mark.parametrize("call_type", ["acompletion", "anthropic_messages", "aresponses"])
+def test_sandbox_key_keeps_client_tool_fields_and_loses_mcp(call_type):
+    data = {"model": "local/lab-x", "messages": [{"role": "user", "content": "hi"}], "tools": [TOOL, MSG_TOOL],
+            "tool_choice": "auto", "functions": [TOOL["function"]], "function_call": "auto",
+            "parallel_tool_calls": False, "mcp_servers": [{"url": "x"}]}
+    d = _hook(data, call_type, key=SANDBOX_KEY)
+    assert d["tools"] == [TOOL, MSG_TOOL] and d["tool_choice"] == "auto"
+    assert d["functions"] and d["function_call"] == "auto" and d["parallel_tool_calls"] is False
+    assert "mcp_servers" not in d
+
+
+@pytest.mark.parametrize("key", [
+    Key({"lab": True}), Key({"lab": True, "lab_tools": False}), Key({"lab": True, "lab_tools": "true"}),
+    Key({"lab": True, "lab_tools": 1}),
+])
+def test_only_exact_lab_tools_true_keeps_tools(key):
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL], "tool_choice": "auto"}, key=key)
+    assert not any(f in d for f in H.LAB_TOOL_FIELDS)
+
+
+def test_lab_tools_without_lab_is_still_refused():
+    with pytest.raises(Exception) as e:
+        _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]}, key=Key({"lab_tools": True}))
+    assert e.value.status_code == 403
+
+
+def test_sandbox_key_drops_tools_that_are_not_functions():
+    server = [{"type": "web_search_20250305", "name": "web_search"}, {"type": "code_interpreter"},
+              {"type": "mcp", "server_url": "x"}, "bash"]
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": server + [TOOL], "tool_choice": "auto"},
+              key=SANDBOX_KEY)
+    assert d["tools"] == [TOOL] and d["tool_choice"] == "auto"
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": server, "tool_choice": "auto",
+               "parallel_tool_calls": True}, key=SANDBOX_KEY)
+    assert not any(f in d for f in ("tools", "tool_choice", "parallel_tool_calls"))
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": "bash"}, key=SANDBOX_KEY)
+    assert "tools" not in d
+
+
+def test_sandbox_key_is_still_refused_code_interpreter():
+    with pytest.raises(Exception) as e:
+        _hook({"model": "local/lab-x", "messages": [{"role": "user", "content": CI_PROMPT}], "tools": [TOOL]},
+              key=SANDBOX_KEY)
+    assert e.value.status_code == 400
+
+
+def test_sandbox_key_log_names_the_alias_and_no_prompt(caplog):
+    caplog.set_level("INFO", logger="LiteLLM Proxy")
+    _hook({"model": "local/lab-x", "messages": [{"role": "user", "content": "PROMPT-MARKER-321"}],
+           "tools": [TOOL]}, key=SANDBOX_KEY)
+    assert "lab-sandbox" in caplog.text and "PROMPT-MARKER" not in caplog.text
+
+
+def test_sandbox_tools_survive_hook_errors_only_for_the_sandbox_key(monkeypatch):
+    monkeypatch.setattr(H, "cap_output", lambda *a: 1 / 0)
+    monkeypatch.setattr(H, "normalize", lambda *a, **k: 1 / 0)
+    assert "tools" in _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]}, key=SANDBOX_KEY)
+    assert "tools" not in _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]})

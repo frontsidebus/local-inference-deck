@@ -40,6 +40,13 @@ false (the key then reaches nothing: its allow-list is lab models only). Tool us
 is stopped in the gateway (spark_hooks.py), not here. The .env is rewritten only when it differs;
 deploy.sh recreates Open WebUI when it changed.
 
+Sandbox key (LAB_SANDBOX non-empty in site.env): a key, lab-sandbox, whose allow-list is the lab
+models only and which has metadata.lab=true and metadata.lab_tools=true. It is the ONLY key for
+which spark_hooks.py leaves function tools on a lab request, and it is for an eval harness that
+runs every tool call in a sandbox without a network. Copy keys/lab-sandbox.key to that harness
+only; never give it to an interactive agent, whose tools run on the operator's machine. Turning
+LAB_SANDBOX off sets both flags to false on the next run (the key then reaches nothing).
+
 Never prints a key. The master key is read from /srv/gateway/.env.
 
 Usage: provision-keys.py [--dry-run] [--root DESTDIR]
@@ -66,6 +73,11 @@ LAB_KEY_ALIASES = []
 LAB_WEBUI = True
 # @@else@@
 LAB_WEBUI = False
+# @@endif@@
+# @@if LAB_SANDBOX@@
+LAB_SANDBOX = True
+# @@else@@
+LAB_SANDBOX = False
 # @@endif@@
 LIMITS = {"rpm_limit": 60, "max_parallel_requests": 4}
 
@@ -94,10 +106,16 @@ KEY_CLASSES = {
     "user": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD],
     # Open WebUI's lab connection (LAB_WEBUI): lab models only, nothing else
     "open-webui-lab": [LAB_WILDCARD, LAB_GROUP],
+    # the sandboxed eval harness (LAB_SANDBOX): lab models only, and the one key that keeps tools
+    "lab-sandbox": [LAB_WILDCARD, LAB_GROUP],
 }
 HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
-                 "open-webui-lab": "open-webui-lab"}   # every other harness: agent
+                 "open-webui-lab": "open-webui-lab",
+                 "lab-sandbox": "lab-sandbox"}         # every other harness: agent
 WEBUI_LAB_ALIAS = "open-webui-lab"
+SANDBOX_ALIAS = "lab-sandbox"
+# Keys that exist only while their switch is on. Always synced, so switching one off clears its flags.
+OPTIONAL_KEYS = {WEBUI_LAB_ALIAS: LAB_WEBUI, SANDBOX_ALIAS: LAB_SANDBOX}
 
 args = sys.argv[1:]
 DRY = "--dry-run" in args
@@ -203,6 +221,8 @@ def desired(name, kind):
     """(models, lab) a managed key should have."""
     if kind == "harness" and name == WEBUI_LAB_ALIAS:
         return list(KEY_CLASSES["open-webui-lab"]), LAB_WEBUI
+    if kind == "harness" and name == SANDBOX_ALIAS:
+        return list(KEY_CLASSES["lab-sandbox"]), LAB_SANDBOX
     lab = kind == "user" and name in LAB_KEY_ALIASES
     models = list(KEY_CLASSES[key_class(name, kind)])
     if lab:
@@ -210,13 +230,22 @@ def desired(name, kind):
     return models, lab
 
 
+def desired_tools(name, kind):
+    """metadata.lab_tools a managed key should have: true for the sandbox key while LAB_SANDBOX is on."""
+    return kind == "harness" and name == SANDBOX_ALIAS and LAB_SANDBOX
+
+
+def creatable(name):
+    return OPTIONAL_KEYS.get(name, True)
+
+
 def managed_names():
-    """(name, kind) of every managed key. open-webui-lab is always synced (so turning LAB_WEBUI
-    off clears its lab flag) but only created when LAB_WEBUI is on."""
-    names = [(n, "harness") for n in HARNESS_KEYS if n != WEBUI_LAB_ALIAS]
+    """(name, kind) of every managed key. The OPTIONAL_KEYS (open-webui-lab, lab-sandbox) are always
+    synced (so turning a switch off clears the key's flags) but only created while their switch is on."""
+    names = [(n, "harness") for n in HARNESS_KEYS if n not in OPTIONAL_KEYS]
     users = [(n, "user") for n in SPARK_USERS]
-    if LAB_WEBUI or names or users:
-        names.append((WEBUI_LAB_ALIAS, "harness"))
+    if names or users or any(OPTIONAL_KEYS.values()):
+        names += [(n, "harness") for n in OPTIONAL_KEYS]
     return names + users
 
 
@@ -237,6 +266,9 @@ def check_lab_aliases():
     if bad:
         sys.exit("provision-keys: LAB_KEY_ALIASES may only name SPARK_USERS entries (harness keys "
                  "never get lab access); not allowed: " + " ".join(bad))
+    clash = [n for n in OPTIONAL_KEYS if n in SPARK_USERS]
+    if clash:
+        sys.exit("provision-keys: SPARK_USERS may not use a reserved key name: " + " ".join(clash))
 
 
 def fmt_models(models):
@@ -245,6 +277,10 @@ def fmt_models(models):
 
 def is_lab(meta):
     return isinstance(meta, dict) and meta.get("lab") is True
+
+
+def has_tools(meta):
+    return isinstance(meta, dict) and meta.get("lab_tools") is True
 
 
 def plan_update(name, kind, cur):
@@ -258,9 +294,12 @@ def plan_update(name, kind, cur):
     if sorted(cur.get("models") or []) != sorted(models):
         body["models"] = models
     meta = cur.get("metadata") if isinstance(cur.get("metadata"), dict) else {}
-    if is_lab(meta) != lab:
+    tools = desired_tools(name, kind)
+    if is_lab(meta) != lab or has_tools(meta) != tools:
         new_meta = dict(meta)
         new_meta["lab"] = lab
+        if tools or "lab_tools" in meta:      # only the sandbox key ever carries the field
+            new_meta["lab_tools"] = tools
         body["metadata"] = new_meta
     return body or None
 
@@ -272,6 +311,10 @@ def describe(name, cur, body):
     lab_old = is_lab(meta)
     lab_new = body["metadata"]["lab"] if body and "metadata" in body else lab_old
     lab = "" if lab_old == lab_new else "; lab %s -> %s" % (str(lab_old).lower(), str(lab_new).lower())
+    tools_old = has_tools(meta)
+    tools_new = has_tools(body["metadata"]) if body and "metadata" in body else tools_old
+    if tools_old != tools_new:
+        lab += "; lab_tools %s -> %s" % (str(tools_old).lower(), str(tools_new).lower())
     return "%s: %s -> %s%s" % (name, fmt_models(old), fmt_models(new), lab)
 
 
@@ -304,8 +347,9 @@ def sync_models(names, master):
     if master is None:
         for n, kind in names:
             models, lab = desired(n, kind)
-            log("would set %s (%s): models %s%s (live keys not read)"
-                % (n, key_class(n, kind), fmt_models(models), "; lab true" if lab else ""))
+            log("would set %s (%s): models %s%s%s (live keys not read)"
+                % (n, key_class(n, kind), fmt_models(models), "; lab true" if lab else "",
+                   "; lab_tools true" if desired_tools(n, kind) else ""))
         return
     try:
         keys = list_keys(master)
@@ -338,14 +382,15 @@ def sync_models(names, master):
                     % (n, getattr(e, "code", e), fmt_models(cur.get("models") or [])))
                 continue
             log("updated %s" % describe(n, cur, body))
-        if not by_alias.get(n) and (n != WEBUI_LAB_ALIAS or LAB_WEBUI):
+        if not by_alias.get(n) and creatable(n):
             log("missing %s: no key with this alias in LiteLLM%s" % (n, " (would be created)" if DRY else ""))
         if len(by_alias.get(n, [])) > 1:
             log("WARN    %s: %d keys share this alias; each was synced" % (n, len(by_alias[n])))
     for alias in sorted(a for a in by_alias if a not in managed and a):
         for cur in by_alias[alias]:
-            log("unmanaged %s: models %s%s (not in HARNESS_KEYS/SPARK_USERS; not changed)"
-                % (alias, fmt_models(cur.get("models") or []), "; lab true" if is_lab(cur.get("metadata")) else ""))
+            log("unmanaged %s: models %s%s%s (not in HARNESS_KEYS/SPARK_USERS; not changed)"
+                % (alias, fmt_models(cur.get("models") or []), "; lab true" if is_lab(cur.get("metadata")) else "",
+                   "; lab_tools true" if has_tools(cur.get("metadata")) else ""))
     if by_alias.get(None) or by_alias.get(""):
         log("unmanaged: %d key(s) without an alias (not changed)"
             % (len(by_alias.get(None, [])) + len(by_alias.get("", []))))
@@ -372,7 +417,7 @@ def main():
     if not names:
         log("HARNESS_KEYS and SPARK_USERS are empty; nothing to do")
     todo = [(n, k) for n, k in names if not read_secret(os.path.join(KEY_DIR, n + ".key"))
-            and (n != WEBUI_LAB_ALIAS or LAB_WEBUI)]
+            and creatable(n)]
     for entry in names:
         if entry not in todo and read_secret(os.path.join(KEY_DIR, entry[0] + ".key")):
             log("keep    keys/%s.key (exists)" % entry[0])
@@ -381,8 +426,8 @@ def main():
     if DRY:
         for n, k in todo:
             models, lab = desired(n, k)
-            log("would create %s key %s (rpm 60, 4 parallel, models %s%s) unless the alias exists"
-                % (k, n, fmt_models(models), ", lab" if lab else ""))
+            log("would create %s key %s (rpm 60, 4 parallel, models %s%s%s) unless the alias exists"
+                % (k, n, fmt_models(models), ", lab" if lab else "", ", lab_tools" if desired_tools(n, k) else ""))
     elif names:
         master = env_get(GW_ENV, "LITELLM_MASTER_KEY")
         if not master or master == "CHANGEME":
@@ -399,9 +444,10 @@ def main():
                     "LiteLLM UI and write it to keys/%s.key" % (n, n, n))
                 continue
             models, lab = desired(n, kind)
-            res = api("POST", "/key/generate", master, dict(
-                LIMITS, key_alias=n, models=models,
-                metadata={"kind": kind, "created_by": "provision-keys", "lab": lab}))
+            meta = {"kind": kind, "created_by": "provision-keys", "lab": lab}
+            if desired_tools(n, kind):
+                meta["lab_tools"] = True
+            res = api("POST", "/key/generate", master, dict(LIMITS, key_alias=n, models=models, metadata=meta))
             key = res.get("key", "")
             if not key:
                 sys.exit("provision-keys: no key returned for " + n)

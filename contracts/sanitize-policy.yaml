@@ -33,6 +33,7 @@ rules:
   - {"key": "HARNESS_KEYS", "action": "skip", "class": "names"}
   - {"key": "LAB_KEY_ALIASES", "action": "check", "class": "check"}
   - {"key": "LAB_WEBUI", "action": "check", "class": "check"}
+  - {"key": "LAB_SANDBOX", "action": "check", "class": "check"}
   - {"key": "TELEMETRY_GROUP", "action": "skip", "class": "generic"}
   - {"key": "DIGEST_GROUP", "action": "skip", "class": "generic"}
   - {"key": "CHAT_GROUP", "action": "skip", "class": "generic"}
