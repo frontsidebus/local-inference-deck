@@ -218,7 +218,12 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
      harness that runs every tool call in a sandbox without a network. The gateway cannot see where
      a client runs its tools, so holding the key is the whole control: copy
      `/srv/gateway/keys/lab-sandbox.key` to that harness only, never to an interactive agent.
-     Turning `LAB_SANDBOX` off sets both flags to false on the next run.
+     Turning `LAB_SANDBOX` off sets both flags to false on the next run. Any non-empty value is on,
+     `"0"` included; provision-keys prints the state on every run. Turning it on:
+     [docs/runbooks/lab-sandbox.md](../docs/runbooks/lab-sandbox.md).
+   - **Two fields that would get around the lab rules.** The hook removes client-named fallback
+     models (`fallbacks` and its variants) from every request, and `extra_body` from every lab
+     request. LiteLLM would act on both after the hook has run.
    - **Lab models in Open WebUI** (`LAB_WEBUI="1"` in site.env, then deploy). provision-keys creates
      the `open-webui-lab` key (lab models only, `metadata.lab=true`; the shared `open-webui` key never
      gets lab access) and adds a third connection to `/srv/webui/.env`: the gateway again, with that
