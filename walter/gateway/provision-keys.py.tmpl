@@ -46,10 +46,15 @@ which spark_hooks.py leaves function tools on a lab request, and it is for an ev
 runs every tool call in a sandbox without a network. Copy keys/lab-sandbox.key to that harness
 only; never give it to an interactive agent, whose tools run on the operator's machine. Turning
 LAB_SANDBOX off sets both flags to false on the next run (the key then reaches nothing).
+The kill switch: while keys/lab-sandbox.disabled exists, the sandbox key is treated as off,
+whatever LAB_SANDBOX says. spark-sandbox-key.py (walter/sandbox-key) writes and removes that
+marker from a flag in AWS and then runs this script with --sync-only.
 
 Never prints a key. The master key is read from /srv/gateway/.env.
 
-Usage: provision-keys.py [--dry-run] [--root DESTDIR]
+Usage: provision-keys.py [--dry-run] [--sync-only] [--root DESTDIR]
+  --sync-only   bring the existing keys to their allow-lists and flags; create nothing and leave
+                the Open WebUI .env alone
 """
 import hashlib
 import json
@@ -114,14 +119,19 @@ HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
                  "lab-sandbox": "lab-sandbox"}         # every other harness: agent
 WEBUI_LAB_ALIAS = "open-webui-lab"
 SANDBOX_ALIAS = "lab-sandbox"
-# Keys that exist only while their switch is on. Always synced, so switching one off clears its flags.
-OPTIONAL_KEYS = {WEBUI_LAB_ALIAS: LAB_WEBUI, SANDBOX_ALIAS: LAB_SANDBOX}
 
 args = sys.argv[1:]
 DRY = "--dry-run" in args
 ROOT = args[args.index("--root") + 1].rstrip("/") if "--root" in args else ""
 GW_ENV = ROOT + "/srv/gateway/.env"
 KEY_DIR = ROOT + "/srv/gateway/keys"
+SYNC_ONLY = "--sync-only" in args
+# The kill switch's marker (walter/sandbox-key): present = the sandbox key is off, whatever LAB_SANDBOX says.
+SANDBOX_MARKER = KEY_DIR + "/" + SANDBOX_ALIAS + ".disabled"
+SANDBOX_KILLED = os.path.exists(SANDBOX_MARKER)
+SANDBOX_ON = LAB_SANDBOX and not SANDBOX_KILLED
+# Keys that exist only while their switch is on. Always synced, so switching one off clears its flags.
+OPTIONAL_KEYS = {WEBUI_LAB_ALIAS: LAB_WEBUI, SANDBOX_ALIAS: SANDBOX_ON}
 WEBUI_ENV = ROOT + "/srv/webui/.env"
 HERMES_GW_KEY = ROOT + "/srv/webui/hermes-gateway.key"
 LLAMA_SWAP_CONFIG = ROOT + "/etc/llama-swap/config.yaml"
@@ -222,7 +232,7 @@ def desired(name, kind):
     if kind == "harness" and name == WEBUI_LAB_ALIAS:
         return list(KEY_CLASSES["open-webui-lab"]), LAB_WEBUI
     if kind == "harness" and name == SANDBOX_ALIAS:
-        return list(KEY_CLASSES["lab-sandbox"]), LAB_SANDBOX
+        return list(KEY_CLASSES["lab-sandbox"]), SANDBOX_ON
     lab = kind == "user" and name in LAB_KEY_ALIASES
     models = list(KEY_CLASSES[key_class(name, kind)])
     if lab:
@@ -232,7 +242,7 @@ def desired(name, kind):
 
 def desired_tools(name, kind):
     """metadata.lab_tools a managed key should have: true for the sandbox key while LAB_SANDBOX is on."""
-    return kind == "harness" and name == SANDBOX_ALIAS and LAB_SANDBOX
+    return kind == "harness" and name == SANDBOX_ALIAS and SANDBOX_ON
 
 
 def creatable(name):
@@ -430,7 +440,19 @@ def dry_master():
 def main():
     check_lab_aliases()
     # Any non-empty LAB_SANDBOX is on, "0" and "false" included (render.sh's rule for every switch).
-    log("lab-sandbox key: LAB_SANDBOX is %s" % ("ON (lab models with function tools)" if LAB_SANDBOX else "off"))
+    log("lab-sandbox key: LAB_SANDBOX is %s" % (
+        "off" if not LAB_SANDBOX else
+        "on, but the key is DISABLED by the kill switch (keys/%s.disabled)" % SANDBOX_ALIAS if SANDBOX_KILLED else
+        "ON (lab models with function tools)"))
+    if SYNC_ONLY:
+        if DRY:
+            master = dry_master()
+        else:
+            master = env_get(GW_ENV, "LITELLM_MASTER_KEY")
+            if not master or master == "CHANGEME":
+                sys.exit("provision-keys: LITELLM_MASTER_KEY not set in " + GW_ENV)
+        sync_models(managed_names(), master)
+        return
     names = managed_names()
     if not names:
         log("HARNESS_KEYS and SPARK_USERS are empty; nothing to do")

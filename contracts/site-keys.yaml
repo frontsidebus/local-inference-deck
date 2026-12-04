@@ -82,6 +82,9 @@ keys:
   - {"name": "WG_EDGE_PUBLIC_KEY", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": true, "default": "CHANGEME", "sanitize": "check"}
   - {"name": "RESTIC_BUCKET", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "RESTIC_REGION", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "us-east-1", "sanitize": "check"}
+  - {"name": "SANDBOX_KEY_SECRET", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
+  - {"name": "SANDBOX_KEY_FLAG", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "/spark/lab-sandbox/enabled", "sanitize": "check"}
+  - {"name": "SANDBOX_KEY_REGION", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "us-east-1", "sanitize": "check"}
   - {"name": "LAB_HF_ORGS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_MODELS_QUOTA_GB", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "1500", "sanitize": "check"}
   - {"name": "LAB_FREE_RESERVE_GB", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "300", "sanitize": "check"}

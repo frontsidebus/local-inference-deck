@@ -37,7 +37,7 @@ site.env.bak-*
 evals/data/
 evals/results/
 
-# terraform (hypervisor/gaming/vpn-exit): state and real variables hold the account id and addresses
+# terraform (hypervisor/gaming/vpn-exit, walter/sandbox-key/terraform): state and real variables hold the account id and addresses
 .terraform/
 *.tfstate
 *.tfstate.*

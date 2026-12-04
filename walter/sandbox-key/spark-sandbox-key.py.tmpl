@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""spark-sandbox-key -- keep the lab-sandbox key's copy in AWS Secrets Manager current, and obey
+the kill switch.
+
+Installed to /usr/local/sbin/spark-sandbox-key.py (root 0750) and run every minute by
+spark-sandbox-key.timer when SANDBOX_KEY_SECRET is set in site.env. One run:
+
+  1. Assumes the writer role with the access key in /etc/spark-sandbox-key/aws.env. That role
+     can do two things only: read the kill-switch parameter and write this one secret.
+  2. Reads the kill switch, the SSM parameter SANDBOX_KEY_FLAG. Exactly "true" means enabled;
+     any other value means disabled.
+  3. Disabled: writes /srv/gateway/keys/lab-sandbox.disabled and runs provision-keys.py
+     --sync-only, which then takes lab and lab_tools off every key with the alias lab-sandbox
+     (it reaches nothing after that). provision-keys.py honours the marker on every later
+     deploy too. Enabled again: removes the marker and runs the same sync.
+  4. Enabled: when /srv/gateway/keys/lab-sandbox.key differs from what was last pushed, writes
+     it to the secret. A rotated key reaches the harness on its next run.
+
+The switch fails closed. When the parameter cannot be read (no network, no credentials, AWS
+down), the last value read is kept for MAX_STALE seconds, then the key is disabled until a
+read succeeds. Before the first successful read the key is disabled.
+
+Never prints the key or a credential. Stdlib only.
+
+Usage: spark-sandbox-key.py [--root DESTDIR]
+"""
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+SECRET_NAME = "${SANDBOX_KEY_SECRET}"
+FLAG = "${SANDBOX_KEY_FLAG}"
+REGION = "${SANDBOX_KEY_REGION}"
+MAX_STALE = 900     # seconds the last value read stays in force while the parameter is unreadable
+
+args = sys.argv[1:]
+ROOT = args[args.index("--root") + 1].rstrip("/") if "--root" in args else ""
+AWS_ENV = ROOT + "/etc/spark-sandbox-key/aws.env"
+KEY_FILE = ROOT + "/srv/gateway/keys/lab-sandbox.key"
+MARKER = ROOT + "/srv/gateway/keys/lab-sandbox.disabled"
+STATE = ROOT + "/var/lib/spark-sandbox-key/state.json"
+PROVISION = [ROOT + "/srv/gateway/provision-keys.py", "--sync-only"] + (["--root", ROOT] if ROOT else [])
+
+
+def log(msg):
+    print("spark-sandbox-key: " + msg, file=sys.stderr)
+
+
+class AwsError(Exception):
+    pass
+
+
+# --- SigV4 (AWS Signature Version 4), POST / with a body, no query string -----------------
+
+def _hmac(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def sign(service, host, headers, body, creds, now):
+    """headers plus host, x-amz-date, the session token if any, and Authorization.
+    creds: {"id", "secret", "token" or None}. now: a UTC datetime."""
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    day = now.strftime("%Y%m%d")
+    h = {k.lower(): v.strip() for k, v in headers.items()}
+    h["host"] = host
+    h["x-amz-date"] = amz_date
+    if creds.get("token"):
+        h["x-amz-security-token"] = creds["token"]
+    signed = ";".join(sorted(h))
+    canonical = "\n".join(["POST", "/", "", "".join("%s:%s\n" % (k, h[k]) for k in sorted(h)), signed,
+                           hashlib.sha256(body).hexdigest()])
+    scope = "%s/%s/%s/aws4_request" % (day, REGION, service)
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    k = _hmac(("AWS4" + creds["secret"]).encode(), day)
+    for part in (REGION, service, "aws4_request"):
+        k = _hmac(k, part)
+    h["authorization"] = "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s" % (
+        creds["id"], scope, signed, hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest())
+    return h
+
+
+def http_post(url, headers, body):
+    """(status, body bytes). The one function the tests replace."""
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def call(service, headers, body, creds):
+    host = "%s.%s.amazonaws.com" % (service, REGION)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        status, data = http_post("https://" + host + "/", sign(service, host, headers, body, creds, now), body)
+    except (urllib.error.URLError, OSError) as e:
+        raise AwsError("%s not reachable (%s)" % (service, getattr(e, "reason", e)))
+    if status != 200:
+        raise AwsError("%s answered %s %s" % (service, status, error_code(data)))
+    return data
+
+
+def error_code(data):
+    """The error's type name only (AccessDeniedException, ...): never the message, which can echo input."""
+    text = data.decode("utf-8", "replace")
+    try:
+        obj = json.loads(text)
+        return str(obj.get("__type") or obj.get("Error", {}).get("Code") or "").split("#")[-1][:80]
+    except (ValueError, AttributeError):
+        pass
+    try:
+        for el in ET.fromstring(text).iter():
+            if el.tag.split("}")[-1] == "Code":
+                return (el.text or "")[:80]
+    except ET.ParseError:
+        pass
+    return ""
+
+
+def json_call(service, target, payload, creds):
+    return json.loads(call(service, {"content-type": "application/x-amz-json-1.1", "x-amz-target": target},
+                           json.dumps(payload).encode(), creds))
+
+
+def read_aws_env():
+    env = {}
+    try:
+        with open(AWS_ENV) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = v.strip().strip('"')
+    except FileNotFoundError:
+        raise AwsError("no " + AWS_ENV)
+    missing = [k for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SANDBOX_KEY_ROLE_ARN") if not env.get(k)]
+    if missing:
+        raise AwsError("%s lacks %s" % (AWS_ENV, ", ".join(missing)))
+    return env
+
+
+def assume_role(env):
+    body = urllib.parse.urlencode({
+        "Action": "AssumeRole", "Version": "2011-06-15", "RoleArn": env["SANDBOX_KEY_ROLE_ARN"],
+        "RoleSessionName": "spark-sandbox-key", "DurationSeconds": "900"}).encode()
+    data = call("sts", {"content-type": "application/x-www-form-urlencoded; charset=utf-8", "accept": "application/json"},
+                body, {"id": env["AWS_ACCESS_KEY_ID"], "secret": env["AWS_SECRET_ACCESS_KEY"], "token": None})
+    text = data.decode("utf-8", "replace")
+    try:
+        c = json.loads(text)["AssumeRoleResponse"]["AssumeRoleResult"]["Credentials"]
+        out = {"id": c["AccessKeyId"], "secret": c["SecretAccessKey"], "token": c["SessionToken"]}
+    except (ValueError, KeyError, TypeError):
+        try:
+            found = {el.tag.split("}")[-1]: el.text for el in ET.fromstring(text).iter()}
+            out = {"id": found["AccessKeyId"], "secret": found["SecretAccessKey"], "token": found["SessionToken"]}
+        except (ET.ParseError, KeyError):
+            raise AwsError("sts: no credentials in the answer")
+    if not all(out.values()):
+        raise AwsError("sts: incomplete credentials in the answer")
+    return out
+
+
+def read_flag(creds):
+    return json_call("ssm", "AmazonSSM.GetParameter", {"Name": FLAG}, creds)["Parameter"]["Value"].strip() == "true"
+
+
+def push_key(creds, key):
+    json_call("secretsmanager", "secretsmanager.PutSecretValue",
+              {"SecretId": SECRET_NAME, "SecretString": key,
+               "ClientRequestToken": hashlib.sha256(("spark-sandbox-key|" + key).encode()).hexdigest()}, creds)
+
+
+# --- state, marker, sync --------------------------------------------------------------------
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            s = json.load(f)
+            return s if isinstance(s, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), mode=0o700, exist_ok=True)
+    tmp = STATE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+
+
+def set_marker(disabled, reason):
+    if disabled:
+        os.makedirs(os.path.dirname(MARKER), mode=0o700, exist_ok=True)
+        fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(reason + "\n")
+    elif os.path.exists(MARKER):
+        os.remove(MARKER)
+
+
+def run_provision():
+    """True when provision-keys.py --sync-only brought the keys in line with the marker."""
+    try:
+        return subprocess.run(PROVISION, timeout=120).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log("provision-keys did not run (%s)" % type(e).__name__)
+        return False
+
+
+def read_key():
+    try:
+        with open(KEY_FILE) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def tick(now=None):
+    """One run. Returns the exit code: 0 in order, 1 something failed and the next run retries."""
+    now = time.time() if now is None else now
+    state = load_state()
+    creds, rc = None, 0
+    reason = "kill switch: %s is not \"true\"" % FLAG
+    try:
+        creds = assume_role(read_aws_env())
+        enabled = read_flag(creds)
+        state.update(flag=enabled, flag_read_at=now)
+    except (AwsError, KeyError, ValueError, TypeError) as e:
+        rc = 1
+        age = now - float(state.get("flag_read_at") or 0)
+        if state.get("flag") is True and age <= MAX_STALE:
+            enabled = True
+            log("kill switch not readable (%s); last read %d s ago said enabled, kept for up to %d s"
+                % (e, age, MAX_STALE))
+        else:
+            enabled = False
+            reason = "kill switch not readable%s" % (" for %d s" % age if state.get("flag_read_at") else " yet")
+            log("%s (%s): the key is DISABLED until a read succeeds" % (reason, e))
+
+    if os.path.exists(MARKER) == enabled or state.get("applied") is not enabled:
+        set_marker(not enabled, reason)
+        if run_provision():
+            state["applied"] = enabled
+            log("lab-sandbox key is now %s" % ("enabled" if enabled else "DISABLED (%s)" % reason))
+        else:
+            state["applied"] = None
+            rc = 1
+            log("the marker says %s but the key sync failed; retried on the next run"
+                % ("enabled" if enabled else "DISABLED"))
+
+    if enabled and creds:
+        key = read_key()
+        digest = hashlib.sha256(key.encode()).hexdigest() if key else None
+        if key and state.get("pushed") != digest:
+            try:
+                push_key(creds, key)
+                state["pushed"] = digest
+                log("pushed the current key to the secret")
+            except (AwsError, ValueError) as e:
+                rc = 1
+                log("could not write the secret (%s); retried on the next run" % e)
+        elif not key:
+            log("no %s yet (LAB_SANDBOX on and deployed?)" % KEY_FILE[len(ROOT):])
+    save_state(state)
+    return rc
+
+
+if __name__ == "__main__":
+    if not SECRET_NAME:
+        log("SANDBOX_KEY_SECRET is empty: nothing to do")
+        sys.exit(0)
+    sys.exit(tick())

@@ -221,6 +221,10 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
      Turning `LAB_SANDBOX` off sets both flags to false on the next run. Any non-empty value is on,
      `"0"` included; provision-keys prints the state on every run. Turning it on:
      [docs/runbooks/lab-sandbox.md](../docs/runbooks/lab-sandbox.md).
+   - **The sandbox key in AWS Secrets Manager, with a kill switch** (`SANDBOX_KEY_SECRET` in site.env;
+     optional): [sandbox-key/README.md](sandbox-key/README.md). Walter pushes the key to one secret and
+     watches one parameter; while the parameter is not `true`, `keys/lab-sandbox.disabled` exists and
+     provision-keys treats the sandbox key as off.
    - **Two fields that would get around the lab rules.** The hook removes client-named fallback
      models (`fallbacks` and its variants) from every request, and `extra_body` from every lab
      request. LiteLLM would act on both after the hook has run.

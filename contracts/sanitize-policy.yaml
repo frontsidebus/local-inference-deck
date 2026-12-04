@@ -53,6 +53,9 @@ rules:
   - {"key": "WG_EDGE_PUBLIC_KEY", "action": "check", "class": "check"}
   - {"key": "RESTIC_BUCKET", "action": "check", "class": "check"}
   - {"key": "RESTIC_REGION", "action": "check", "class": "check"}
+  - {"key": "SANDBOX_KEY_SECRET", "action": "check", "class": "check"}
+  - {"key": "SANDBOX_KEY_FLAG", "action": "check", "class": "check"}
+  - {"key": "SANDBOX_KEY_REGION", "action": "check", "class": "check"}
   - {"key": "LAB_HF_ORGS", "action": "check", "class": "check"}
   - {"key": "LAB_MODELS_QUOTA_GB", "action": "check", "class": "check"}
   - {"key": "LAB_FREE_RESERVE_GB", "action": "check", "class": "check"}

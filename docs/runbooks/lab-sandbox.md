@@ -129,6 +129,11 @@ Repeat step 0, then on Walter `sudo walter/deploy.sh --dry-run` and `sudo walter
 
 ## 4. Get the key to the harness, and nowhere else
 
+**Preferred: no key file at all.** [walter/sandbox-key](../../walter/sandbox-key/README.md) puts the
+key in AWS Secrets Manager: Walter pushes it, the harness fetches it for each run with a role that
+needs MFA, and a kill switch outside the stack disables the key within about a minute. With it,
+skip the copy below.
+
 Holding the key is the whole control. A file the operator's user can read is readable by every
 interactive agent that runs as that user, and those run their tools on the operator's machine.
 Prefer a separate Unix account that only the eval harness runs as; never put the key in a repo

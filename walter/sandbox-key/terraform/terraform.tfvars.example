@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Every variable has a default.
+# region            = "us-east-1"
+# reader_principals = ["arn:aws:iam::123456789012:user/operator"]   # default: the whole account, with MFA
