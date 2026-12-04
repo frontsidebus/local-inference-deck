@@ -63,10 +63,10 @@ L=http://${BACKEND_WG_IP}:4000
 N=<name>                                   # alias = key file name, e.g. hermes
 OLD=$(sudo cat keys/$N.key)
 
-# same models and limits as the old key, temporary alias <name>-rotated
+# same models, limits and metadata (the lab flags) as the old key, temporary alias <name>-rotated
 BODY=$(curl -s "$L/key/info?key=$OLD" -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
-  | jq --arg a "$N-rotated" '.info | {models, rpm_limit, tpm_limit, max_parallel_requests} + {key_alias: $a}')
-echo "$BODY"                               # holds no secret: check the models and limits
+  | jq --arg a "$N-rotated" '.info | {models, rpm_limit, tpm_limit, max_parallel_requests, metadata} + {key_alias: $a}')
+echo "$BODY"                               # holds no secret: check the models, limits and metadata
 curl -s "$L/key/generate" -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H 'Content-Type: application/json' \
   -d "$BODY" | jq -r .key | sudo install -m 600 /dev/stdin keys/$N.key.new
 NEW=$(sudo cat keys/$N.key.new)
@@ -111,6 +111,9 @@ unset OLD NEW BODY
 
 Restoring the alias keeps spend attribution and the per-key views under the same name, and lets
 `provision-keys.py` (which skips a name whose alias already exists) see the key as present.
+Then `sudo /srv/gateway/provision-keys.py --dry-run` must print `ok` for the name: a key that lost
+its `lab` or `lab_tools` flag in the rotation (`open-webui-lab`, `lab-sandbox`, a `LAB_KEY_ALIASES`
+user) is refused on lab models until the flags are back.
 
 **5. Clean up and record it:** `shred -u` any backup copy made along the way, search for the old
 value once more (Ground rules), and store the new key wherever the owner keeps a copy (a password

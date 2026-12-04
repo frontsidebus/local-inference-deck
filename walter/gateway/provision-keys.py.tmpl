@@ -332,14 +332,26 @@ def list_keys(master, **query):
         page += 1
 
 
-def key_ref(name, cur):
-    """What /key/update gets as `key`: the key file when it is this key (LiteLLM's token is
-    sha256(key) hex), else the token hash itself, which /key/update also accepts."""
-    token = cur.get("token") or ""
+def owns_key(name, cur):
+    """True when keys/<name>.key is this LiteLLM key (its token is sha256(key) hex)."""
     key = read_secret(os.path.join(KEY_DIR, name + ".key"))
-    if key and hashlib.sha256(key.encode()).hexdigest() == token:
-        return key
-    return token
+    return bool(key) and hashlib.sha256(key.encode()).hexdigest() == (cur.get("token") or "")
+
+
+def key_ref(name, cur):
+    """What /key/update gets as `key`: the key file when it is this key, else the token hash
+    itself, which /key/update also accepts."""
+    if owns_key(name, cur):
+        return read_secret(os.path.join(KEY_DIR, name + ".key"))
+    return cur.get("token") or ""
+
+
+def raises_lab_flags(body):
+    """An update that turns lab or lab_tools on. The sandbox key gets that only when its key file
+    is on this host: a key someone else made under the reserved alias is never promoted (clearing
+    the flags, when LAB_SANDBOX goes off, still reaches every key under the alias)."""
+    meta = (body or {}).get("metadata") or {}
+    return meta.get("lab") is True or meta.get("lab_tools") is True
 
 
 def sync_models(names, master):
@@ -365,6 +377,10 @@ def sync_models(names, master):
             body = plan_update(n, kind, cur)
             if body is None:
                 log("ok      %s" % describe(n, cur, None))
+                continue
+            if n == SANDBOX_ALIAS and raises_lab_flags(body) and not owns_key(n, cur):
+                log("WARN    %s: a key with this alias is not the one in keys/%s.key; NOT given lab or "
+                    "lab_tools. Delete or rename that key in LiteLLM, then re-run" % (n, n))
                 continue
             changed += 1
             if DRY:
@@ -413,6 +429,8 @@ def dry_master():
 
 def main():
     check_lab_aliases()
+    # Any non-empty LAB_SANDBOX is on, "0" and "false" included (render.sh's rule for every switch).
+    log("lab-sandbox key: LAB_SANDBOX is %s" % ("ON (lab models with function tools)" if LAB_SANDBOX else "off"))
     names = managed_names()
     if not names:
         log("HARNESS_KEYS and SPARK_USERS are empty; nothing to do")

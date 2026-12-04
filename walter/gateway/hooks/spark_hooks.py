@@ -61,7 +61,15 @@ harness that runs every tool call inside a sandbox without a network. The
 gateway cannot see where a client runs its tools: holding that key is the whole
 control, so it goes to that harness and nothing else. Still removed for it:
 mcp_servers and every tool that is not a plain function (those would run on the
-gateway or a provider, outside any sandbox). The Code Interpreter refusal stays.
+gateway or a provider, outside any sandbox), judged by shape; a tool_choice or
+function_call left pointing at nothing goes too. The Code Interpreter refusal stays.
+
+Two request fields would carry a request past the two lab jobs, so they go
+before LiteLLM acts on them. Fallback models named by the client (fallbacks and
+its variants) are removed from EVERY request: the router calls a fallback
+without running this hook again, so model=coder with a lab fallback would skip
+the guard and the strip. extra_body is removed from every lab request, sandbox
+key included: LiteLLM merges it into the backend request after this hook.
 """
 
 import logging
@@ -388,9 +396,8 @@ def lab_guard(user_api_key_dict, data, call_type):
 LAB_TOOL_FIELDS = ("tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "mcp_servers")
 # What the sandbox key never keeps: fields the gateway or a provider would act on itself.
 LAB_SERVER_TOOL_FIELDS = ("mcp_servers",)
-# A tool the CLIENT executes: chat/responses {"type": "function"}, messages {"name", "input_schema"}
-# (no type, or "custom"). Every other type (web search, code execution, computer use, MCP) is dropped.
-_CLIENT_TOOL_TYPES = (None, "function", "custom")
+# Removed from a lab request for every key: LiteLLM merges extra_body into what the backend gets.
+LAB_PASSTHROUGH_FIELDS = ("extra_body",)
 # Open WebUI's legacy-mode Code Interpreter prompt (DEFAULT_CODE_INTERPRETER_PROMPT, v0.11.4)
 CODE_INTERPRETER_MARKER = '<code_interpreter type="code"'
 _INSTRUCTION_ROLES = ("system", "developer", "user")
@@ -424,31 +431,81 @@ def _instruction_texts(data):
             yield from _texts(m.get("content"))
 
 
+def _named(t):
+    """Name of a tool definition or of a tool_choice: chat {"function": {"name"}}, else {"name"}."""
+    fn = t.get("function")
+    if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+        return fn["name"]
+    return t.get("name") if isinstance(t.get("name"), str) else None
+
+
+def _is_client_tool(t):
+    """A tool the CLIENT executes, by shape. Everything else (web search, code execution, computer
+    use, MCP, provider-native entries, an explicit type null, an empty shell) is not."""
+    if not isinstance(t, dict):
+        return False
+    if "type" not in t:        # messages: {"name", "input_schema"}
+        return isinstance(t.get("name"), str) and isinstance(t.get("input_schema"), dict)
+    if t["type"] == "function":   # chat: {"function": {"name"}}; responses: {"name"}
+        return _named(t) is not None
+    if t["type"] == "custom":
+        return isinstance(t.get("name"), str)
+    return False
+
+
+def _choice_fits(choice, names):
+    """A tool_choice that refers to nothing the hook removed: a mode, or a kept tool by name."""
+    if isinstance(choice, str):                      # auto / none / required / any
+        return True
+    if not isinstance(choice, dict):
+        return False
+    if choice.get("type") in ("auto", "any", "none"):
+        return True
+    if choice.get("type") in ("function", "tool", "custom"):
+        return _named(choice) in names
+    return False
+
+
 def _keep_client_tools(data):
-    """For the sandbox key: drop the server-side fields and every non-function tool.
-    Returns what was removed (field names, and "tools[<type>]" per dropped tool)."""
+    """For the sandbox key: drop the server-side fields, every tool that is not a client function
+    tool, and every tool field left pointing at nothing. Returns what was removed."""
     removed = [f for f in LAB_SERVER_TOOL_FIELDS if f in data]
     for f in removed:
         del data[f]
-    if "tools" in data:
-        tools = data["tools"]
-        kept = [t for t in tools if isinstance(t, dict) and t.get("type") in _CLIENT_TOOL_TYPES] \
-            if isinstance(tools, list) else []
-        dropped = (len(tools) - len(kept)) if isinstance(tools, list) else 1
-        if dropped:
-            removed.append("tools[%d not a function]" % dropped)
+    names = set()
+    for field in ("tools", "functions"):
+        if field not in data:
+            continue
+        items = data[field] if isinstance(data[field], list) else [None]
+        if field == "tools":
+            kept = [t for t in items if _is_client_tool(t)]
+        else:                                        # legacy chat: a list of bare function definitions
+            kept = [t for t in items if isinstance(t, dict) and isinstance(t.get("name"), str)]
+        if len(kept) != len(items):
+            removed.append("%s[%d not a function]" % (field, len(items) - len(kept)))
         if kept:
-            data["tools"] = kept
+            data[field] = kept
+            names.update(n for n in map(_named, kept) if n)
         else:
-            for f in ("tools", "tool_choice", "parallel_tool_calls"):
-                data.pop(f, None)
-    return removed
+            del data[field]
+            if "not a function" not in removed[-1]:
+                removed.append(field)
+    if "tools" not in data:
+        gone = [f for f in ("tool_choice", "parallel_tool_calls") if f in data]
+    else:
+        gone = [f for f in ("tool_choice",) if f in data and not _choice_fits(data[f], names)]
+    if "functions" not in data and "function_call" in data:
+        gone.append("function_call")
+    for f in gone:
+        del data[f]
+    return removed + gone
 
 
 def lab_no_tools(data, call_type, user_api_key_dict=None):
     """Strip tool fields from a lab request; raise 400 for Open WebUI's legacy Code Interpreter.
-    The sandbox key (key_has_lab_tools) keeps client-executed function tools. Returns the removed
-    field names."""
+    The sandbox key (key_has_lab_tools) keeps client-executed function tools. extra_body goes for
+    every key: LiteLLM merges it into the backend request after this hook, so it would carry tools
+    past the strip. Returns the removed field names."""
     if not isinstance(data, dict) or not is_lab_model(data.get("model")):
         return []
     if any(CODE_INTERPRETER_MARKER in t for t in _instruction_texts(data)):
@@ -456,23 +513,50 @@ def lab_no_tools(data, call_type, user_api_key_dict=None):
                     data.get("model"), call_type)
         raise _HTTPException(status_code=400, detail={
             "error": "lab models cannot use Code Interpreter or other tools; turn it off for this chat"})
+    removed = [f for f in LAB_PASSTHROUGH_FIELDS if f in data]
+    for f in removed:
+        del data[f]
     if key_has_lab_tools(user_api_key_dict):
-        removed = _keep_client_tools(data)
-        if any(f in data for f in LAB_TOOL_FIELDS):
+        removed += _keep_client_tools(data)
+        if data.get("tools") or data.get("functions"):
             log.info("spark_hooks: lab request keeps its function tools for sandbox key alias %r (%s, model=%r)",
                      getattr(user_api_key_dict, "key_alias", None), call_type, data.get("model"))
     else:
-        removed = [f for f in LAB_TOOL_FIELDS if f in data]
-        for f in removed:
+        tools = [f for f in LAB_TOOL_FIELDS if f in data]
+        for f in tools:
             del data[f]
+        removed += tools
     if removed:
         log.warning("spark_hooks: removed %s from a lab request (%s, model=%r)",
                     ", ".join(removed), call_type, data.get("model"))
     return removed
 
 
+# --- no client-chosen second model -------------------------------------------------
+# LiteLLM lets a request name fallback models. The router calls them without running this hook
+# again, so a request for an allowed model could reach a lab model through one, past the lab guard
+# and the tool strip. The gateway config defines no fallbacks, so nothing legitimate sends these.
+CLIENT_ROUTING_FIELDS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
+                         "mock_testing_fallbacks", "mock_testing_context_fallbacks",
+                         "mock_testing_content_policy_fallbacks")
+
+
+def strip_client_routing(data, call_type):
+    """Remove client-supplied fallback fields from every request. Returns the removed field names."""
+    if not isinstance(data, dict):
+        return []
+    removed = [f for f in CLIENT_ROUTING_FIELDS if f in data]
+    for f in removed:
+        del data[f]
+    if removed:
+        log.warning("spark_hooks: removed %s from a request (%s, model=%r): clients may not name fallback models",
+                    ", ".join(removed), call_type, data.get("model"))
+    return removed
+
+
 class SparkHooks(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        strip_client_routing(data, call_type)           # first: the guard below reads data["model"] only
         lab_guard(user_api_key_dict, data, call_type)   # outside the try blocks: never skipped
         try:
             if call_type in ("anthropic_messages", "completion", "acompletion", "text_completion"):

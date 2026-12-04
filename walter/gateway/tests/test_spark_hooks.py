@@ -412,3 +412,105 @@ def test_sandbox_tools_survive_hook_errors_only_for_the_sandbox_key(monkeypatch)
     monkeypatch.setattr(H, "normalize", lambda *a, **k: 1 / 0)
     assert "tools" in _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]}, key=SANDBOX_KEY)
     assert "tools" not in _hook({"model": "local/lab-x", "messages": [], "tools": [TOOL]})
+
+
+# --- hardening: fields that would carry a request around the lab rules ---------------------
+
+FALLBACK_FIELDS = ["fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "mock_testing_fallbacks",
+                   "mock_testing_context_fallbacks", "mock_testing_content_policy_fallbacks"]
+
+
+@pytest.mark.parametrize("field", FALLBACK_FIELDS)
+@pytest.mark.parametrize("key", [None, Key({"lab": True}), SANDBOX_KEY])
+@pytest.mark.parametrize("call_type", ["acompletion", "anthropic_messages", "aresponses", "aembedding"])
+def test_client_named_fallbacks_are_removed_from_every_request(field, key, call_type):
+    """model=coder with a lab fallback would skip the lab guard and the tool strip."""
+    d = _hook({"model": "coder", "messages": [], "tools": [TOOL], field: ["local/lab-x", {"model": "lab/y"}]},
+              call_type, key=key)
+    assert field not in d and d["tools"] == [TOOL]
+
+
+def test_fallback_strip_runs_before_the_guard_and_survives_hook_errors(monkeypatch):
+    monkeypatch.setattr(H, "cap_output", lambda *a: 1 / 0)
+    monkeypatch.setattr(H, "normalize", lambda *a, **k: 1 / 0)
+    assert "fallbacks" not in _hook({"model": "coder", "messages": [], "fallbacks": ["local/lab-x"]}, key=None)
+    with pytest.raises(Exception) as e:      # a refused lab request: nothing left to act on either
+        _hook({"model": "local/lab-x", "messages": [], "fallbacks": ["coder"]}, key=None)
+    assert e.value.status_code == 403
+
+
+def test_fallback_log_has_no_prompt(caplog):
+    caplog.set_level("INFO", logger="LiteLLM Proxy")
+    _hook({"model": "coder", "messages": [{"role": "user", "content": "PROMPT-MARKER-111"}],
+           "fallbacks": ["PROMPT-MARKER-222"]}, key=None)
+    assert "removed fallbacks" in caplog.text and "PROMPT-MARKER" not in caplog.text
+
+
+@pytest.mark.parametrize("key", [LAB_KEY, SANDBOX_KEY])
+@pytest.mark.parametrize("extra", [{"tools": [TOOL], "mcp_servers": [{"url": "x"}]}, "tools", None])
+def test_extra_body_is_removed_from_every_lab_request(key, extra):
+    d = _hook({"model": "local/lab-x", "messages": [], "extra_body": extra}, key=key)
+    assert "extra_body" not in d
+
+
+def test_extra_body_is_left_alone_on_other_models():
+    d = _hook({"model": "coder", "messages": [], "extra_body": {"top_k": 20}}, key=None)
+    assert d["extra_body"] == {"top_k": 20}
+
+
+NOT_CLIENT_TOOLS = [
+    {"server_url": "https://e.x/mcp", "server_label": "m", "require_approval": "never"},
+    {"googleSearch": {}}, {"type": None, "mcp": {}}, {"type": "function"}, {"type": "custom"},
+    {"type": "function", "function": {}}, {"name": "x"}, {"name": "x", "input_schema": "y"}, None, 7,
+]
+CLIENT_TOOLS = [TOOL, MSG_TOOL, {"type": "function", "name": "f", "parameters": {}}, {"type": "custom", "name": "c"}]
+
+
+@pytest.mark.parametrize("call_type", ["acompletion", "anthropic_messages", "aresponses"])
+def test_sandbox_key_keeps_tools_by_shape(call_type):
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": NOT_CLIENT_TOOLS + CLIENT_TOOLS}, call_type,
+              key=SANDBOX_KEY)
+    assert d["tools"] == CLIENT_TOOLS
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": list(NOT_CLIENT_TOOLS)}, call_type, key=SANDBOX_KEY)
+    assert "tools" not in d
+
+
+@pytest.mark.parametrize("choice", [
+    "auto", "none", "required", "any", {"type": "auto"}, {"type": "any"}, {"type": "none"},
+    {"type": "function", "function": {"name": "execute_code"}},     # chat
+    {"type": "function", "name": "f"},                              # responses
+    {"type": "tool", "name": "bash"},                               # messages
+])
+def test_sandbox_key_keeps_a_tool_choice_that_fits(choice):
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": list(CLIENT_TOOLS), "tool_choice": choice},
+              key=SANDBOX_KEY)
+    assert d["tool_choice"] == choice
+
+
+@pytest.mark.parametrize("choice", [
+    {"type": "tool", "name": "web_search"}, {"type": "function", "function": {"name": "gone"}},
+    {"type": "mcp", "server_label": "m"}, {"type": "web_search_preview"}, {"type": "function"}, 7, ["auto"],
+])
+def test_sandbox_key_drops_a_tool_choice_that_points_at_nothing(choice):
+    tools = [TOOL, {"type": "web_search_20250305", "name": "web_search"}]
+    d = _hook({"model": "local/lab-x", "messages": [], "tools": tools, "tool_choice": choice}, key=SANDBOX_KEY)
+    assert d["tools"] == [TOOL] and "tool_choice" not in d
+
+
+def test_sandbox_key_tool_fields_without_tools_are_dropped(caplog):
+    caplog.set_level("INFO", logger="LiteLLM Proxy")
+    d = _hook({"model": "local/lab-x", "messages": [], "tool_choice": {"type": "mcp", "server_label": "m"},
+               "parallel_tool_calls": True, "function_call": "auto"}, key=SANDBOX_KEY)
+    assert not any(f in d for f in H.LAB_TOOL_FIELDS)
+    assert "keeps its function tools" not in caplog.text
+    d = _hook({"model": "local/lab-x", "messages": [], "functions": [{"x": 1}, "y"], "function_call": {"name": "x"}},
+              key=SANDBOX_KEY)
+    assert "functions" not in d and "function_call" not in d
+    d = _hook({"model": "local/lab-x", "messages": [], "functions": [{"name": "f"}, {"x": 1}],
+               "function_call": "auto"}, key=SANDBOX_KEY)
+    assert d["functions"] == [{"name": "f"}] and d["function_call"] == "auto"
+
+
+def test_normalization_helper_is_not_shadowed():
+    """The file has one _tool_name, the one normalization uses for tool announcements."""
+    assert HOOK.read_text().count("def _tool_name(") == 1

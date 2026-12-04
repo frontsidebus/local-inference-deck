@@ -418,3 +418,60 @@ def test_dry_run_announces_the_sandbox_key_with_lab_tools(tmp_path, capsys):
     off = load(render(tmp_path), tmp_path, dry=True)
     off.main()
     assert "would create harness key lab-sandbox" not in capsys.readouterr().err
+
+
+# --- hardening --------------------------------------------------------------------------
+
+def _sandbox_setup(tmp_path, file_key=None):
+    on = load(render(tmp_path, LAB_SANDBOX="1"), tmp_path)
+    if file_key:
+        kd = tmp_path / "srv" / "gateway" / "keys"
+        kd.mkdir(parents=True, exist_ok=True)
+        (kd / "lab-sandbox.key").write_text(file_key + "\n")
+    return on
+
+
+@pytest.mark.parametrize("file_key", [None, KEY2])
+def test_a_foreign_key_under_the_sandbox_alias_is_not_promoted(tmp_path, capsys, file_key):
+    """No key file here, or a file that holds another key: whoever made that key gets nothing."""
+    on = _sandbox_setup(tmp_path, file_key)
+    calls = []
+    fake_litellm(on, [key_obj("lab-sandbox", [], KEY, {"kind": "harness"})], calls)
+    on.sync_models([("lab-sandbox", "harness")], "master")
+    assert not [c for c in calls if c[1] == "/key/update"]
+    err = capsys.readouterr().err
+    assert "WARN    lab-sandbox" in err and "NOT given lab" in err and KEY not in err
+
+
+def test_the_sandbox_key_on_this_host_gets_its_flags(tmp_path):
+    on = _sandbox_setup(tmp_path, KEY)
+    calls = []
+    fake_litellm(on, [key_obj("lab-sandbox", ["local/lab-*", "lab"], KEY, {"kind": "harness", "lab": False})], calls)
+    on.sync_models([("lab-sandbox", "harness")], "master")
+    (update,) = [c[2] for c in calls if c[1] == "/key/update"]
+    assert update["metadata"] == {"kind": "harness", "lab": True, "lab_tools": True} and update["key"] == KEY
+
+
+def test_switching_off_clears_the_flags_on_a_foreign_key_too(tmp_path):
+    off = load(render(tmp_path), tmp_path)
+    calls = []
+    live = key_obj("lab-sandbox", ["local/lab-*", "lab"], KEY, {"lab": True, "lab_tools": True})
+    fake_litellm(off, [live], calls)
+    off.sync_models([("lab-sandbox", "harness")], "master")
+    (update,) = [c[2] for c in calls if c[1] == "/key/update"]
+    assert update["metadata"] == {"lab": False, "lab_tools": False} and update["key"] == live["token"]
+
+
+def test_other_keys_are_updated_without_a_key_file_as_before(tmp_path):
+    on = load(render(tmp_path, LAB_WEBUI="1", LAB_KEY_ALIASES="alice"), tmp_path)
+    calls = []
+    fake_litellm(on, [key_obj("open-webui-lab", [], KEY), key_obj("alice", [], KEY2)], calls)
+    on.sync_models([("open-webui-lab", "harness"), ("alice", "user")], "master")
+    assert [c[2]["metadata"]["lab"] for c in calls if c[1] == "/key/update"] == [True, True]
+
+
+@pytest.mark.parametrize("value,state", [("1", "ON"), ("0", "ON"), ("false", "ON"), ("", "off")])
+def test_every_run_prints_the_switch_state(tmp_path, capsys, value, state):
+    mod = load(render(tmp_path, LAB_SANDBOX=value), tmp_path, dry=True)
+    mod.main()
+    assert "lab-sandbox key: LAB_SANDBOX is %s" % state in capsys.readouterr().err
