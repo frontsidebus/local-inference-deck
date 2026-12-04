@@ -1,0 +1,20 @@
+[Unit]
+Description=Spark/Walter lab-sandbox key: push to AWS Secrets Manager, obey the kill switch
+Documentation=file:/var/lib/spark-sandbox-key/README.md
+After=network-online.target docker.service
+Wants=network-online.target
+ConditionPathExists=/etc/spark-sandbox-key/aws.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spark-sandbox-key.py
+TimeoutStartSec=3min
+SyslogIdentifier=spark-sandbox-key
+# Read-only view of the system. Writable: the state dir and the gateway's key dir (the marker).
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+StateDirectory=spark-sandbox-key
+StateDirectoryMode=0700
+ReadWritePaths=/srv/gateway/keys

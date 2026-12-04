@@ -108,6 +108,9 @@ fi
 # as off (older site.env files used it to get past the render before empty was supported).
 OFFSITE=0; [[ -n ${RESTIC_BUCKET:-} && $RESTIC_BUCKET != CHANGEME ]] && OFFSITE=1
 
+# Optional sandbox-key sync and kill switch (walter/sandbox-key/README.md): on when SANDBOX_KEY_SECRET is set.
+SANDBOXKEY=0; [[ -n ${SANDBOX_KEY_SECRET:-} && $SANDBOX_KEY_SECRET != CHANGEME ]] && SANDBOXKEY=1
+
 T=$DESTDIR   # target root prefix
 USER_HOME=$(getent passwd "$BACKEND_SSH_USER" | cut -d: -f6 || true)
 USER_HOME=${USER_HOME:-/home/$BACKEND_SSH_USER}
@@ -118,9 +121,11 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp}/walter-render.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telemetry backup update-check firewall hermes)
 [[ $DIGEST == 1 ]] && COMPONENTS+=(digest)
+[[ $SANDBOXKEY == 1 ]] && COMPONENTS+=(sandbox-key)
 for d in "${COMPONENTS[@]}"; do
   rx=()   # offsite off: skip its files (the IAM policy template needs RESTIC_BUCKET)
   [[ $d == backup && $OFFSITE == 0 ]] && rx=(-x 'spark-offsite*' -x 'offsite-*')
+  [[ $d == sandbox-key ]] && rx=(-x 'terraform' -x '*.tf' -x '*.hcl' -x '*.example')   # run from a workstation, not installed
   "$REPO/scripts/render.sh" -e "$SITE_ENV_FILE" "${rx[@]}" "$HERE/$d" "$STAGE/$d"
 done
 find "$STAGE" -name __pycache__ -prune -exec rm -rf {} +
@@ -132,6 +137,9 @@ if [[ $DIGEST == 0 ]]; then
 fi
 if [[ $OFFSITE == 0 ]]; then
   say "  offsite: off (RESTIC_BUCKET is empty or CHANGEME in site.env); skipping the offsite script, units, timer, IAM policy and credentials; RESTORE.md says offsite is not configured"
+fi
+if [[ $SANDBOXKEY == 0 ]]; then
+  say "  sandbox-key: off (SANDBOX_KEY_SECRET is empty in site.env); skipping walter/sandbox-key"
 fi
 say "  rendered to $STAGE"
 
@@ -440,6 +448,13 @@ install_file "$S/update-check/spark-update-check.timer" /etc/systemd/system/spar
 install_file "$S/update-check/90-spark-updates" /etc/update-motd.d/90-spark-updates      0755 root root
 install_file "$S/update-check/README.md"        /var/lib/spark-update-check/README.md     0644 root root
 
+if [[ $SANDBOXKEY == 1 ]]; then
+  install_file "$S/sandbox-key/spark-sandbox-key.py"      /usr/local/sbin/spark-sandbox-key.py              0750 root root
+  install_file "$S/sandbox-key/spark-sandbox-key.service" /etc/systemd/system/spark-sandbox-key.service 0644 root root units
+  install_file "$S/sandbox-key/spark-sandbox-key.timer"   /etc/systemd/system/spark-sandbox-key.timer   0644 root root units
+  install_file "$S/sandbox-key/README.md"                 /var/lib/spark-sandbox-key/README.md              0644 root root
+fi
+
 install_file "$S/firewall/docker-user-rules.sh" /usr/local/sbin/docker-user-rules.sh      0755 root root fw-docker
 
 # spark-model-agent: the only writer of lab state (registry, gguf/lab, quarantine, rendered config), run as root
@@ -529,6 +544,24 @@ else
   step "offsite backups (walter/backup/offsite-setup.sh)"
   os_args=(--site-env "$SITE_ENV_FILE"); [[ $DRY == 1 ]] && os_args+=(--dry-run); [[ $NO_START == 1 ]] && os_args+=(--no-start)
   "$HERE/backup/offsite-setup.sh" "${os_args[@]}" 2>&1 | sed 's/^/  /'
+fi
+
+# ---- 9c. sandbox key: push to AWS Secrets Manager + kill switch (optional, walter/sandbox-key) ----
+# The timer's runs and the provision-keys run below do not depend on each other's order: both read the
+# marker, both are idempotent, and a sync that finds the gateway down is retried a minute later.
+if [[ $SANDBOXKEY == 0 ]]; then
+  step "sandbox key: off (SANDBOX_KEY_SECRET empty)"
+  if [[ -z $DESTDIR && -e /etc/systemd/system/spark-sandbox-key.timer ]]; then
+    run systemctl disable --now spark-sandbox-key.timer   # the kill switch is no longer watched; a marker stays
+  fi
+elif [[ -n $DESTDIR ]]; then
+  step "sandbox key: skipped (--destdir)"
+elif [[ $DRY == 0 && ! -s /etc/spark-sandbox-key/aws.env ]]; then
+  step "sandbox key"; warn "SANDBOX_KEY_SECRET is set but /etc/spark-sandbox-key/aws.env is missing: see walter/sandbox-key/README.md"
+else
+  step "sandbox key (spark-sandbox-key.timer: every minute)"
+  run systemctl enable spark-sandbox-key.timer
+  [[ $NO_START == 0 ]] && run systemctl start spark-sandbox-key.timer
 fi
 
 # ---- 10. compose stacks, in dependency order ---------------------------------------------
