@@ -28,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            python3-pytest python3-yaml python3-jsonschema gettext-base shellcheck
+            python3-pytest python3-yaml python3-jsonschema gettext-base shellcheck nodejs
       # deck-tools (tools/deck-tools/README.md): every file matches tools/tools.lock (content and mode), and on a
       # pull request an engine change since the base must come with a version bump
       - name: deck-tools verify
@@ -46,8 +46,14 @@ jobs:
         run: python3 -m pytest walter/gateway/tests -q -p no:cacheprovider
       - name: gaming exporter tests (hypervisor/gaming)
         run: python3 -m pytest hypervisor/gaming/tests hypervisor/inference/tests -q -p no:cacheprovider
-      - name: Telemetry tests (backend and dashboard cases skip without starlette or node)
-        run: python3 -m pytest walter/telemetry/tests -q -p no:cacheprovider -rs
+      # These tests skip without starlette, httpx, uvicorn or node. The Python packages come from the
+      # image's own pinned requirements, so the tests run against what is deployed. A skip here would pass
+      # while testing nothing, so any skip fails the step.
+      - name: Telemetry tests (backend view and dashboard)
+        run: |
+          python3 -m pip install -q --user --break-system-packages -r walter/telemetry/build/requirements.txt
+          python3 -m pytest walter/telemetry/tests -q -p no:cacheprovider -rs | tee "$RUNNER_TEMP/telemetry.txt"
+          ! grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/telemetry.txt"
       - name: sanitizer tests (scripts/ shims and tools/deck-tools engines)
         run: python3 -m pytest scripts/tests -q -p no:cacheprovider
       # tools/tests also covers bin/deck evals / install evals / check against a fake sec-evals checkout, and C1
