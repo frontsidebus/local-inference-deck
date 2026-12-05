@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Root side of host mode: move GPU1's VGA function between vfio-pci and the host's nvidia driver, and
+# start or stop the inference container with it. Installed to /usr/local/sbin by inference-setup.sh and run
+# only through inference-gpu.service (gpu-mode host starts it, ai-mode stops it). See README.md here.
+#
+#   inference-gpu start    vfio-pci -> nvidia, then start the container
+#   inference-gpu stop     stop the container, nvidia -> vfio-pci
+#   inference-gpu status   print the driver and the container state, change nothing
+#
+# The card's audio function stays on vfio-pci the whole time. Both cards still boot on vfio-pci: a reboot
+# always returns GPU1 to it, which is the recovery when an unbind hangs.
+# Refuses to take the card while a running VM has it, and to give it back while a process still uses it.
+
+set -euo pipefail
+
+CONF=${INFERENCE_GPU_CONF:-/etc/inference-gpu.conf}
+SYS=${INFERENCE_GPU_SYSFS:-/sys}        # tests point this at a fake tree
+UNBIND_TIMEOUT=60
+
+die() { printf 'inference-gpu: %s\n' "$*" >&2; exit 1; }
+say() { printf 'inference-gpu: %s\n' "$*"; }
+
+[[ -r $CONF ]] || die "cannot read $CONF (sudo inference-setup.sh --apply helper)"
+# conf KEY: the last KEY= line of the config (read, never sourced)
+conf() { sed -n "s/^$1=//p" "$CONF" | tail -1; }
+GPU=$(conf GPU) CT=$(conf CONTAINER)
+[[ $GPU =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.0$ ]] || die "GPU in $CONF must be the card's .0 function (got '$GPU')"
+[[ $CT =~ ^[a-z][a-z0-9-]*$ ]] || die "CONTAINER in $CONF malformed (got '$CT')"
+DEV=$SYS/bus/pci/devices/$GPU
+[[ -d $DEV ]] || die "no PCI device $GPU"
+
+driver() { local l; l=$(readlink "$DEV/driver" 2>/dev/null) || { echo none; return; }; basename "$l"; }
+
+# Names of running libvirt domains whose live XML passes $GPU through.
+vm_users() {
+    local d
+    while read -r d; do
+        [[ -n $d ]] || continue
+        virsh -q -c qemu:///system dumpxml "$d" | GPU=$GPU NAME=$d python3 -I -c '
+import os, sys, xml.etree.ElementTree as ET
+for h in ET.parse(sys.stdin).getroot().iter("hostdev"):
+    s = h.find("source/address")
+    if s is None: continue
+    bdf = "%04x:%02x:%02x.%x" % tuple(int(s.get(k), 16) for k in ("domain", "bus", "slot", "function"))
+    if bdf == os.environ["GPU"]: print(os.environ["NAME"]); break'
+    done < <(virsh -q -c qemu:///system list --name)
+}
+
+ct_state() { incus list -f csv -c s "^$CT\$" 2>/dev/null | head -1; }
+
+# bind_to DRIVER: set the override, then let the PCI core probe the device.
+bind_to() {
+    printf '%s\n' "$1" >"$DEV/driver_override"
+    printf '%s\n' "$GPU" >"$SYS/bus/pci/drivers_probe"
+}
+
+cmd_status() {
+    say "$GPU driver: $(driver); container $CT: $(ct_state || true)"
+}
+
+cmd_start() {
+    local d users
+    d=$(driver)
+    if [[ $d != nvidia ]]; then
+        [[ $d == vfio-pci ]] || die "$GPU is on '$d', not vfio-pci; not touching it"
+        users=$(vm_users | tr '\n' ' ')
+        [[ -z ${users// /} ]] || die "$GPU is passed through to a running VM (${users% }); shut it down or detach the card first"
+        say "$GPU: vfio-pci -> nvidia"
+        printf '%s\n' "$GPU" >"$SYS/bus/pci/drivers/vfio-pci/unbind"
+        modprobe nvidia
+        modprobe nvidia_uvm
+        bind_to nvidia
+        if [[ $(driver) != nvidia ]]; then
+            bind_to vfio-pci || true
+            die "nvidia did not take $GPU (dmesg | tail); it is back on '$(driver)'"
+        fi
+    fi
+    # Creates /dev/nvidiactl, /dev/nvidia0 and the nvidia-uvm nodes the container gets.
+    nvidia-smi --query-gpu=pci.bus_id,name --format=csv,noheader >/dev/null || die "nvidia-smi fails on the host"
+    nvidia-modprobe -u -c=0 || die "could not create the nvidia-uvm device nodes"
+    case $(ct_state) in
+        RUNNING) say "container $CT already running" ;;
+        "") die "no container $CT (sudo inference-setup.sh --apply container); the card stays on nvidia until stop" ;;
+        *) incus start "$CT"; say "container $CT started" ;;
+    esac
+}
+
+cmd_stop() {
+    local d apps
+    case $(ct_state) in
+        RUNNING) incus stop "$CT" --timeout 90 || incus stop "$CT" --force; say "container $CT stopped" ;;
+    esac
+    d=$(driver)
+    if [[ $d == nvidia ]]; then
+        apps=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | tr '\n' ';' || true)
+        [[ -z $apps ]] || die "processes still use the card ($apps); stop them, then run: sudo $0 stop"
+        say "$GPU: nvidia -> vfio-pci"
+        timeout "$UNBIND_TIMEOUT" sh -c 'printf "%s\n" "$1" >"$2"' sh "$GPU" "$SYS/bus/pci/drivers/nvidia/unbind" \
+            || die "unbinding $GPU from nvidia did not finish in ${UNBIND_TIMEOUT}s. Do not start Walter with GPU1; reboot the host (vfio-pci claims both cards at boot)."
+    elif [[ $d != vfio-pci && $d != none ]]; then
+        die "$GPU is on '$d'; not touching it"
+    fi
+    if [[ $(driver) != vfio-pci ]]; then
+        bind_to vfio-pci
+        [[ $(driver) == vfio-pci ]] || die "vfio-pci did not take $GPU back (driver: $(driver)). Reboot the host."
+    fi
+    printf '\n' >"$DEV/driver_override"          # clear the override; libvirt sets its own
+    modprobe -r nvidia_uvm nvidia 2>/dev/null || true   # nothing on the host needs it between sessions
+    say "$GPU is on vfio-pci"
+}
+
+case ${1:-} in
+    start|stop|status) "cmd_$1" ;;
+    *) sed -n '2,12p' "$0"; exit 2 ;;
+esac

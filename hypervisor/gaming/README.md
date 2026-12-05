@@ -4,7 +4,7 @@ The hypervisor can lend Walter's second GPU to a gaming VM (`linux-gaming`, Bazz
 
 | File | Runs as | What it does |
 |---|---|---|
-| `gpu-mode` (with `game-mode` and `ai-mode` symlinks) | the operator (group `libvirt`), no sudo | switches the GPUs between the two modes below |
+| `gpu-mode` (with `game-mode`, `ai-mode` and `host-mode` symlinks) | the operator (group `libvirt`), no sudo | switches the GPUs between the two modes below, and to the pilot's host mode ([../inference/](../inference/README.md)) |
 | `gaming-setup.sh` | root (`sudo`), plan by default, `--apply` to change | one-time host prep: guard firewall, NAT network, the optional [VPN exit](#vpn-exit-hide-the-hosts-address-optional), disk, libvirt hook, VM definitions, the exporter's firewall |
 | `gaming-exporter` (`gaming-exporter.service`) | the operator, a `systemd --user` unit | telemetry for Walter's Prometheus (see [Telemetry](#telemetry)) |
 
@@ -29,13 +29,13 @@ Each switch restarts Walter once (chat, API and telemetry are down for a few min
 ~/bin/game-mode      # AI -> game: pause the judge, restart Walter on GPU0, start linux-gaming on GPU1
 ~/bin/ai-mode        # game -> AI: shut linux-gaming down cleanly, Walter back to both GPUs, resume the judge
 ~/bin/gpu-mode status   # read-only: mode, Walter's GPUs and RAM, gaming VM, GPU1 driver, judge, host CPUs
-~/bin/gpu-mode check    # read-only: game mode's pre-checks
+~/bin/gpu-mode check    # read-only: game mode's pre-checks (host-mode check: host mode's)
 ```
 
 `--yes` skips the confirmation. Every step is checked. On a failure the script stops and says what state it left, and **`ai-mode` recovers from any partial state**: when in doubt, run `ai-mode`.
 
 **game-mode** refuses to start unless:
-- it isn't already in game mode (no state file in `~/.local/state/gpu-mode`);
+- it isn't already in game mode or host mode (no state file in `~/.local/state/gpu-mode`; the failed check names the mode it found);
 - `linux-gaming` is defined as the setup or final variant and is shut off;
 - Walter is running, and its live and saved config both match the baseline (both GPUs, full RAM);
 - GPU1 is on `vfio-pci` and `gaming-guard.service` is active;
@@ -54,7 +54,7 @@ Then it:
 
 **ai-mode**, from any state:
 1. shuts `linux-gaming` down cleanly, asking before a forced stop;
-2. checks that GPU1 is on `vfio-pci`;
+2. stops `inference-gpu.service` if host mode's unit is installed and not plainly inactive, then checks that GPU1 is on `vfio-pci`;
 3. gives Walter GPU1 and its full RAM back, then checks against the baseline;
 4. starts Walter and checks the CUDA order and that `coder` and `coder-fast` answer;
 5. stops `gaming-nat`, resumes the judge, and lists any "No review" placeholders written while it was paused;
@@ -301,25 +301,27 @@ Remove `GAMING_VPN_CONF` (and `GAMING_VPN_ALLOW_CONF`) from site.env, then `sudo
 
 ## Telemetry
 
-`gaming-exporter` lets Walter's telemetry page show the GPU mode, the gaming VM and the guest's GPU. It's a small Python (stdlib only) HTTP exporter. It runs on the hypervisor as the operator's `systemd --user` unit `gaming-exporter.service`, and Walter's Prometheus scrapes it as job `hypervisor`, every 5 s.
+`gaming-exporter` lets Walter's telemetry page show the GPU mode, the gaming VM and the guest's GPU, and in host mode (see [../inference/README.md](../inference/README.md)) GPU1 as the host sees it. It's a small Python (stdlib only) HTTP exporter. It runs on the hypervisor as the operator's `systemd --user` unit `gaming-exporter.service`, and Walter's Prometheus scrapes it as job `hypervisor`, every 5 s.
 
 ```
 gaming-exporter (host, operator) --> ${HYPERVISOR_BRIDGE_IP}:9188/metrics <-- Walter's Prometheus <-- telemetry app
         | ssh (host -> guest only)
         v
   linux-gaming: nvidia-smi, pgrep sunshine, ss
+  (host mode only: the host's own nvidia-smi, for GPU1 alone; nothing is asked of the inference container)
 ```
 
 **What it exports.** A background thread collects every 5 s. A request only gets the cached text and never runs a command.
 
 | Metrics | Source |
 |---|---|
-| `hv_gpu_mode_state{mode}`, `hv_gpu_mode_phase{phase}`, `hv_gpu_mode_since_seconds` | `~/.local/state/gpu-mode` (absent = AI mode) |
-| `hv_gpu_mode_switch_active{direction}` | the flock on `~/.local/state/gpu-mode.lock`, read passively from `/proc/locks`, and the `/proc/*/cmdline` of a running `game-mode` / `ai-mode` / `gpu-mode game\|ai` |
+| `hv_gpu_mode_state{mode}`, `hv_gpu_mode_phase{phase}`, `hv_gpu_mode_since_seconds` | `~/.local/state/gpu-mode` (absent = AI mode; `mode` is `split` in game mode and `host` in host mode; `phase` is `done` once the mode is up) |
+| `hv_gpu_mode_switch_active{direction}` | the flock on `~/.local/state/gpu-mode.lock`, read passively from `/proc/locks`, and the `/proc/*/cmdline` of a running `game-mode` / `host-mode` / `ai-mode` / `gpu-mode game\|host\|ai`. `direction` is `to-game`, `to-host`, `to-ai`, or `unknown` (lock held, no such process found) |
 | `hv_gaming_vm_running`, `hv_gaming_vm_state{state}`, `hv_gaming_vm_vcpus`, `..._cpu_seconds_total`, `..._memory_bytes`, `..._disk_{read,write}_bytes_total`, `..._net_{rx,tx}_bytes_total` | `virsh -c qemu:///system domstats linux-gaming --raw` |
 | `hv_gaming_guest_up`, `hv_gaming_guest_poll_seconds` | the last guest poll |
 | `hv_gaming_gpu_info{name}`, `hv_gaming_gpu_{utilization,encoder_utilization}_percent`, `..._memory_{used,total}_bytes`, `..._temperature_celsius`, `..._power{,_limit}_watts`, `..._sm_clock_mhz`, `..._fan_percent`, `..._pcie_link_{gen,width}` | the guest's `nvidia-smi --query-gpu` |
 | `hv_gaming_sunshine_running`, `hv_gaming_stream_active` | `pgrep -x sunshine` in the guest. A stream is active while Sunshine's video UDP port (base port + 9, so 47998) is bound: Sunshine opens it when a session starts and closes it when the last one ends |
+| `hv_host_gpu_up`, `hv_host_gpu_info{name}`, `hv_host_gpu_*` (the same twelve fields as `hv_gaming_gpu_*`) | the host's `nvidia-smi --id=<first address of GAMING_GPU_PCI> --query-gpu`, in host mode only (see below) |
 | `hv_host_allowed_cpus{slice,cpus}` | `/sys/fs/cgroup/{system.slice,user.slice,init.scope}/cpuset.cpus.effective` |
 | `hv_exporter_build_info`, `hv_exporter_collect_seconds` | the exporter |
 
@@ -327,6 +329,13 @@ gaming-exporter (host, operator) --> ${HYPERVISOR_BRIDGE_IP}:9188/metrics <-- Wa
 - reads are capped at 16 KiB, and the output must have the exact section shape;
 - only numbers, in range, are kept, and `[N/A]` drops that metric;
 - the GPU name is reduced to `[A-Za-z0-9 ._-]`, at most 64 characters.
+
+**Host GPU metrics** exist only in host mode, when GPU1 is on the host's `nvidia` driver for the inference container. The exporter runs `nvidia-smi` only when all of these hold, and it checks them again before every poll:
+- the state file says `mode=host` and `phase=done`;
+- no mode switch is running (lock and process scan, as above);
+- the sysfs driver link of GPU1 (`/sys/bus/pci/devices/<address>/driver`) points to `nvidia`. The address is the first one in `GAMING_GPU_PCI`, and it must look like a PCI address.
+
+Otherwise it runs nothing and exports only `hv_host_gpu_up 0`. This matters: with no card on the `nvidia` driver, `nvidia-smi` makes the kernel load and unload the module, on a host whose cards belong to `vfio-pci`. The state file alone isn't enough, because it can still say `host`/`done` while `ai-mode` has `inference-gpu` unbind the card. `nvidia-smi` runs as the operator (no root, no API key), is limited to 5 s and 4 KiB, and its output is parsed with the same strict rules as the guest's. A failed poll gives `hv_host_gpu_up 0` and one journal line (`collect host-gpu: ...`).
 
 **Access.** The exporter listens on `${HYPERVISOR_BRIDGE_IP}:9188` only (`IP_FREEBIND`, so it can start before the bridge has its address). The nft table `inet gaming_exporter_guard` lets only `${BACKEND_LAN_IP}` reach that port; loopback is also allowed. `gaming-setup.sh`'s `exporter` step installs the table from `gaming-exporter-guard.nft.tmpl`, and `gaming-exporter-guard.service` loads it at boot. The step also adds the table to `nft-guard-check`. Paths other than `/metrics` and `/healthz` return 404.
 
@@ -340,7 +349,7 @@ gaming-exporter (host, operator) --> ${HYPERVISOR_BRIDGE_IP}:9188/metrics <-- Wa
    printf 'GAMING_GUEST_USER=<guest user>\n' > ~/.config/deck/gaming-exporter.env
    systemctl --user daemon-reload && systemctl --user enable --now gaming-exporter
    ```
-   The exporter reads `HYPERVISOR_BRIDGE_IP` and `GAMING_SUBNET` from `~/.config/deck/site.env` (parsed, never sourced). Optional overrides go in `~/.config/deck/gaming-exporter.env`:
+   The exporter reads `HYPERVISOR_BRIDGE_IP`, `GAMING_SUBNET` and `GAMING_GPU_PCI` from `~/.config/deck/site.env` (parsed, never sourced). Optional overrides go in `~/.config/deck/gaming-exporter.env`:
    - `GAMING_GUEST_USER`;
    - `GAMING_GUEST_KEY` (default `~/.ssh/id_linux_gaming`);
    - `GAMING_SUNSHINE_PORT` (Sunshine's `port`, default 47989);
@@ -356,7 +365,7 @@ curl -s http://${HYPERVISOR_BRIDGE_IP}:9188/metrics | grep -v '^#'
 curl -s http://${HYPERVISOR_BRIDGE_IP}:9188/healthz       # ok
 sudo nft list table inet gaming_exporter_guard            # counters: Walter's scrapes accepted
 ```
-In AI mode, `hv_gaming_vm_running` is 0 and there are no `hv_gaming_gpu_*` lines. In game mode, `hv_gaming_guest_up` is 1. On Walter, `up{job="hypervisor"}` is 1. From any other machine, the port times out.
+In AI mode, `hv_gaming_vm_running` is 0, `hv_host_gpu_up` is 0 and there are no `hv_gaming_gpu_*` lines. In game mode, `hv_gaming_guest_up` is 1 and `hv_host_gpu_up` stays 0. In host mode, `hv_gpu_mode_state{mode="host"}` is 1, `hv_host_gpu_up` is 1 and the other `hv_host_gpu_*` lines exist; after the next `ai-mode` they're gone again. On Walter, `up{job="hypervisor"}` is 1. From any other machine, the port times out.
 
 **Rollback:**
 - `systemctl --user disable --now gaming-exporter`, then `rm ~/.config/systemd/user/gaming-exporter.service ~/bin/gaming-exporter`, then `systemctl --user daemon-reload`;
@@ -377,6 +386,7 @@ In AI mode, `hv_gaming_vm_running` is 0 and there are no `hv_gaming_gpu_*` lines
 | `game-mode` warns "VPN exit: wg-gaming is up but had NO handshake", or the guest has no internet | The tunnel has no working peer, and the kill switch keeps the guest offline. `sudo wg show wg-gaming`: no "latest handshake" means wrong keys, a wrong or unreachable endpoint, or an expired VPN account. Fix the file in `GAMING_VPN_CONF`, then `sudo ./gaming-setup.sh --apply guard vpn` (the vpn step tests the handshake). With an allow list, a line "gaming-vpn hook: could not open the exit's port" above it means the exit still refuses this host: run `sudo systemctl restart gaming-vpn-allow; journalctl -u gaming-vpn-allow -n 5` to see why (no internet, a deleted access key, or a rule replaced by Terraform: write the config again, vpn-exit step 6). |
 | Starting `gaming-nat` fails: "gaming-vpn hook: gaming_guard has no kill switch" | `GAMING_VPN_CONF` is set but the loaded guard is the plain variant. `sudo ./gaming-setup.sh --apply guard`. |
 | Some sites or downloads stall in the guest, small requests work | A tunnel MTU problem. Add `MTU = 1380` (or lower) under `[Interface]` in the file in `GAMING_VPN_CONF`, then `--apply guard vpn`. |
+| `ai-mode` stops: "GPU1 is on '...', not vfio-pci" | Host mode's unit did not give the card back. See Recovery in [../inference/README.md](../inference/README.md#recovery-and-rollback). |
 | `ai-mode` stops: "Walter's config does not match the baseline" | Restore it: `virsh -c qemu:///system define ~/vm-backups/<walter-domain>-baseline.xml`, then re-run `ai-mode`. |
 
 ## Undo

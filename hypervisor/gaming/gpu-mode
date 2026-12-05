@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# Hand GPU1 between Walter and the linux-gaming VM (split mode). See hypervisor/gaming/README.md.
+# Hand GPU1 between Walter, the linux-gaming VM (split mode) and the host's inference container (host mode).
+# See hypervisor/gaming/README.md and hypervisor/inference/README.md.
 # Runs as the operator (group libvirt); no sudo. Root-side safety lives in the libvirt hooks installed by
 # gaming-setup.sh (allow-list, gaming_guard check, host CPUs off the game's cores).
 #
 #   game-mode            (= gpu-mode game)   Walter -> GPU0 only, less RAM, host cores; start linux-gaming on GPU1
-#   ai-mode              (= gpu-mode ai)     stop linux-gaming; Walter back to both GPUs and its full RAM
+#   host-mode            (= gpu-mode host)   Walter -> GPU0 only, less RAM; GPU1 to the host's NVIDIA driver and
+#                                            the inference container (Phase 3 pilot)
+#   ai-mode              (= gpu-mode ai)     stop linux-gaming or the container; Walter back to both GPUs and its full RAM
 #   gpu-mode status                          show the current state, change nothing
-#   gpu-mode check                           run game mode's pre-checks only, change nothing
+#   gpu-mode check                           run game mode's pre-checks only, change nothing (host-mode check: host mode's)
 #   --yes                                    don't ask before starting
 #
 # Game mode costs: coder-fast is off while you play; Walter (chat, API, telemetry) restarts once on the
 # way in and once on the way out (a few minutes each); the judge is paused. coder keeps running on GPU0.
+# Host mode costs the same, without the game: coder-fast and the two-GPU models are off until ai-mode.
 # Every step is checked; on a failure it stops and tells you what state it left. ai-mode restores from
 # any partial state, so "something went wrong" is always followed by: ai-mode.
 
@@ -22,21 +26,26 @@ NET=gaming-nat
 BK=$HOME/vm-backups
 STATE=$HOME/.local/state/gpu-mode
 JUDGE_UNITS=(judge-review.path judge-review.timer judge-runaway-watch.service)
+# Host mode (hypervisor/inference): root's unit that moves GPU1 to the nvidia driver and runs the container.
+INF_UNIT=inference-gpu.service INF_URL=http://127.0.0.1:18080
 # The model ids behind the coder / coder-fast aliases (walter/llama-swap/config.yaml.tmpl). Update with it.
 CODER_ID=qwen3.8-27b CODER_FAST_ID=qwen3.6-35b-a3b
 VIRSH=(virsh -q -c qemu:///system)
+# Tests point these at fake trees (hypervisor/gaming/tests/test_gpu_mode.py).
+SYS=${GPU_MODE_SYSFS:-/sys} MEMINFO=${GPU_MODE_MEMINFO:-/proc/meminfo}
 
 YES=0 CMD=
 for a in "$@"; do
     case $a in
         --yes) YES=1 ;;
-        game|ai|status|check) CMD=$a ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        game|host|ai|status|check) CMD=$a ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "unknown argument: $a" >&2; exit 2 ;;
     esac
 done
-case $(basename "$0") in game-mode) CMD=${CMD:-game} ;; ai-mode) CMD=${CMD:-ai} ;; esac
-[[ -n $CMD ]] || { sed -n '2,16p' "$0"; exit 2; }
+SELF=$(basename "$0")
+case $SELF in game-mode) CMD=${CMD:-game} ;; host-mode) CMD=${CMD:-host} ;; ai-mode) CMD=${CMD:-ai} ;; esac
+[[ -n $CMD ]] || { sed -n '2,20p' "$0"; exit 2; }
 
 say()  { printf '  %s\n' "$*"; }
 ok()   { printf '  ok:   %s\n' "$*"; }
@@ -126,9 +135,10 @@ state_of()   { "${VIRSH[@]}" domstate "$1" 2>/dev/null || echo missing; }
 gpu1_on_vfio() {
     local d
     for d in "${GPU1[@]}"; do
-        [[ $(basename "$(readlink "/sys/bus/pci/devices/$d/driver" 2>/dev/null)") == vfio-pci ]] || return 1
+        [[ $(basename "$(readlink "$SYS/bus/pci/devices/$d/driver" 2>/dev/null)") == vfio-pci ]] || return 1
     done
 }
+gpu1_driver() { basename "$(readlink "$SYS/bus/pci/devices/${GPU1[0]}/driver" 2>/dev/null)" 2>/dev/null; }
 
 # All waits are wall-clock deadlines (an ssh timeout inside a loop doesn't stretch them).
 wait_state() {   # domain, wanted state, seconds
@@ -197,29 +207,43 @@ ask() {       # always asks, even with --yes
 lock() {   # one switch at a time
     install -d -m 700 "$(dirname "$STATE")"
     exec 9>"$STATE.lock"
-    flock -n 9 || die "another game-mode/ai-mode is running"
+    flock -n 9 || die "another game-mode/host-mode/ai-mode is running"
 }
 
 # ---------------------------------------------------------------------------------------------
-precheck() {
-    local fail=0 m now
+precheck() {   # $1 = game | host
+    local fail=0 m now need cur='not already in game or host mode; after a failure run ai-mode first'
     chk() { if eval "$2"; then ok "$1"; else printf '  FAIL: %s\n' "$1"; fail=1; fi; }
     [[ -r $BASELINE ]] || die "no baseline $BASELINE"
-    chk "no gpu-mode state (not already in game mode; after a failure run ai-mode first)" '[[ ! -e $STATE ]]'
-    chk "$GDOM is defined with GPU1 (setup or final variant)" '"${VIRSH[@]}" dumpxml --inactive $GDOM 2>/dev/null | grep -E "\[(setup|final)\]</title>" >/dev/null'
-    chk "$GDOM is shut off" '[[ $(state_of $GDOM) == "shut off" ]]'
+    [[ ! -e $STATE ]] || cur="found mode=$(read_state mode) phase=$(read_state phase): run ai-mode first"
+    chk "no gpu-mode state ($cur)" '[[ ! -e $STATE ]]'
+    if [[ $1 == game ]]; then
+        chk "$GDOM is defined with GPU1 (setup or final variant)" '"${VIRSH[@]}" dumpxml --inactive $GDOM 2>/dev/null | grep -E "\[(setup|final)\]</title>" >/dev/null'
+        chk "$GDOM is shut off" '[[ $(state_of $GDOM) == "shut off" ]]'
+    else
+        chk "$GDOM is shut off or not defined" '[[ $(state_of $GDOM) == "shut off" || $(state_of $GDOM) == missing ]]'
+        chk "$INF_UNIT is installed and not active (sudo inference-setup.sh --apply helper)" 'systemctl cat $INF_UNIT >/dev/null 2>&1 && ! systemctl is-active -q $INF_UNIT'
+    fi
     chk "Walter is running" '[[ $(state_of $DOM) == running ]]'
     chk "Walter's running hostdevs match the baseline (both GPUs)" '[[ $(have_live) == "$(want_full)" ]]'
     chk "Walter's saved config matches the baseline and has ${WALTER_MEM_GIB} GiB" '[[ $(have_cfg) == "$(want_full)" && $(cfg_mem) == "$WALTER_MEM_GIB $WALTER_MEM_GIB" ]]'
     chk "GPU1 (${GPU1[*]}) is on vfio-pci" 'gpu1_on_vfio'
-    chk "gaming-guard.service is active (the hooks re-check the table as root)" 'systemctl is-active -q gaming-guard.service'
-    [[ -z $VPN_ON ]] || chk "the VPN hook is installed (GAMING_VPN_CONF is set: sudo gaming-setup.sh --apply guard vpn)" '[[ -x $VPN_HOOK ]]'
+    if [[ $1 == game ]]; then
+        chk "gaming-guard.service is active (the hooks re-check the table as root)" 'systemctl is-active -q gaming-guard.service'
+        [[ -z $VPN_ON ]] || chk "the VPN hook is installed (GAMING_VPN_CONF is set: sudo gaming-setup.sh --apply guard vpn)" '[[ -x $VPN_HOOK ]]'
+    fi
     chk "no eval run or GPU guard running" '! pgrep -f "^[^ ]*python[0-9.]*( [^ ]+)* [^ ]*evals/run\.py|^[^ ]*(ba)?sh [^ ]*(evals/tools/gpu-guard|run-b-day[^ ]*)\.sh" >/dev/null'
     # shellcheck disable=SC2034  # read by the chk expression below
     now=$((10#$(date -u +%H%M)))
     chk "outside Walter's backup window (03:25-04:45 UTC)" '((now < 325 || now > 445))'
-    m=$(( $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) / 1048576 ))
-    chk "host RAM: ${m} GiB available; needs 16 (24 for the game - 16 freed by Walter + 8 reserve)" '((m >= 16))'
+    m=$(( $(awk '/^MemAvailable:/{print $2}' "$MEMINFO") / 1048576 ))
+    # shellcheck disable=SC2034  # read by the chk expression below
+    need=16
+    if [[ $1 == game ]]; then
+        chk "host RAM: ${m} GiB available; needs 16 (24 for the game - 16 freed by Walter + 8 reserve)" '((m >= need))'
+    else
+        chk "host RAM: ${m} GiB available; needs 16 (32 for the container - 16 freed by Walter)" '((m >= need))'
+    fi
     chk "Walter reachable over ssh and coder loaded" 'ls_remote running | grep -qx "$CODER_ID ready"'
     return $fail
 }
@@ -227,7 +251,7 @@ precheck() {
 # One line on the guest's VPN exit; returns 1 when the guest is offline because of it.
 vpn_state() {
     [[ -n $VPN_ON ]] || { echo "off (the guest uses the host's connection)"; return 0; }
-    if [[ ! -e /sys/class/net/wg-gaming ]]; then echo "wg-gaming is down (it comes up with $NET; without it the guest is offline)"; return 1; fi
+    if [[ ! -e $SYS/class/net/wg-gaming ]]; then echo "wg-gaming is down (it comes up with $NET; without it the guest is offline)"; return 1; fi
     case $(cat "$VPN_STATUS" 2>/dev/null) in
         handshake) echo "wg-gaming is up: the guest's traffic and DNS leave through it" ;;
         *) echo "wg-gaming is up but had NO handshake: the guest is offline (sudo wg show wg-gaming)"; return 1 ;;
@@ -241,24 +265,21 @@ cmd_status() {
     say "Walter config: $(cfg_mem | sed 's/ / GiB, current /') GiB; hostdevs: $(have_cfg | tr '\n' ' ')"
     say "$GDOM: $(state_of "$GDOM"); $NET: $("${VIRSH[@]}" net-info "$NET" 2>/dev/null | awk '/^Active:/{print $2}')"
     say "guest VPN exit: $(vpn_state || true)"
-    say "GPU1 driver: $(for d in "${GPU1[@]}"; do basename "$(readlink "/sys/bus/pci/devices/$d/driver" 2>/dev/null)"; done | tr '\n' ' ')"
+    say "GPU1 driver: $(for d in "${GPU1[@]}"; do basename "$(readlink "$SYS/bus/pci/devices/$d/driver" 2>/dev/null)"; done | tr '\n' ' ')"
+    say "host inference: $INF_UNIT $(systemctl is-active $INF_UNIT 2>/dev/null || true)"
     say "judge: $(systemctl --user is-active "${JUDGE_UNITS[@]}" | tr '\n' ' ')"
-    say "host CPUs: $(for u in system.slice user.slice init.scope; do printf '%s=%s ' "$u" "$(cat "/sys/fs/cgroup/$u/cpuset.cpus.effective" 2>/dev/null)"; done)"
+    say "host CPUs: $(for u in system.slice user.slice init.scope; do printf '%s=%s ' "$u" "$(cat "$SYS/fs/cgroup/$u/cpuset.cpus.effective" 2>/dev/null)"; done)"
 }
 
-cmd_check() { step "game-mode pre-checks (nothing is changed)"; precheck && ok "all pre-checks pass" || die "pre-checks failed"; }
+cmd_check() {   # game mode's list, or host mode's when called as host-mode
+    local m=game
+    [[ $SELF == host-mode ]] && m=host
+    step "$m-mode pre-checks (nothing is changed)"
+    precheck "$m" && ok "all pre-checks pass" || die "pre-checks failed"
+}
 
-cmd_game() {
-    lock
-    step "game mode (split): pre-checks"
-    precheck || die "pre-checks failed; nothing changed"
-    say ""
-    say "This will: pause the judge; restart Walter with GPU0 only and ${SPLIT_MEM_GIB} GiB (chat/API down for a few"
-    say "minutes; coder comes back, coder-fast stays off); then start $GDOM on GPU1."
-    say "While you play, a request for a two-GPU model (big, vision incl. image chats, hermes, flash, lab) unloads"
-    say "coder and then fails; the next coder request reloads coder (about 20 s)."
-    confirm "go to game mode?" || die "cancelled; nothing changed"
-
+# Steps 1-4 of game mode and host mode: pause the judge, restart Walter on GPU0 only with less RAM.
+walter_split() {
     step "1/5 pause the judge"
     JUDGE_WAS=$(for u in "${JUDGE_UNITS[@]}"; do systemctl --user is-active -q "$u" && printf '%s ' "$u"; done || true)
     write_state judge-paused
@@ -307,6 +328,19 @@ cmd_game() {
     ok "Walter sees only GPU0 (CUDA 0 = ${BUS[0]})"
     [[ $(ls_remote ask coder) == "$CODER_ID" ]] || die "coder did not answer. Run ai-mode."
     ok "coder answers (coder-fast's preload fails without GPU1; expected)"
+}
+
+cmd_game() {
+    lock
+    step "game mode (split): pre-checks"
+    precheck game || die "pre-checks failed; nothing changed"
+    say ""
+    say "This will: pause the judge; restart Walter with GPU0 only and ${SPLIT_MEM_GIB} GiB (chat/API down for a few"
+    say "minutes; coder comes back, coder-fast stays off); then start $GDOM on GPU1."
+    say "While you play, a request for a two-GPU model (big, vision incl. image chats, hermes, flash, lab) unloads"
+    say "coder and then fails; the next coder request reloads coder (about 20 s)."
+    confirm "go to game mode?" || die "cancelled; nothing changed"
+    walter_split
 
     step "5/5 start $GDOM on GPU1"
     write_state gaming-start
@@ -331,6 +365,31 @@ cmd_game() {
     say "Off while you play: coder-fast, the judge. Back to normal: ai-mode"
 }
 
+cmd_host() {
+    lock
+    step "host mode (Phase 3 pilot): pre-checks"
+    precheck host || die "pre-checks failed; nothing changed"
+    say ""
+    say "This will: pause the judge; restart Walter with GPU0 only and ${SPLIT_MEM_GIB} GiB (chat/API down for a few"
+    say "minutes; coder comes back, coder-fast stays off); then bind GPU1 to the host's NVIDIA driver and start the"
+    say "inference container. Two-GPU models (big, vision, hermes, flash, lab) fail in Walter until ai-mode."
+    say "Giving the card back (ai-mode) can hang in the driver; the recovery is a host reboot."
+    confirm "go to host mode?" || die "cancelled; nothing changed"
+    MODE=host
+    walter_split
+
+    step "5/5 GPU1 to the host driver, start the inference container"
+    write_state host-start
+    gpu1_on_vfio || die "GPU1 is not on vfio-pci after Walter released it. Run ai-mode."
+    systemctl start "$INF_UNIT" || die "$INF_UNIT did not start (journalctl -u $INF_UNIT). Run ai-mode."
+    [[ $(gpu1_driver) == nvidia ]] || die "GPU1 is on '$(gpu1_driver)', not nvidia. Run ai-mode."
+    write_state "done"
+    ok "GPU1 is on the host's NVIDIA driver; the inference container is running"
+    say ""
+    say "llama-swap in the container: $INF_URL (key: sudo incus exec inference -- cat /etc/llama-swap/api-key)"
+    say "Off in Walter until ai-mode: coder-fast, the two-GPU models, the judge. Back to normal: ai-mode"
+}
+
 cmd_ai() {
     lock
     step "AI mode: restore Walter (from state: $( [[ -e $STATE ]] && tr '\n' ' ' <"$STATE" || echo none))"
@@ -342,7 +401,7 @@ cmd_ai() {
     MODE=restoring JUDGE_WAS='' SINCE=''
     if [[ -e $STATE ]]; then had_state=1; JUDGE_WAS=$(read_state judge); SINCE=$(read_state since); fi
 
-    step "1/5 stop $GDOM"
+    step "1/5 stop $GDOM and the host inference container"
     local s
     s=$(state_of "$GDOM")
     case $s in
@@ -362,6 +421,22 @@ cmd_ai() {
     s=$(state_of "$GDOM")
     [[ $s == "shut off" || $s == missing ]] || die "$GDOM is '$s'; it must be off before Walter gets GPU1 back"
     ok "$GDOM: $s"
+    # Host mode's unit, when it is installed. Stop it unless it is plainly inactive with the card on vfio-pci:
+    # "activating" is a start still running (an interrupted host-mode), and stop cancels or waits for it.
+    if systemctl cat "$INF_UNIT" >/dev/null 2>&1; then
+        if [[ $(systemctl is-active "$INF_UNIT" 2>/dev/null || true) != inactive || $(gpu1_driver) != vfio-pci ]]; then
+            say "stopping the inference container and returning GPU1 to vfio-pci (up to 5 min)..."
+            # The exit code says little: a refused ExecStop still ends the stop job, and stop does nothing on a
+            # unit that already failed. The card's driver below is the result.
+            systemctl stop "$INF_UNIT" || say "systemctl stop $INF_UNIT reported an error"
+        fi
+        if ! gpu1_on_vfio; then
+            say "$INF_UNIT: $(systemctl show -p ActiveState,Result "$INF_UNIT" 2>/dev/null | tr '\n' ' ')"
+            journalctl -u "$INF_UNIT" -n 8 --no-pager -o cat 2>/dev/null | sed 's/^/    /' || true
+            die "GPU1 is on '$(gpu1_driver)', not vfio-pci; the reason is above (journalctl -u $INF_UNIT). Don't start Walter. Stop what still uses the card, run: sudo /usr/local/sbin/inference-gpu stop ; then ai-mode again. If that hangs or fails, reboot the host (vfio-pci claims both cards at boot)."
+        fi
+        ok "$INF_UNIT is stopped"
+    fi
     gpu1_on_vfio || die "GPU1 is not on vfio-pci. Don't start Walter; reboot the host (vfio-pci claims both cards at boot)."
     ok "GPU1 is on vfio-pci"
 
@@ -420,10 +495,10 @@ cmd_ai() {
         rm -f "$STATE"
     fi
     local online u
-    online=$(cat /sys/devices/system/cpu/online)
+    online=$(cat "$SYS/devices/system/cpu/online")
     for u in system.slice user.slice init.scope; do
-        [[ $(cat "/sys/fs/cgroup/$u/cpuset.cpus.effective" 2>/dev/null) == "$online" ]] ||
-            say "warning: $u is still limited to CPUs $(cat "/sys/fs/cgroup/$u/cpuset.cpus.effective"); the hook did not give them back"
+        [[ $(cat "$SYS/fs/cgroup/$u/cpuset.cpus.effective" 2>/dev/null) == "$online" ]] ||
+            say "warning: $u is still limited to CPUs $(cat "$SYS/fs/cgroup/$u/cpuset.cpus.effective"); the hook did not give them back"
     done
     ok "AI mode"
 }

@@ -1,0 +1,18 @@
+# Installed by inference-setup.sh (step helper). Never enabled: both cards boot on vfio-pci, and only
+# `gpu-mode host` starts this unit (ai-mode stops it). A polkit rule lets the libvirt group start and stop it.
+[Unit]
+Description=GPU1 on the host NVIDIA driver, with the inference container (hypervisor/inference)
+Documentation=https://github.com/frontsidebus/local-inference-deck/tree/main/hypervisor/inference
+After=incus.service libvirtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/inference-gpu start
+ExecStop=/usr/local/sbin/inference-gpu stop
+# systemd skips ExecStop when the start failed, and a failed start can leave the card on nvidia. ExecStopPost
+# runs then too. After a normal stop it runs stop a second time, which finds the card on vfio-pci.
+ExecStopPost=/usr/local/sbin/inference-gpu stop
+TimeoutStartSec=180
+# container stop (up to 90 s, then forced) plus the unbind timeout; applies to ExecStop and ExecStopPost each
+TimeoutStopSec=300

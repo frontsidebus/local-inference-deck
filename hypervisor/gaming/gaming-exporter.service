@@ -31,7 +31,8 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Small and bounded: the collector thread, a few HTTP threads, virsh and ssh (incl. its master).
+# Small and bounded: the collector thread, a few HTTP threads, virsh, ssh (incl. its master) and,
+# in host mode, one short nvidia-smi per collection.
 MemoryMax=128M
 TasksMax=64
 CPUQuota=20%

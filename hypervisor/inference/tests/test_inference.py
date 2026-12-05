@@ -1,0 +1,189 @@
+"""hypervisor/inference: the root helper's refusals (against a fake sysfs and fake commands) and the pins that
+must agree between llama-swap.yaml, inference-setup.sh and fetch-models.sh.
+
+The real bind and unbind need a GPU and root; they are the pilot's first gate (README.md), not a unit test.
+"""
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+HERE = Path(__file__).resolve().parents[1]
+HELPER = HERE / "inference-gpu"
+GPU = "0000:03:00.0"
+
+
+def fake_cmd(bindir, name, body):
+    p = bindir / name
+    p.write_text("#!/bin/sh\n" + body + "\n")
+    p.chmod(0o755)
+
+
+@pytest.fixture
+def host(tmp_path):
+    """A fake /sys with GPU on vfio-pci, a config, and harmless stand-ins for the commands the helper runs."""
+    sys = tmp_path / "sys"
+    dev = sys / "bus/pci/devices" / GPU
+    dev.mkdir(parents=True)
+    (dev / "driver_override").write_text("\n")
+    for d in ("vfio-pci", "nvidia"):
+        (sys / "bus/pci/drivers" / d).mkdir(parents=True)
+        (sys / "bus/pci/drivers" / d / "unbind").write_text("")
+    (sys / "bus/pci/drivers_probe").write_text("")
+    (dev / "driver").symlink_to(sys / "bus/pci/drivers/vfio-pci")
+    conf = tmp_path / "inference-gpu.conf"
+    conf.write_text(f"GPU={GPU}\nCONTAINER=inference\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("modprobe", "nvidia-modprobe", "incus", "virsh", "nvidia-smi"):
+        fake_cmd(bindir, name, "exit 0")
+
+    def run(*args):
+        env = dict(os.environ, INFERENCE_GPU_CONF=str(conf), INFERENCE_GPU_SYSFS=str(sys),
+                   PATH=f"{bindir}:{os.environ['PATH']}")
+        return subprocess.run(["bash", str(HELPER), *args], env=env, capture_output=True, text=True)
+
+    def set_driver(name):
+        (dev / "driver").unlink()
+        (dev / "driver").symlink_to(sys / "bus/pci/drivers" / name)
+
+    run.dev, run.sys, run.conf, run.bindir, run.set_driver = dev, sys, conf, bindir, set_driver
+    return run
+
+
+def test_status_changes_nothing(host):
+    r = host("status")
+    assert r.returncode == 0 and "driver: vfio-pci" in r.stdout
+    assert host.dev.joinpath("driver_override").read_text() == "\n"
+
+
+def test_start_refuses_a_card_on_another_driver(host):
+    (host.sys / "bus/pci/drivers/nouveau").mkdir()
+    host.set_driver("nouveau")
+    r = host("start")
+    assert r.returncode == 1 and "not vfio-pci" in r.stderr
+    assert host.dev.joinpath("driver_override").read_text() == "\n"
+
+
+def test_start_refuses_while_a_running_vm_has_the_card(host):
+    xml = ("<domain><devices><hostdev mode='subsystem' type='pci' managed='yes'><source>"
+           "<address domain='0x0000' bus='0x03' slot='0x00' function='0x0'/></source></hostdev></devices></domain>")
+    fake_cmd(host.bindir, "virsh", f"""case "$*" in *list*) echo walter ;; *dumpxml*) cat <<'EOF'
+{xml}
+EOF
+;; esac""")
+    r = host("start")
+    assert r.returncode == 1 and "running VM (walter)" in r.stderr
+    assert host.sys.joinpath("bus/pci/drivers/vfio-pci/unbind").read_text() == ""   # never unbound
+
+
+def test_start_puts_the_card_back_when_nvidia_does_not_take_it(host):
+    # In the fake tree a probe changes nothing, so the driver link stays on vfio-pci: the failure path.
+    r = host("start")
+    assert r.returncode == 1 and "nvidia did not take" in r.stderr
+    assert host.sys.joinpath("bus/pci/drivers/vfio-pci/unbind").read_text() == GPU + "\n"
+    assert host.dev.joinpath("driver_override").read_text() == "vfio-pci\n"
+
+
+def test_stop_refuses_while_a_process_uses_the_card(host):
+    host.set_driver("nvidia")
+    fake_cmd(host.bindir, "nvidia-smi", 'case "$*" in *compute-apps*) echo "4242, llama-server" ;; esac')
+    r = host("stop")
+    assert r.returncode == 1 and "4242" in r.stderr
+    assert host.sys.joinpath("bus/pci/drivers/nvidia/unbind").read_text() == ""     # never unbound
+
+
+def test_stop_on_vfio_clears_the_override(host):
+    host.dev.joinpath("driver_override").write_text("nvidia\n")
+    r = host("stop")
+    assert r.returncode == 0, r.stderr
+    assert host.dev.joinpath("driver_override").read_text() == "\n"
+
+
+def test_stop_with_no_driver_bound_asks_vfio_to_take_the_card(host):
+    # A start that failed between the vfio-pci unbind and the nvidia bind leaves the card without a driver.
+    host.dev.joinpath("driver").unlink()
+    host.dev.joinpath("driver_override").write_text("nvidia\n")
+    r = host("stop")
+    assert host.dev.joinpath("driver_override").read_text() == "vfio-pci\n"
+    assert host.sys.joinpath("bus/pci/drivers_probe").read_text() == GPU + "\n"
+    assert host.sys.joinpath("bus/pci/drivers/nvidia/unbind").read_text() == ""
+    # In the fake tree a probe binds nothing, so the helper must say the card is still not on vfio-pci.
+    assert r.returncode == 1 and "vfio-pci did not take" in r.stderr
+
+
+def test_stop_twice_is_harmless(host):
+    # ExecStop and then ExecStopPost both run stop.
+    for _ in range(2):
+        r = host("stop")
+        assert r.returncode == 0, r.stderr
+    assert host.sys.joinpath("bus/pci/drivers/vfio-pci/unbind").read_text() == ""
+    assert host.sys.joinpath("bus/pci/drivers_probe").read_text() == ""
+
+
+def test_unit_returns_the_card_after_a_failed_start():
+    # systemd runs ExecStop only after a successful start; ExecStopPost also runs when the start failed.
+    unit = (HERE / "inference-gpu.service").read_text()
+    for key in ("ExecStop", "ExecStopPost"):
+        assert re.findall(rf"^{key}=(.*)$", unit, re.M) == ["/usr/local/sbin/inference-gpu stop"], key
+    assert "[Install]" not in unit                                # never enabled at boot
+
+
+@pytest.mark.parametrize("line", ["GPU=0000:03:00.1", "GPU=03:00.0", "GPU=0000:03:00.0; reboot"])
+def test_config_must_name_the_vga_function(host, line):
+    host.conf.write_text(line + "\nCONTAINER=inference\n")
+    r = host("status")
+    assert r.returncode == 1 and "must be the card's .0 function" in r.stderr
+
+
+# --- pins that must agree --------------------------------------------------------------------
+SETUP = (HERE / "inference-setup.sh").read_text()
+FETCH = (HERE / "fetch-models.sh").read_text()
+CONFIG = yaml.safe_load((HERE / "llama-swap.yaml").read_text())
+
+
+def test_models_are_native_processes_from_the_pinned_build():
+    build = re.search(r"^LLAMA_BUILD=(\S+)$", SETUP, re.M).group(1)
+    assert CONFIG["macros"]["server"].startswith(f"/opt/llama.cpp/{build}/llama-server ")
+    for mid, m in CONFIG["models"].items():
+        assert "docker" not in m["cmd"] and "${server}" in m["cmd"], mid
+    assert CONFIG["captureBuffer"] == 0
+
+
+def test_every_model_file_is_fetched_with_a_commit_and_sha256():
+    rows = [ln.split("|") for ln in FETCH.splitlines() if ln.count("|") == 4 and not ln.startswith("#")]
+    assert rows
+    fetched = set()
+    for repo, path, sub, size, sha in rows:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", repo), repo
+        assert size.isdigit() and re.fullmatch(r"[0-9a-f]{64}", sha), path
+        fetched.add(f"/models/gguf/{sub}/{Path(path).name}")
+    for mid, m in CONFIG["models"].items():
+        for f in re.findall(r"/models/gguf/\S+", m["cmd"]):
+            assert f in fetched, f"{mid}: {f} is not in fetch-models.sh"
+
+
+def test_setup_pins_downloads_by_sha256_and_keeps_llama_swap_in_step_with_walter():
+    for name in ("LLAMA_SHA256", "CUDART_SHA256", "LLAMA_SWAP_SHA256"):
+        assert re.search(rf"^{name}=[0-9a-f]{{64}}\b", SETUP, re.M), name
+    assert re.search(r"^ZABBLY_FPR=[0-9A-F]{40}\b", SETUP, re.M)
+    deploy = (HERE.parents[1] / "walter/deploy.sh").read_text()
+    for name in ("LLAMA_SWAP_VERSION", "LLAMA_SWAP_SHA256"):
+        pat = rf"^{name}=(\S+)"
+        assert re.search(pat, SETUP, re.M).group(1) == re.search(pat, deploy, re.M).group(1), name
+
+
+def test_container_has_no_network_and_is_unprivileged():
+    assert "--no-profiles" in SETUP and "security.idmap.isolated=true" in SETUP
+    assert "security.privileged" not in SETUP and "security.nesting=false" in SETUP
+    assert "listen=tcp:127.0.0.1:" in SETUP                      # the API is on the host's loopback only
+
+
+def test_gpu_mode_has_host_mode():
+    gaming = HERE.parent / "gaming"
+    assert os.readlink(gaming / "host-mode") == "gpu-mode"
+    r = subprocess.run(["bash", str(gaming / "gpu-mode"), "--help"], capture_output=True, text=True)
+    assert r.returncode == 0 and "host-mode" in r.stdout and "ai-mode" in r.stdout

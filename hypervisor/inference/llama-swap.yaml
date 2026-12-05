@@ -1,0 +1,43 @@
+# llama-swap v260 config for the host inference container -> /etc/llama-swap/config.yaml (in the container).
+# Phase 3 pilot: models are native llama-server processes started by llama-swap, not Docker containers.
+# The container sees one GPU (the host's GPU1 as CUDA 0) and ${MODELS}/gguf read-only at /models/gguf.
+# The pins (llama.cpp build, GGUF files) are in inference-setup.sh and fetch-models.sh next to this file.
+
+healthCheckTimeout: 600
+logLevel: info
+logToStdout: "proxy,http"
+startPort: 10001
+globalTTL: 0
+sendLoadingState: true
+includeAliasesInList: true
+captureBuffer: 0               # no request/response captures (same reason as walter/llama-swap/config.yaml.tmpl)
+
+apiKeys:
+  - "${env.LLAMA_SWAP_API_KEY}"
+
+macros:
+  # llama.cpp b12994 (CUDA 12.8 build): the first builds with qwen4_moe are b12969 and later (llama.cpp #33626).
+  "server": "/opt/llama.cpp/b12994/llama-server --host 127.0.0.1 --port ${PORT}"
+  # the same common args as Walter's models: everything on the GPU, fail instead of auto-shrinking, one slot
+  "common": "-a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui"
+
+models:
+  # PILOT (2026-12-04), not measured yet. Qwen4-35B-A3B, unsloth UD-IQ4_XS: 20.5 GB of weights on the GPU; the
+  # 11.5 GB n-gram table (shard 2) is read from disk on demand (llama.cpp's default --lazy-mode auto).
+  # Sampling: the model card's thinking-mode values. No MTP draft yet: add it after the baseline is measured.
+  # First-load checks are in README.md ("Gates"): VRAM after load, that the n-gram table is not resident.
+  "qwen4-35b-a3b":
+    name: "Qwen4 35B-A3B UD-IQ4_XS (host GPU1, pilot)"
+    aliases: ["qwen4"]
+    cmd: |
+      ${server}
+      -m /models/gguf/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+      ${common} -c 131072 -n 32768 -sm none
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0
+    proxy: http://127.0.0.1:${PORT}
+    unloadTimeout: 30
+    capabilities: { in: [text], out: [text], tools: true, context: 131072 }
+
+hooks:
+  on_startup:
+    preload: ["qwen4-35b-a3b"]
