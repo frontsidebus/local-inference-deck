@@ -51,6 +51,7 @@ jobs:
       # while testing nothing, so any skip fails the step.
       - name: Telemetry tests (backend view and dashboard)
         run: |
+          set -o pipefail
           python3 -m pip install -q --user --break-system-packages -r walter/telemetry/build/requirements.txt
           python3 -m pytest walter/telemetry/tests -q -p no:cacheprovider -rs | tee "$RUNNER_TEMP/telemetry.txt"
           ! grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/telemetry.txt"
