@@ -207,6 +207,13 @@ def test_state_switching_and_garbage():
     assert ge.parse_state_file("since=2026-11-21T18:29:07\n")["since"] is None   # no zone: ambiguous
 
 
+@pytest.mark.parametrize("phase", ["host-start", "done"])
+def test_state_host_mode(phase):
+    st = ge.parse_state_file("mode=host\nphase=%s\nsince=2026-11-21T18:29:07-06:00\njudge=\n" % phase)
+    assert st["mode"] == "host" and st["phase"] == phase and st["since"] == pytest.approx(1795307347.0)
+    assert phase in ge.PHASES
+
+
 # ------------------------------------------------------------------------------------------ switch detection
 @pytest.mark.parametrize("argv,want", [
     (["/bin/bash", "/home/u/bin/game-mode", "--yes"], "to-game"),
@@ -218,6 +225,13 @@ def test_state_switching_and_garbage():
     (["bash", "/x/game-mode", "status"], None),
     (["bash", "/x/game-mode", "ai"], "to-ai"),
     (["bash", "/x/ai-mode", "--help"], None),
+    (["bash", "/x/host-mode", "--yes"], "to-host"),
+    (["/x/gpu-mode", "host"], "to-host"),
+    (["bash", "/x/game-mode", "host"], "to-host"),
+    (["bash", "/x/host-mode", "ai"], "to-ai"),
+    (["bash", "/x/host-mode", "status"], None),
+    (["bash", "/x/host-mode", "--help"], None),
+    (["vim", "/x/host-mode"], None),
     (["vim", "/x/game-mode"], None),
     (["python3", "/x/game-mode"], None),
     ([], None),
@@ -313,6 +327,9 @@ def test_all_contract_names_present():
     hv_gaming_gpu_pcie_link_width hv_gaming_sunshine_running hv_gaming_stream_active hv_host_allowed_cpus"""
     assert set(contract.split()) <= set(ge.FAMILIES)
     assert {"hv_gaming_gpu_" + s for _, s, _, _ in ge.GPU_FIELDS[1:]} <= set(ge.FAMILIES)
+    assert {"hv_host_gpu_up", "hv_host_gpu_info"} <= set(ge.FAMILIES)
+    assert {"hv_host_gpu_" + s for _, s, _, _ in ge.GPU_FIELDS[1:]} <= set(ge.FAMILIES)
+    assert ge.DIRECTIONS == ("to-game", "to-host", "to-ai", "unknown")
 
 
 # ------------------------------------------------------------------------------------------ collector + HTTP
@@ -373,6 +390,148 @@ def test_collect_vm_missing_and_guest_down(tmp_path, monkeypatch):
     c.collect()
     assert "hv_gaming_guest_up 0" in c.text and "hv_gaming_guest_poll_seconds" in c.text
     assert "hv_gaming_gpu_" not in c.text
+
+
+# ------------------------------------------------------------------------------------------ host mode GPU
+PCI = "0000:03:00.0"      # the example address from site.env.example
+
+
+def make_host_collector(tmp_path, monkeypatch, state="mode=host\nphase=done\nsince=2026-11-21T18:29:07-06:00\n",
+                        driver="nvidia", pci=PCI, smi=(0, GOOD + "\n", ""), switches=()):
+    """A collector with a fake sysfs tree and a run_bounded that records every argv. -> (collector, calls)"""
+    sf = tmp_path / "gpu-mode"
+    if state is not None:
+        sf.write_text(state)
+    sysfs = tmp_path / "sys"
+    dev = sysfs / "bus/pci/devices" / PCI
+    dev.mkdir(parents=True)
+    if driver:
+        (sysfs / "bus/pci/drivers" / driver).mkdir(parents=True)
+        (dev / "driver").symlink_to("../../drivers/" + driver)
+    calls = []
+
+    def fake_run(argv, timeout, limit=0):
+        calls.append(list(argv))
+        if argv[0] == "nvidia-smi":
+            return smi
+        return 0, "Domain: 'linux-gaming'\n  state.state=5\n", ""
+    monkeypatch.setattr(ge, "run_bounded", fake_run)
+    monkeypatch.setattr(ge, "scan_switches", lambda: list(switches))
+    c = ge.Collector(FakeGuest(None), state=str(sf), lock=str(tmp_path / "nolock"), cgroup=str(tmp_path / "cg"),
+                     gpu_pci=pci, sysfs=str(sysfs))
+    return c, calls
+
+
+def smi_calls(calls):
+    return [a for a in calls if a[0] == "nvidia-smi"]
+
+
+def host_gpu_lines(c):
+    return [x for x in c.text.splitlines() if x.startswith("hv_host_gpu_")]
+
+
+def test_host_mode_polls_host_gpu(tmp_path, monkeypatch):
+    c, calls = make_host_collector(tmp_path, monkeypatch)
+    c.collect()
+    assert len(smi_calls(calls)) == 1
+    argv = smi_calls(calls)[0]
+    assert argv[1] == "--id=" + PCI and argv[3] == "--format=csv,noheader,nounits"
+    assert argv[2] == "--query-gpu=" + ",".join(f for f, *_ in ge.GPU_FIELDS)
+    lines = c.text.splitlines()
+    for want in ('hv_gpu_mode_state{mode="host"} 1', 'hv_gpu_mode_phase{phase="done"} 1', "hv_host_gpu_up 1",
+                 'hv_host_gpu_info{name="NVIDIA GeForce RTX 3090"} 1', "hv_host_gpu_utilization_percent 14",
+                 "hv_host_gpu_memory_total_bytes %d" % (24576 * 1048576), "hv_host_gpu_power_watts 121.97",
+                 "hv_host_gpu_pcie_link_width 8", 'hv_gpu_mode_switch_active{direction="to-host"} 0',
+                 "hv_gaming_vm_running 0", "hv_gaming_guest_up 0"):
+        assert want in lines, want
+    assert "hv_gaming_gpu_" not in c.text
+
+
+@pytest.mark.parametrize("kw", [
+    {"driver": "vfio-pci"},                                   # card not (or no longer) on the host driver
+    {"driver": None},                                         # unbound
+    {"state": "mode=split\nphase=done\n"},                    # game mode
+    {"state": None},                                          # AI mode (no state file)
+    {"state": "mode=host\nphase=host-start\n"},               # host mode still starting
+    {"state": "mode=host\nphase=walter-start\n"},
+    {"state": "mode=restoring\nphase=done\n"},
+    {"switches": ("to-ai",)},                                 # ai-mode never rewrites the state file
+    {"switches": ("to-host",)},
+    {"pci": ""},
+    {"pci": "0000:03:00.0; reboot"},
+    {"pci": "../../../etc"},
+    {"pci": "03:00.0"},
+])
+def test_host_gpu_not_polled(tmp_path, monkeypatch, kw):
+    c, calls = make_host_collector(tmp_path, monkeypatch, **kw)
+    c.collect()
+    assert smi_calls(calls) == []
+    assert host_gpu_lines(c) == ["hv_host_gpu_up 0"]
+
+
+def test_host_gpu_not_polled_while_lock_held(tmp_path, monkeypatch):
+    c, calls = make_host_collector(tmp_path, monkeypatch)
+    (tmp_path / "nolock").write_text("")
+    monkeypatch.setattr(ge, "lock_held", lambda *a: True)
+    c.collect()
+    assert smi_calls(calls) == [] and host_gpu_lines(c) == ["hv_host_gpu_up 0"]
+    assert 'hv_gpu_mode_switch_active{direction="unknown"} 1' in c.text
+
+
+def test_host_gpu_not_polled_when_gpu_mode_fails(tmp_path, monkeypatch):
+    c, calls = make_host_collector(tmp_path, monkeypatch)
+    c.collect()
+    assert len(smi_calls(calls)) == 1                         # a good cycle first: no stale gate afterwards
+    monkeypatch.setattr(ge, "parse_state_file", lambda text: 1 / 0)
+    c.collect()
+    assert len(smi_calls(calls)) == 1 and host_gpu_lines(c) == ["hv_host_gpu_up 0"]
+
+
+@pytest.mark.parametrize("smi", [
+    (1, "", "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n"),
+    (None, "", "timeout"),
+    (0, "No devices were found\n", ""),
+    (0, "", ""),
+    (1, GOOD + "\n", ""),                                     # a failed run's output is not used
+])
+def test_host_gpu_failed_poll(tmp_path, monkeypatch, smi):
+    c, calls = make_host_collector(tmp_path, monkeypatch, smi=smi)
+    c.collect()
+    assert len(smi_calls(calls)) == 1 and host_gpu_lines(c) == ["hv_host_gpu_up 0"]
+    assert "hv_gaming_vm_running 0" in c.text                 # the other sources are still collected
+
+
+def test_host_gpu_output_is_parsed_strictly(tmp_path, monkeypatch):
+    bad = 'NVIDIA <b>"RTX"</b>, 999, [N/A], -5, 24576, 60, 1e9, 350.00, 1695, 0, 4, 8\n'
+    c, _ = make_host_collector(tmp_path, monkeypatch, smi=(0, bad, ""))
+    c.collect()
+    lines = host_gpu_lines(c)
+    assert "hv_host_gpu_up 1" in lines and 'hv_host_gpu_info{name="NVIDIA bRTXb"} 1' in lines
+    assert "hv_host_gpu_temperature_celsius 60" in lines
+    for gone in ("utilization_percent", "encoder_utilization_percent", "memory_used_bytes", "power_watts"):
+        assert not any(x.startswith("hv_host_gpu_%s " % gone) for x in lines), gone
+
+
+def test_switch_to_host_is_reported(tmp_path, monkeypatch):
+    c, _ = make_host_collector(tmp_path, monkeypatch, state="mode=host\nphase=walter-reconfig\n", switches=("to-host",))
+    c.collect()
+    lines = c.text.splitlines()
+    assert 'hv_gpu_mode_switch_active{direction="to-host"} 1' in lines
+    assert 'hv_gpu_mode_switch_active{direction="to-game"} 0' in lines
+    assert 'hv_gpu_mode_switch_active{direction="to-ai"} 0' in lines
+    assert 'hv_gpu_mode_phase{phase="walter-reconfig"} 1' in lines
+
+
+def test_game_mode_collection_never_runs_nvidia_smi(tmp_path, monkeypatch):
+    c, _ = make_collector(tmp_path, monkeypatch)              # its fake_run asserts every command is virsh
+    c.collect()
+    assert "hv_host_gpu_up 0" in c.text and "hv_gaming_guest_up 1" in c.text
+
+
+def test_main_reads_gpu_address_from_site_env():
+    src = SCRIPT.read_text()
+    assert 'site_value(site, "GAMING_GPU_PCI"' in src
+    assert src.count("0000:03:00.0") == 1                     # only gpu-mode's default, in main()
 
 
 def test_http_routes(tmp_path, monkeypatch):

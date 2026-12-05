@@ -25,7 +25,7 @@ components:
   - {"name": "clients", "description": "workstation harnesses: clients/install.sh, clients/bin/spark-model, clients/hermes templates"}
   - {"name": "judge", "description": "agent judge (the agent-judge repo): its judge/lib/config.py and sitemask.py read the full site env", "slice": false, "slice_refusal": "the judge is exempt from slicing: its judge/lib/sitemask.py (agent-judge repo) can only mask the site values it knows, so the judge must read the full site env"}
   - {"name": "evals", "description": "eval harness, the sec-evals repo (its example: evals.env.example, vendored in contracts/vendored/sec-evals/): evals/tools/lib.sh site_value, evals/gate.py, evals/run.py"}
-  - {"name": "hypervisor", "description": "host layer: hypervisor/README.md, and hypervisor/gaming (gpu-mode, gaming-setup.sh: GPU modes and the gaming VM, run on the host)"}
+  - {"name": "hypervisor", "description": "host layer: hypervisor/README.md, and hypervisor/gaming (gpu-mode, gaming-setup.sh: GPU modes and the gaming VM, run on the host) and hypervisor/inference (inference-setup.sh, fetch-models.sh: the host inference container)"}
 sanitize_classes:
   - {"name": "check", "action": "check", "description": "a real value that differs from the example is forbidden in tracked files"}
   - {"name": "check-list", "action": "split", "description": "space-separated list: each item is checked on its own"}
@@ -101,6 +101,7 @@ keys:
   - {"name": "GAMING_DATA_DISK", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/dev/disk/by-id/nvme-MODEL_SERIAL", "sanitize": "check"}
   - {"name": "GAMING_VPN_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit.conf", "sanitize": "check"}
   - {"name": "GAMING_VPN_ALLOW_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit-allow.conf", "sanitize": "check"}
+  - {"name": "INFERENCE_MODELS_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/inference", "sanitize": "check"}
   - {"name": "JUDGE_MODE", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "frontier", "sanitize": "judge-knob"}
   - {"name": "JUDGE_LOCAL_MODEL", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "big", "sanitize": "judge-knob"}
   - {"name": "JUDGE_FRONTIER_CMD", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "claude", "sanitize": "judge-knob"}

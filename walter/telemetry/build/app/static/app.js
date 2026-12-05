@@ -332,18 +332,21 @@
 
   /* ---------------- hypervisor: GPU mode + gaming VM ---------------- */
   // snapshot.hypervisor is optional (older backends omit it): without it the mode pill and gaming panel stay hidden.
-  const MODES = ["ai", "game", "switching", "unknown"];
+  const MODES = ["ai", "game", "host", "switching", "unknown"];
   const fin = (v) => (typeof v === "number" && isFinite(v) ? v : null);
   const str = (v) => (typeof v === "string" && v ? v : null);
   const hvOf = (s) => (s && s.hypervisor && typeof s.hypervisor === "object" ? s.hypervisor : null);
   const hvMode = (hv) => (hv && MODES.includes(hv.mode) ? hv.mode : "unknown");
-  const lending = (hv) => !!hv && (hv.mode === "game" || hv.mode === "switching");
+  const lending = (hv) => !!hv && (hv.mode === "game" || hv.mode === "host" || hv.mode === "switching");
+  // host mode: the card Walter lacks is on the hypervisor's own driver for the inference container, not in the
+  // gaming VM. lent_to says so during a switch as well (older backends omit it: then a switch reads as gaming).
+  const toHost = (hv) => !!hv && (hv.mode === "host" || hv.lent_to === "host");
   // Walter (which serves this page) restarts during a GPU mode switch; if the stream drops while the last snapshot
-  // said switching or game, the drop is most likely that restart, not an outage.
+  // said switching, game or host, the drop is most likely that restart, not an outage.
   const switchSuspected = () => lending(hvOf(state.snap));
   // seconds since a server unix ts, measured on the server clock (no client clock skew)
   const sinceAge = (ts) => (fin(ts) == null || !state.lastRecv ? null : Math.max(0, state.lastTs - ts + (Date.now() - state.lastRecv) / 1000));
-  const dirText = (d) => (d === "to-game" ? "→ game" : d === "to-ai" ? "→ AI" : null);
+  const dirText = (d) => (d === "to-game" ? "→ game" : d === "to-host" ? "→ host" : d === "to-ai" ? "→ AI" : null);
 
   function modeTitle(hv) {
     const age = sinceAge(hv.since);
@@ -368,10 +371,11 @@
   }
 
   /* Walter GPU slots. index.html has one static section per Walter GPU (gpu0, gpu1). In game mode the hypervisor
-     passes one card through to the gaming VM and Walter's DCGM then reports only the other one. Assumption: a static
-     slot whose index is absent from snapshot.gpus while mode is game/switching is the lent card; which index that is
-     comes from the data, not from here. Absent outside game mode = "not reported" (only when some GPU is reported,
-     so a Prometheus outage keeps the last values like before). */
+     passes one card through to the gaming VM, in host mode it keeps one for the host inference container, and
+     Walter's DCGM then reports only the other one. Assumption: a static slot whose index is absent from
+     snapshot.gpus while mode is game/host/switching is the lent card; which index that is comes from the data, not
+     from here. Absent in AI mode = "not reported" (only when some GPU is reported, so a Prometheus outage keeps the
+     last values like before). */
   function setGpuSlot(card, kind, s) {
     const idx = card.dataset.gpu;
     if (!kind && !card._lent) return;
@@ -390,11 +394,27 @@
     const L = (k) => card._lent.querySelector(`[data-l="${k}"]`);
     toggle(card, "is-lent", kind === "lent");
     toggle(card, "is-missing", kind === "missing");
+    toggle(card, "is-host", kind === "lent" && toHost(hvOf(s)));
     setAttr(card, "aria-labelledby", kind ? `gpu${idx}-lent-h` : `gpu${idx}-h`);
     if (!kind) return;
     setCrit(card, false);
     const hv = hvOf(s);
-    if (kind === "lent") {
+    if (kind === "lent" && toHost(hv)) {
+      // no link and no CTA: the Gaming VM panel is not shown for host mode
+      setAttr(card._lent, "href", null);
+      const switching = hv.mode === "switching";
+      setText(L("name"), switching ? "· in transit" : "· on host");
+      setText(L("chip"), "nvidia → host container");
+      setText(L("big"), `GPU${idx} → host inference`);
+      setText(L("sub"), switching
+        ? `GPU mode switch in progress (${str(hv.phase) || "—"}${dirText(hv.direction) ? ", " + dirText(hv.direction) : ""}). Walter runs on the remaining GPU until it is back.`
+        : "On the hypervisor's NVIDIA driver, serving the host inference container. Walter serves models from the remaining GPU until the switch back to AI mode.");
+      const g = hv.host_gpu && typeof hv.host_gpu === "object" ? hv.host_gpu : null;
+      setText(L("live"), g
+        ? `on host · ${fmt.int(fin(g.util))}% util · ${fmt.n1(fin(g.mem_used_gib))} / ${fmt.n1(fin(g.mem_total_gib))} GiB · ${fmt.int(fin(g.temp))} °C · ${fmt.int(fin(g.power))} W`
+        : switching ? "" : "host GPU telemetry not reported");
+      if (!L("cta").hidden) L("cta").hidden = true;
+    } else if (kind === "lent") {
       setAttr(card._lent, "href", "#gaming");
       const switching = hv.mode === "switching";
       setText(L("name"), switching ? "· in transit" : "· lent");
@@ -414,7 +434,7 @@
       setText(L("name"), "· not reported");
       setText(L("chip"), "no data");
       setText(L("big"), `GPU${idx} not reported`);
-      setText(L("sub"), `DCGM reports ${(s.gpus || []).length} GPU(s) and not this one${hv && hv.mode === "unknown" ? "; GPU mode unknown (hypervisor offline), it may be lent to the gaming VM" : ""}. The card comes back when the GPU does.`);
+      setText(L("sub"), `DCGM reports ${(s.gpus || []).length} GPU(s) and not this one${hv && hv.mode === "unknown" ? "; GPU mode unknown (hypervisor offline), it may be lent to the gaming VM or the host" : ""}. The card comes back when the GPU does.`);
       setText(L("live"), "");
       if (!L("cta").hidden) L("cta").hidden = true;
     }
@@ -443,7 +463,8 @@
     const sec = $("#gaming");
     const hv = hvOf(s);
     const vm = hv && hv.vm && typeof hv.vm === "object" ? hv.vm : null;
-    const show = !!hv && (lending(hv) || (!!vm && vm.running === true));
+    // game mode, a switch that involves the gaming VM, or the VM running; never for host mode alone
+    const show = !!hv && (hv.mode === "game" || (hv.mode === "switching" && !toHost(hv)) || (!!vm && vm.running === true));
     if (sec.hidden !== !show) sec.hidden = !show;
     if (!show) return;
     const G = (k) => sec.querySelector(`[data-g="${k}"]`);
@@ -700,7 +721,7 @@
       const sw = switchSuspected();
       toggle(ban, "banner-switch", sw);
       if (sw) {
-        const last = str(hv.phase) || (hv.mode === "game" ? "game mode" : "—");
+        const last = str(hv.phase) || (hv.mode === "game" ? "game mode" : hv.mode === "host" ? "host mode" : "—");
         const dir = dirText(hv.direction);
         setText(ban, `Walter restarting — GPU mode switch in progress (last phase: ${last}${dir ? ", " + dir : ""}). This takes a few minutes; reconnecting automatically. Values shown are from ${at}.`);
         setClass(mp, "pill mode mode-switching");

@@ -11,6 +11,7 @@ clients/     workstation harness wrappers/configs (claude/codex/hermes/opencode)
 judge/       pointer README only: the agent judge is its own repo, agent-judge (~/src/deck/agent-judge, deck.lock)
 hypervisor/  requirements for the host layer (managed in a separate IaC project); gaming/: GPU modes and the
              gaming VM (gpu-mode, gaming-setup.sh), run on the host
+             inference/: the host inference container (inference-setup.sh; Phase 3 pilot), run on the host
 evals/       pointer README only: the security eval harness is the sec-evals repo (~/src/deck/sec-evals); old
              checkouts' gitignored evals/data/ and evals/results/ stay ignored
 docs/        decisions, runbooks, history (old Ollama-era docs live in docs/history/)

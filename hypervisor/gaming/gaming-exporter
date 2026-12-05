@@ -3,7 +3,9 @@
 
 Runs on the hypervisor as the operator (group libvirt), as the systemd --user unit gaming-exporter.service.
 Every INTERVAL seconds a background thread collects:
-  - gpu-mode's state file and whether a game-mode/ai-mode switch is running;
+  - gpu-mode's state file and whether a game-mode/host-mode/ai-mode switch is running;
+  - in host mode only (GPU1 on the host's nvidia driver for the inference container): the host's own
+    nvidia-smi for that one card;
   - the host CPUs that system.slice, user.slice and init.scope may use;
   - linux-gaming's libvirt stats (`virsh domstats`, never the libvirt Python bindings);
   - while linux-gaming runs: one ssh call into the guest (nvidia-smi, Sunshine, stream check).
@@ -22,6 +24,7 @@ Python 3 stdlib only. Optional environment (e.g. in ~/.config/deck/gaming-export
   GAMING_GUEST_KEY       the guest ssh key (default ~/.ssh/id_linux_gaming)
   GAMING_SUNSHINE_PORT   Sunshine's base port, its `port` setting (default 47989)
   SITE_ENV               site values file (default ~/.config/deck/site.env; read, never sourced)
+Site values read: HYPERVISOR_BRIDGE_IP, GAMING_SUBNET, GAMING_GPU_PCI (its first address is GPU1, as in gpu-mode).
 """
 
 import datetime
@@ -73,8 +76,10 @@ NUM_RE = re.compile(r"-?[0-9]{1,9}(?:\.[0-9]{1,6})?")
 NAME_BAD = re.compile(r"[^A-Za-z0-9 ._-]")
 WORD_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 CPUS_RE = re.compile(r"[0-9][0-9,-]{0,63}")
-PHASES = ("none", "judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "gaming-start", "done")
-DIRECTIONS = ("to-game", "to-ai", "unknown")
+PCI_RE = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
+PHASES = ("none", "judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "gaming-start",
+          "host-start", "done")
+DIRECTIONS = ("to-game", "to-host", "to-ai", "unknown")
 # virsh domstats state.state (virDomainState) -> the words `virsh domstate` prints
 DOM_STATES = {0: "no state", 1: "running", 2: "idle", 3: "paused", 4: "in shutdown", 5: "shut off",
               6: "crashed", 7: "pmsuspended"}
@@ -246,13 +251,13 @@ def lock_held(locks_text, dev, ino):
     return False
 
 
-SWITCH_NAMES = ("gpu-mode", "game-mode", "ai-mode")
+SWITCH_NAMES = ("gpu-mode", "game-mode", "host-mode", "ai-mode")
 SHELLS = ("bash", "sh", "dash")
 
 
 def switch_direction(argv):
-    """argv of a process -> "to-game"/"to-ai" when it is a gpu-mode switch, else None. Mirrors gpu-mode's
-    argument handling: the last of game|ai|status|check wins, otherwise the name decides."""
+    """argv of a process -> "to-game"/"to-host"/"to-ai" when it is a gpu-mode switch, else None. Mirrors
+    gpu-mode's argument handling: the last of game|host|ai|status|check wins, otherwise the name decides."""
     if not argv:
         return None
     i = 0
@@ -265,13 +270,13 @@ def switch_direction(argv):
     name = os.path.basename(argv[i])
     if name not in SWITCH_NAMES:
         return None
-    cmd = {"game-mode": "game", "ai-mode": "ai"}.get(name)
+    cmd = {"game-mode": "game", "host-mode": "host", "ai-mode": "ai"}.get(name)
     for a in argv[i + 1:]:
         if a in ("-h", "--help"):
             return None
-        if a in ("game", "ai", "status", "check"):
+        if a in ("game", "host", "ai", "status", "check"):
             cmd = a
-    return {"game": "to-game", "ai": "to-ai"}.get(cmd)
+    return {"game": "to-game", "host": "to-host", "ai": "to-ai"}.get(cmd)
 
 
 def scan_switches(proc="/proc"):
@@ -295,10 +300,10 @@ def scan_switches(proc="/proc"):
 FAMILIES = {   # name -> (type, help); output follows this order
     "hv_exporter_build_info": ("gauge", "gaming-exporter build"),
     "hv_exporter_collect_seconds": ("gauge", "how long the last collection took"),
-    "hv_gpu_mode_state": ("gauge", "gpu-mode: ai (no state file) or the state file's mode (split = game mode)"),
-    "hv_gpu_mode_phase": ("gauge", "gpu-mode: phase from the state file (none in AI mode, done once game mode is up)"),
-    "hv_gpu_mode_since_seconds": ("gauge", "gpu-mode: unix time game mode started (absent in AI mode)"),
-    "hv_gpu_mode_switch_active": ("gauge", "1 while a game-mode/ai-mode switch runs, by direction"),
+    "hv_gpu_mode_state": ("gauge", "gpu-mode: ai (no state file) or the state file's mode (split = game mode, host = host mode)"),
+    "hv_gpu_mode_phase": ("gauge", "gpu-mode: phase from the state file (none in AI mode, done once game or host mode is up)"),
+    "hv_gpu_mode_since_seconds": ("gauge", "gpu-mode: unix time game or host mode started (absent in AI mode)"),
+    "hv_gpu_mode_switch_active": ("gauge", "1 while a game-mode/host-mode/ai-mode switch runs, by direction"),
     "hv_gaming_vm_running": ("gauge", "1 while the gaming VM runs"),
     "hv_gaming_vm_state": ("gauge", "gaming VM libvirt state"),
     "hv_gaming_vm_vcpus": ("gauge", "gaming VM vCPUs"),
@@ -324,6 +329,19 @@ FAMILIES = {   # name -> (type, help); output follows this order
     "hv_gaming_gpu_pcie_link_width": ("gauge", "guest GPU current PCIe link width"),
     "hv_gaming_sunshine_running": ("gauge", "1 while a sunshine process runs in the guest"),
     "hv_gaming_stream_active": ("gauge", "1 while Sunshine has a streaming session (its video port is bound)"),
+    "hv_host_gpu_up": ("gauge", "1 when the last host nvidia-smi poll of GPU1 succeeded; 0 when it failed or was not run (not host mode)"),
+    "hv_host_gpu_info": ("gauge", "host-mode GPU name (sanitised)"),
+    "hv_host_gpu_utilization_percent": ("gauge", "host-mode GPU utilisation"),
+    "hv_host_gpu_encoder_utilization_percent": ("gauge", "host-mode GPU NVENC utilisation"),
+    "hv_host_gpu_memory_used_bytes": ("gauge", "host-mode GPU memory used"),
+    "hv_host_gpu_memory_total_bytes": ("gauge", "host-mode GPU memory total"),
+    "hv_host_gpu_temperature_celsius": ("gauge", "host-mode GPU temperature"),
+    "hv_host_gpu_power_watts": ("gauge", "host-mode GPU power draw"),
+    "hv_host_gpu_power_limit_watts": ("gauge", "host-mode GPU power limit"),
+    "hv_host_gpu_sm_clock_mhz": ("gauge", "host-mode GPU SM clock"),
+    "hv_host_gpu_fan_percent": ("gauge", "host-mode GPU fan speed"),
+    "hv_host_gpu_pcie_link_gen": ("gauge", "host-mode GPU current PCIe generation"),
+    "hv_host_gpu_pcie_link_width": ("gauge", "host-mode GPU current PCIe link width"),
     "hv_host_allowed_cpus": ("gauge", "CPUs the host cgroups may use (cpuset.cpus.effective)"),
 }
 
@@ -504,8 +522,10 @@ def read_text(path, limit=65536):
 
 
 class Collector:
-    def __init__(self, guest, state=STATE, lock=LOCK, cgroup="/sys/fs/cgroup"):
+    def __init__(self, guest, state=STATE, lock=LOCK, cgroup="/sys/fs/cgroup", gpu_pci="", sysfs="/sys"):
         self.guest, self.state, self.lock, self.cgroup = guest, state, lock, cgroup
+        self.gpu_pci, self.sysfs = gpu_pci, sysfs
+        self._st, self._switching = None, True    # set by gpu_mode() each cycle; host_gpu() needs both
         self.text = render([("hv_exporter_build_info", {"version": VERSION}, 1)])
         self.updated = 0.0
         self.stop = threading.Event()
@@ -534,9 +554,44 @@ class Collector:
         except FileNotFoundError:
             pass
         dirs = scan_switches()
-        active = "to-game" if "to-game" in dirs else "to-ai" if "to-ai" in dirs else "unknown" if held else None
+        active = next((d for d in DIRECTIONS[:-1] if d in dirs), "unknown" if held else None)
         for d in DIRECTIONS:
             s.append(("hv_gpu_mode_switch_active", {"direction": d}, int(d == active)))
+        self._st, self._switching = st, active is not None
+
+    def host_gpu_ready(self):
+        """Whether GPU1 is the host's to query right now. All of: the state file says host mode is up, no
+        switch runs, and the card's sysfs driver link is nvidia. The state file alone is not enough:
+        ai-mode leaves it at host/done while inference-gpu unbinds the card and unloads the module."""
+        st = self._st or {}
+        if st.get("mode") != "host" or st.get("phase") != "done" or self._switching:
+            return False
+        if not PCI_RE.fullmatch(self.gpu_pci):
+            return False
+        try:
+            drv = os.readlink(os.path.join(self.sysfs, "bus/pci/devices", self.gpu_pci, "driver"))
+        except OSError:
+            return False
+        return os.path.basename(drv) == "nvidia"
+
+    def host_gpu(self, s):
+        # Never run nvidia-smi unless the card is on the nvidia driver: with no card there it makes the
+        # kernel load and then unload the nvidia module, on a host whose GPUs belong to vfio-pci.
+        if not self.host_gpu_ready():
+            s.append(("hv_host_gpu_up", {}, 0))
+            return
+        q = ",".join(f for f, *_ in GPU_FIELDS)
+        rc, out, err = run_bounded(["nvidia-smi", "--id=" + self.gpu_pci, "--query-gpu=" + q,
+                                    "--format=csv,noheader,nounits"], timeout=5, limit=4096)
+        gpu = parse_nvidia_smi(out) if rc == 0 else None
+        s.append(("hv_host_gpu_up", {}, int(bool(gpu))))
+        if not gpu:
+            raise RuntimeError("host nvidia-smi failed (rc %s): %s" % (rc, sanitize_name(err)[:200] or "no usable line"))
+        if "name" in gpu:
+            s.append(("hv_host_gpu_info", {"name": gpu["name"]}, 1))
+        for _, suffix, _, _ in GPU_FIELDS[1:]:
+            if suffix in gpu:
+                s.append(("hv_host_gpu_" + suffix, {}, gpu[suffix]))
 
     def host_cpus(self, s):
         for u in SLICES:
@@ -592,7 +647,8 @@ class Collector:
     def collect(self):
         t0 = time.monotonic()
         s = [("hv_exporter_build_info", {"version": VERSION}, 1)]
-        for part, fn in (("gpu-mode", self.gpu_mode), ("host-cpus", self.host_cpus)):
+        self._st, self._switching = None, True    # if gpu_mode() fails, host_gpu() must not run anything
+        for part, fn in (("gpu-mode", self.gpu_mode), ("host-gpu", self.host_gpu), ("host-cpus", self.host_cpus)):
             try:
                 fn(s)
                 self._ok(part)
@@ -691,7 +747,9 @@ def main():
         os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "gaming-exporter")
     guest = Guest(host, user, os.environ.get("GAMING_GUEST_KEY") or os.path.join(HOME, ".ssh/id_linux_gaming"),
                   run.split(":")[0], int(port))
-    collector = Collector(guest)
+    # GPU1's address, read the way gpu-mode reads it (first token: the .0 function). Checked in host_gpu_ready().
+    gpu_pci = (site_value(site, "GAMING_GPU_PCI", "0000:03:00.0 0000:03:00.1").split() or [""])[0]
+    collector = Collector(guest, gpu_pci=gpu_pci)
     srv = Server(addr, Handler)
     srv.collector = collector
     t = threading.Thread(target=collector.loop, name="collector", daemon=True)

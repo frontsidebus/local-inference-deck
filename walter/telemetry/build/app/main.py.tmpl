@@ -135,6 +135,20 @@ FAST_QUERIES = {
         "hv_gpu_fan": "hv_gaming_gpu_fan_percent",
         "hv_gpu_pcie_gen": "hv_gaming_gpu_pcie_link_gen",
         "hv_gpu_pcie_width": "hv_gaming_gpu_pcie_link_width",
+        # host mode: the same card, read by the host's own nvidia-smi while it serves the inference container
+        "hv_hgpu_up": "hv_host_gpu_up",
+        "hv_hgpu_info": "hv_host_gpu_info",
+        "hv_hgpu_util": "hv_host_gpu_utilization_percent",
+        "hv_hgpu_enc": "hv_host_gpu_encoder_utilization_percent",
+        "hv_hgpu_mem_used": "hv_host_gpu_memory_used_bytes",
+        "hv_hgpu_mem_total": "hv_host_gpu_memory_total_bytes",
+        "hv_hgpu_temp": "hv_host_gpu_temperature_celsius",
+        "hv_hgpu_power": "hv_host_gpu_power_watts",
+        "hv_hgpu_power_limit": "hv_host_gpu_power_limit_watts",
+        "hv_hgpu_sm_clock": "hv_host_gpu_sm_clock_mhz",
+        "hv_hgpu_fan": "hv_host_gpu_fan_percent",
+        "hv_hgpu_pcie_gen": "hv_host_gpu_pcie_link_gen",
+        "hv_hgpu_pcie_width": "hv_host_gpu_pcie_link_width",
     },
 }
 
@@ -647,9 +661,12 @@ def pcie_describe(link: dict | None, expected: int | None = None) -> dict | None
 # every string is allow-listed or sanitised here; numbers go through _num(). A missing series is
 # None (the exporter omits guest metrics while the guest is down), never 0.
 # ---------------------------------------------------------------------------------------------
-HV_MODES = ("ai", "split", "restoring")   # restoring: ai-mode is (or was, if it failed) putting Walter back
-HV_PHASES = ("none", "judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "gaming-start", "done")
-HV_DIRECTIONS = ("to-game", "to-ai")
+# split = game mode, host = host mode (GPU1 on the host for the inference container);
+# restoring: ai-mode is (or was, if it failed) putting Walter back
+HV_MODES = ("ai", "split", "host", "restoring")
+HV_PHASES = ("none", "judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "gaming-start",
+             "host-start", "done")
+HV_DIRECTIONS = ("to-game", "to-host", "to-ai")
 HV_VM_STATES = ("running", "idle", "paused", "in shutdown", "shut off", "crashed", "pmsuspended", "blocked", "missing")
 HV_GIB = 1024**3
 
@@ -697,17 +714,39 @@ def _hv_gib(v):
     return None if v is None else round(v / HV_GIB, 2)
 
 
-def _hv_pcie(gen, width) -> dict | None:
-    """The gaming GPU's link chip, from what the guest reports (gen/width only: no sysfs, no max values,
-    no width expectation since the guest's view of the passthrough link is all we have)."""
+def _hv_pcie(gen, width, where: str = "inside the gaming VM") -> dict | None:
+    """The lent GPU's link chip, from what the guest (or, in host mode, the host) reports (gen/width only:
+    no sysfs, no max values, no width expectation since that driver's view of the link is all we have)."""
     gen = int(gen) if gen is not None and 1 <= gen <= 7 else None
     width = int(width) if width is not None and 1 <= width <= 32 else None
     if width is None:
         return None
     d = pcie_describe({"width": width, "max_width": None, "gen": gen, "max_gen": None, "speed": None}, None)
     level = "muted" if d["level"] == "info" else d["level"]
-    title = f"Link: {f'Gen{gen} ' if gen else ''}x{width}, as reported by the driver inside the gaming VM."
+    title = f"Link: {f'Gen{gen} ' if gen else ''}x{width}, as reported by the driver {where}."
     return {"label": d["label"], "level": level, "title": title}
+
+
+def _hv_gpu_view(r: dict, p: str, where: str) -> dict | None:
+    """One GPU dict from the FAST_QUERIES keys <p>_info, <p>_util, ...; None when neither info nor util exist."""
+    util = _hv_scalar(r.get(f"{p}_util"))
+    info = [x for x in _hv_series(r.get(f"{p}_info")) if _hv_val(x) == 1]
+    if not info and util is None:
+        return None
+    f = lambda k, nd=1: _r(_hv_scalar(r.get(f"{p}_{k}")), nd)  # noqa: E731
+    return {
+        "name": _hv_name(_hv_labels(info[0]).get("name") if info else None),
+        "util": _r(util, 1),
+        "enc_util": f("enc"),
+        "mem_used_gib": _hv_gib(_hv_scalar(r.get(f"{p}_mem_used"))),
+        "mem_total_gib": _hv_gib(_hv_scalar(r.get(f"{p}_mem_total"))),
+        "temp": f("temp"),
+        "power": f("power"),
+        "power_limit": f("power_limit"),
+        "sm_clock": f("sm_clock", 0),
+        "fan": f("fan"),
+        "pcie": _hv_pcie(_hv_scalar(r.get(f"{p}_pcie_gen")), _hv_scalar(r.get(f"{p}_pcie_width")), where),
+    }
 
 
 def hypervisor_view(r: dict) -> dict:
@@ -715,7 +754,7 @@ def hypervisor_view(r: dict) -> dict:
     r = r if isinstance(r, dict) else {}
     up = _hv_bool(r.get("hv_up")) is True
     view = {"up": up, "mode": "unknown", "direction": None, "phase": None, "since": None,
-            "label": "MODE UNKNOWN", "host_cpus": None, "vm": None, "gpu": None}
+            "label": "MODE UNKNOWN", "host_cpus": None, "vm": None, "gpu": None, "lent_to": None, "host_gpu": None}
     if not up:
         view["label"] = "HYPERVISOR OFFLINE"
         return view
@@ -727,12 +766,14 @@ def hypervisor_view(r: dict) -> dict:
 
     # Rules from the contract; a missing/garbled state series while the exporter is up (partial
     # Prometheus failure) is reported as "unknown" rather than guessed as "ai".
-    if active or state == "restoring" or (state == "split" and phase != "done"):
+    if active or state == "restoring" or (state in ("split", "host") and phase != "done"):
         mode = "switching"
     elif state is None:
         mode = "unknown"
     elif state == "split":
         mode = "game"
+    elif state == "host":
+        mode = "host"
     else:
         mode = "ai"
     view["mode"] = mode
@@ -740,13 +781,20 @@ def hypervisor_view(r: dict) -> dict:
     if mode == "switching":
         view["direction"] = direction or ("to-ai" if state == "restoring" else None)
         view["phase"] = phase if phase not in (None, "none", "done") else None
-        arrow = {"to-game": " → GAME", "to-ai": " → AI"}.get(view["direction"], "")
+        arrow = {"to-game": " → GAME", "to-host": " → HOST", "to-ai": " → AI"}.get(view["direction"], "")
         view["label"] = f"SWITCHING{arrow}" + (f" · {view['phase']}" if view["phase"] else "")
     else:
-        view["label"] = {"ai": "AI MODE", "game": "GAME MODE"}.get(mode, "MODE UNKNOWN")
+        view["label"] = {"ai": "AI MODE", "game": "GAME MODE", "host": "HOST MODE"}.get(mode, "MODE UNKNOWN")
+
+    # Where the card Walter lacks is, or is going: the state file says where it is now (it wins: during
+    # ai-mode the file still names the mode being left), else the direction of a switch that just began.
+    if state == "host" or (state != "split" and direction == "to-host"):
+        view["lent_to"] = "host"
+    elif state == "split" or direction == "to-game":
+        view["lent_to"] = "gaming"
 
     since = _hv_scalar(r.get("hv_mode_since"))
-    if mode in ("game", "switching") and since is not None and 0 < since < time.time() + 300:
+    if mode in ("game", "host", "switching") and since is not None and 0 < since < time.time() + 300:
         view["since"] = round(since, 3)
 
     for x in _hv_series(r.get("hv_host_cpus")):
@@ -792,23 +840,12 @@ def hypervisor_view(r: dict) -> dict:
         }
 
     # GPU (reported by the guest): only while the guest is up and the GPU series exist
-    util = _hv_scalar(r.get("hv_gpu_util"))
-    info = [x for x in _hv_series(r.get("hv_gpu_info")) if _hv_val(x) == 1]
-    if guest_up and (info or util is not None):
-        f = lambda k, nd=1: _r(_hv_scalar(r.get(k)), nd)  # noqa: E731
-        view["gpu"] = {
-            "name": _hv_name(_hv_labels(info[0]).get("name") if info else None),
-            "util": _r(util, 1),
-            "enc_util": f("hv_gpu_enc"),
-            "mem_used_gib": _hv_gib(_hv_scalar(r.get("hv_gpu_mem_used"))),
-            "mem_total_gib": _hv_gib(_hv_scalar(r.get("hv_gpu_mem_total"))),
-            "temp": f("hv_gpu_temp"),
-            "power": f("hv_gpu_power"),
-            "power_limit": f("hv_gpu_power_limit"),
-            "sm_clock": f("hv_gpu_sm_clock", 0),
-            "fan": f("hv_gpu_fan"),
-            "pcie": _hv_pcie(_hv_scalar(r.get("hv_gpu_pcie_gen")), _hv_scalar(r.get("hv_gpu_pcie_width"))),
-        }
+    if guest_up:
+        view["gpu"] = _hv_gpu_view(r, "hv_gpu", "inside the gaming VM")
+    # Host mode: the same card as the host's nvidia-smi sees it. Only while the state says host and the
+    # exporter's last poll worked, so a series lingering in Prometheus after a switch is never shown.
+    if state == "host" and _hv_bool(r.get("hv_hgpu_up")) is True:
+        view["host_gpu"] = _hv_gpu_view(r, "hv_hgpu", "on the host")
     return view
 
 

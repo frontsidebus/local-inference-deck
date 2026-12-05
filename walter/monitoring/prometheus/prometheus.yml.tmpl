@@ -64,7 +64,7 @@ scrape_configs:
       - targets: ["${BACKEND_WG_IP}:4000"]
         labels: { instance: walter }
 
-  # Host (hypervisor) gaming-exporter: GPU mode (AI/split, switch phase) + gaming VM/guest GPU (hv_*).
+  # Host (hypervisor) gaming-exporter: GPU mode (AI/split/host, switch phase) + gaming VM/guest GPU + GPU1 on the host in host mode (hv_*).
   # Fixed port 9188, reachable only from Walter (host nft table gaming_exporter_guard). Down when the
   # exporter isn't installed on the host, which is fine. 5 s so the telemetry app sees mode switches quickly.
   - job_name: hypervisor

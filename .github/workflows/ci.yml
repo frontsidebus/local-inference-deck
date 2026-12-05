@@ -45,7 +45,9 @@ jobs:
       - name: gateway tests
         run: python3 -m pytest walter/gateway/tests -q -p no:cacheprovider
       - name: gaming exporter tests (hypervisor/gaming)
-        run: python3 -m pytest hypervisor/gaming/tests -q -p no:cacheprovider
+        run: python3 -m pytest hypervisor/gaming/tests hypervisor/inference/tests -q -p no:cacheprovider
+      - name: Telemetry tests (backend and dashboard cases skip without starlette or node)
+        run: python3 -m pytest walter/telemetry/tests -q -p no:cacheprovider -rs
       - name: sanitizer tests (scripts/ shims and tools/deck-tools engines)
         run: python3 -m pytest scripts/tests -q -p no:cacheprovider
       # tools/tests also covers bin/deck evals / install evals / check against a fake sec-evals checkout, and C1
@@ -68,7 +70,7 @@ jobs:
       - name: check-sanitized (generic secret shapes; no real values in CI)
         run: CI=true bash scripts/check-sanitized.sh --all --regex-only
       - name: shellcheck
-        run: shellcheck -S warning scripts/*.sh scripts/secrets.d/*.sh hooks/pre-commit tools/deck-tools/*.sh tools/deck-tools/pre-commit hypervisor/gaming/gpu-mode hypervisor/gaming/gaming-setup.sh
+        run: shellcheck -S warning scripts/*.sh scripts/secrets.d/*.sh hooks/pre-commit tools/deck-tools/*.sh tools/deck-tools/pre-commit hypervisor/gaming/gpu-mode hypervisor/gaming/gaming-setup.sh hypervisor/inference/inference-gpu hypervisor/inference/inference-setup.sh hypervisor/inference/fetch-models.sh
 
   # sec-evals at the commit deck.lock names, against this repo's real llama-swap template: its needs_deck_template
   # tests (the C1 D8 pins in plans/c1-interventions.json are the template's flash cmd) skip in sec-evals' own CI,

@@ -21,7 +21,7 @@ secrets/llama-swap-api-key   copy of /etc/llama-swap/api-key (root:10001 0440), 
 The nightly backup's config tarball covers all of `/srv/telemetry` (`secrets/` included, like every `/srv/*/`; see
 `${MODELS_DIR}/backups/RESTORE.md`). The dashboard keeps no state of its own.
 
-Tests live in the repo only (`walter/telemetry/tests`, not deployed): `python3 -m pytest walter/telemetry/tests -q`.
+Tests live in the repo only (`walter/telemetry/tests`, not deployed): `python3 -m pytest walter/telemetry/tests -q`. `test_dashboard_modes.py` renders `app.js` in `node` against a small fake DOM and is skipped where `node` is missing.
 They need starlette, httpx and uvicorn installed locally; otherwise they are skipped.
 
 ## How it works
@@ -55,26 +55,34 @@ exporter polls the guest over ssh and parses the output strictly as numbers.
 - Source: the `hv_*` series. The GPU mode and switch phase come from the host's gpu-mode state file and lock, the VM
   numbers from libvirt, and the passthrough GPU numbers (utilisation, encoder, VRAM, temperature, power, clocks, fan,
   PCIe gen/width), Sunshine and streaming from the guest. Guest and GPU series exist only while the guest answers, so
-  a missing series shows as "no data", never as 0. VM disk/network/CPU rates are `rate(...[30s])`.
+  a missing series shows as "no data", never as 0. VM disk/network/CPU rates are `rate(...[30s])`. In host mode (the
+  card is on the hypervisor's own driver for the host inference container, see `hypervisor/inference/`) the same GPU
+  numbers come from the host's `nvidia-smi` as `hv_host_gpu_*`. The exporter reports them only while the card is on
+  that driver and no switch runs; `hv_host_gpu_up` is 0 otherwise.
 - Cadence: all `hv_*` queries are in the fast set (4 s) and every published snapshot goes to every SSE client. A mode
   change therefore reaches open dashboards within about 10 s (5 s scrape + 4 s query + 2 s publish).
-- The server builds `snapshot.hypervisor` (`up`, `mode` = `ai`/`game`/`switching`/`unknown`, `direction`, `phase`,
-  `since`, `label`, `host_cpus`, `vm`, `gpu`) and the 30 min history series `gpu_gaming`; the browser only displays them.
-  Viewers see an AI MODE / GAME MODE / `SWITCHING → GAME · <phase>` chip and, in game mode, the gaming VM and its GPU.
+- The server builds `snapshot.hypervisor` (`up`, `mode` = `ai`/`game`/`host`/`switching`/`unknown`, `direction`, `phase`,
+  `since`, `label`, `host_cpus`, `vm`, `gpu`, `lent_to`, `host_gpu`) and the 30 min history series `gpu_gaming`; the
+  browser only displays them. `lent_to` is `gaming`, `host` or null: where the card Walter lacks is, or is going during
+  a switch. `host_gpu` has the same keys as `gpu` and is set only in host mode while `hv_host_gpu_up` is 1.
+  Viewers see an AI MODE / GAME MODE / HOST MODE / `SWITCHING → GAME · <phase>` (or `→ HOST`, `→ AI`) chip. In game
+  mode they see the gaming VM and its GPU. In host mode the slot of the card Walter lacks reads "GPU1 → host
+  inference" with its utilisation, memory, temperature and power; there is no history for it and no Gaming VM panel.
   `mode` is `unknown` (label HYPERVISOR OFFLINE) whenever `up{job="hypervisor"}` isn't 1, and then no VM or GPU data is
-  shown, so a stopped exporter never leaves stale numbers on screen. Walter's own GPU list is unchanged: in game mode
-  it simply reports only the GPU Walter still has.
+  shown, so a stopped exporter never leaves stale numbers on screen. Walter's own GPU list is unchanged: in game and host
+  mode it simply reports only the GPU Walter still has.
 - Label values partly originate in the gaming guest, so the app treats them as untrusted: mode, phase, direction and VM
-  state are allow-listed (anything else becomes `unknown`/null), the GPU name is cut to 64 characters of `[A-Za-z0-9 ._-]`,
-  and non-numeric values become null.
+  state are allow-listed (anything else becomes `unknown`/null; an exporter mode this app doesn't know shows as MODE
+  UNKNOWN), the GPU name is cut to 64 characters of `[A-Za-z0-9 ._-]`, and non-numeric values become null.
 - During a switch, Walter itself is shut down, reconfigured and restarted (phases `walter-shutdown` to `walter-start`),
   so this dashboard is unreachable for part of it. The page reconnects by itself once Walter is back, then shows the
   remaining phases and the final mode. That gap is expected and needs no fix.
 - If the exporter isn't installed, the `hypervisor` target is down: the app shows HYPERVISOR OFFLINE and the target
   counts in the "scrape target down" status reason like any other.
 
-**Privacy.** Every telemetry viewer (all `SPARK_USERS`, behind OIDC) can see whether the owner's machine is in game mode,
-since when, whether a switch is running, and whether a Moonlight client is streaming right now, plus the game's GPU load.
+**Privacy.** Every telemetry viewer (all `SPARK_USERS`, behind OIDC) can see whether the owner's machine is in game mode
+or host mode, since when, whether a switch is running, and whether a Moonlight client is streaming right now, plus the
+game's GPU load or, in host mode, the load of the card serving the host inference container.
 That is information about the owner's activity, not just the stack's health. If that shouldn't be visible to everyone with
 telemetry access, don't install the gaming exporter (or remove the `hypervisor` scrape job); the panel then shows offline.
 
