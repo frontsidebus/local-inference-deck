@@ -1,6 +1,6 @@
 # Host inference container (Phase 3 pilot)
 
-**Status: pilot, written 2026-12-04. The first `host-mode` run on the hardware, the same day, passed gates 1, 3 and 4, and the first handoff out worked, and game mode worked afterwards without a reboot (gate 7); gate 6 still needs two more handoffs out.** The first run's numbers are under [Gates](#gates).
+**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity, the container image pin and gateway routing.
 
 Phase 3 moves inference out of the Walter VM into an unprivileged Incus container on the host's NVIDIA driver, with llama-swap starting native `llama-server` binaries instead of Docker containers. This directory is the first step: one card, one model.
 
@@ -84,7 +84,7 @@ First run, 2026-12-04:
 | 1 Handoff in | passed; the bind took about 2 s |
 | 3 First load | passed; `qwen4` loaded at 131072 context using 21.3 GiB of 24 GiB VRAM. `llama-server` RSS stayed under 1 GiB, with the n-gram table in page cache |
 | 4 Speed | passed; numbers below |
-| 6 Handoff out, three times | 1 of 3: the first `host-mode ai`, after a session of about five hours, returned the card in about 3 s (container stop to `vfio-pci`), the modules unloaded and Walter came back with both GPUs. Two more to go |
+| 6 Handoff out, three times | passed, 3 of 3. Each time the card was back on `vfio-pci` 4 to 5 s after the stop began, the modules unloaded and Walter came back with both GPUs: (1) 2026-12-04, after a session of about five hours with the model idle; (2) 2026-12-05, shortly after a load run (97% utilisation, 330 W peak); (3) 2026-12-05, about a minute after the model loaded. On the two timed runs a whole `ai-mode` took 66 and 73 s. Not tried: handing the card back while a request is in flight |
 | 7 Game mode afterwards | passed: about 30 minutes after that handoff out, with no reboot in between, `game-mode` started the gaming VM on GPU1, and `ai-mode` then returned the card to Walter |
 
 | Prompt tokens | Decode (tokens/s) | Prompt (tokens/s) |
