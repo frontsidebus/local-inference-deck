@@ -19,7 +19,7 @@ The host that runs Walter is managed outside this repo, by a separate (private) 
 | `/etc/environment.d/90-host-no-nvidia.conf` pinning the desktop to Mesa (`__EGL_VENDOR_LIBRARY_DIRS=/etc/glvnd/egl_vendor.d-host`, a directory holding only a copy of `50_mesa.json`; `VK_ICD_FILENAMES=.../radeon_icd.json`) while every NVIDIA GPU is on `vfio-pci` | The NVIDIA userspace stays installed and its EGL vendor file sorts before Mesa's, so GPU-drawn desktop apps (Spotify, App Center) otherwise crash with `GPU process isn't usable`. Use a vendor **directory**, not `__EGL_VENDOR_LIBRARY_FILENAMES`: that variable overrides every directory, including the one snap GPU wrappers append for their bundled Mesa, so snaps (Firefox, Spotify) find no EGL driver and fall back to CPU rendering (Firefox `about:support`: "WebRender (Software)"). Delete the pin if a GPU is returned to the host for good. Keep it in host mode: the card is headless there (`nvidia_drm` and `nvidia_modeset` are blocked) and the desktop still draws with Mesa. |
 | BIOS set to power on after AC loss | Unattended recovery; see [power-loss runbook](../docs/runbooks/power-loss-recovery.md). |
 | BIOS bifurcation x8/x8 on the riser slot | Both GPUs share one x16 CPU slot through the riser. |
-| A libvirt NAT bridge (`${HYPERVISOR_BRIDGE_IP}`) | Walter's LAN path, and where the optional workstation `hermes-gateway` listens. |
+| A libvirt NAT bridge (`${HYPERVISOR_BRIDGE_IP}`) | Walter's LAN path, and where the optional workstation `hermes-gateway` listens. With the inference pilot's optional `gateway` step, the inference container's API listens there too (port 18080, Walter only). |
 
 ## Current hardware
 

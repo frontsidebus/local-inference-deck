@@ -10,6 +10,7 @@
 # The card's audio function stays on vfio-pci the whole time. Both cards still boot on vfio-pci: a reboot
 # always returns GPU1 to it, which is the recovery when an unbind hangs.
 # Refuses to take the card while a running VM has it, and to give it back while a process still uses it.
+# Refuses to start a container that listens outside loopback while its nft guard is not loaded.
 
 set -euo pipefail
 
@@ -78,6 +79,14 @@ cmd_start() {
     # Creates /dev/nvidiactl, /dev/nvidia0 and the nvidia-uvm nodes the container gets.
     nvidia-smi --query-gpu=pci.bus_id,name --format=csv,noheader >/dev/null || die "nvidia-smi fails on the host"
     nvidia-modprobe -u -c=0 || die "could not create the nvidia-uvm device nodes"
+    # A proxy device that listens outside loopback (inference-setup.sh, step gateway) is only safe behind its
+    # nft guard. Without the table, anything that can reach the bridge address could reach the API.
+    local wide
+    wide=$(incus config device show "$CT" 2>/dev/null | sed -n 's/^ *listen: *tcp:\(.*\):[0-9]*$/\1/p' | grep -vx '127\.0\.0\.1' | tr '\n' ' ' || true)
+    if [[ -n ${wide// /} ]]; then
+        nft list table inet inference_api_guard >/dev/null 2>&1 \
+            || die "container $CT listens on ${wide% } but nft table inet inference_api_guard is not loaded; not starting it (sudo systemctl start inference-api-guard.service)"
+    fi
     case $(ct_state) in
         RUNNING) say "container $CT already running" ;;
         "") die "no container $CT (sudo inference-setup.sh --apply container); the card stays on nvidia until stop" ;;
@@ -111,5 +120,5 @@ cmd_stop() {
 
 case ${1:-} in
     start|stop|status) "cmd_$1" ;;
-    *) sed -n '2,12p' "$0"; exit 2 ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

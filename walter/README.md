@@ -354,6 +354,7 @@ Existing values are never overwritten and never printed.
 | `OAUTH_CLIENT_SECRET` | `/srv/webui/.env` | 0600 root | Pocket-ID, via `pocketid-bootstrap.py` |
 | `OPENAI_API_KEYS` | `/srv/webui/.env` | 0600 root | `provision-keys.py`: `<open-webui key>;<hermes-gateway key or PENDING>` |
 | hermes-gateway key (optional) | `/srv/webui/hermes-gateway.key` | 0600 root | copied from the workstation |
+| `HOST_INFERENCE_KEY` (optional, with `HOST_INFERENCE`) | `/srv/gateway/.env` | 0600 root | copied from the hypervisor's inference container ([hypervisor/inference](../hypervisor/inference/README.md#through-the-gateway)); the pilot route `host/qwen4` |
 | Pocket-ID `ENCRYPTION_KEY` | `/srv/webui/pocket-id.env` | 0600 root | 32 random bytes, base64url |
 | telemetry OIDC client secret | `/srv/webui/oidc/<client>.client-secret` | 0600 root | Pocket-ID, via `pocketid-bootstrap.py`. Goes to the edge |
 | Open WebUI break-glass admin password | `/srv/webui/admin-password` | 0600 root | 24 alnum |

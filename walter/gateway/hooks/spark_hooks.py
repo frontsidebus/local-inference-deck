@@ -253,6 +253,9 @@ LOCAL_ID_ALIAS = {
 }
 # anything else (unknown local/* IDs): the smallest maximum
 FALLBACK_MAX_OUTPUT = min(MODEL_MAX_OUTPUT.values())
+# Routes outside the alias contract (contracts/gateway.yaml), with their own -n. host/qwen4: the pilot model
+# in the host's inference container (hypervisor/inference/llama-swap.yaml).
+PILOT_MAX_OUTPUT = {"host/qwen4": 32768}
 
 # call_type -> (field to set when missing, all fields that carry a limit)
 _CAP_FIELDS = {
@@ -272,6 +275,8 @@ def model_max_output(model):
         return FALLBACK_MAX_OUTPUT
     if model in MODEL_MAX_OUTPUT:
         return MODEL_MAX_OUTPUT[model]
+    if model in PILOT_MAX_OUTPUT:
+        return PILOT_MAX_OUTPUT[model]
     if model.startswith("claude-"):  # safety-net route -> coder
         return MODEL_MAX_OUTPUT["coder"]
     if model.startswith("local/"):

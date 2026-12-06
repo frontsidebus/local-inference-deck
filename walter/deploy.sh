@@ -111,6 +111,19 @@ OFFSITE=0; [[ -n ${RESTIC_BUCKET:-} && $RESTIC_BUCKET != CHANGEME ]] && OFFSITE=
 # Optional sandbox-key sync and kill switch (walter/sandbox-key/README.md): on when SANDBOX_KEY_SECRET is set.
 SANDBOXKEY=0; [[ -n ${SANDBOX_KEY_SECRET:-} && $SANDBOX_KEY_SECRET != CHANGEME ]] && SANDBOXKEY=1
 
+# Optional pilot route host/qwen4 (hypervisor/inference/README.md, "Through the gateway"): on when HOST_INFERENCE
+# is set. The gateway then needs the host container's API key, which only the operator can copy over, so a
+# live deploy stops here, before it changes anything, while the key is missing.
+if [[ -n ${HOST_INFERENCE:-} && $HOST_INFERENCE != CHANGEME ]]; then
+  hk_env=${DESTDIR:-}/srv/gateway/.env
+  if [[ -e $hk_env && ! -r $hk_env ]]; then :   # a dry run without root cannot tell
+  elif ! grep -qsE '^HOST_INFERENCE_KEY=.+' "$hk_env" || grep -qs '^HOST_INFERENCE_KEY=CHANGEME$' "$hk_env"; then
+    hint="HOST_INFERENCE is set but /srv/gateway/.env has no HOST_INFERENCE_KEY (copy it from the hypervisor: hypervisor/inference/README.md, Through the gateway)"
+    [[ $LIVE == 1 ]] && die "$hint"
+    warn "$hint"
+  fi
+fi
+
 T=$DESTDIR   # target root prefix
 USER_HOME=$(getent passwd "$BACKEND_SSH_USER" | cut -d: -f6 || true)
 USER_HOME=${USER_HOME:-/home/$BACKEND_SSH_USER}

@@ -25,6 +25,8 @@
 #   /srv/telemetry/secrets/llama-swap-api-key   0440  root:10001       copy of /etc/llama-swap/api-key
 # Created later by other tools (listed for the inventory; not touched here):
 #   /srv/gateway/keys/<name>.key                0600  root:root        gateway/provision-keys.py (LiteLLM /key/generate)
+#   /srv/gateway/.env  HOST_INFERENCE_KEY                        copied by hand from the hypervisor's inference
+#                                                                      container, optional (HOST_INFERENCE)
 #   /srv/webui/hermes-gateway.key               0600  root:root        copied by hand from the workstation
 #                                                                      (~/.hermes/.env API_SERVER_KEY), optional
 #   /srv/webui/oidc/<client>.client-secret      0600  root:root        webui/pocketid-bootstrap.py

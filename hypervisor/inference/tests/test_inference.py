@@ -187,3 +187,112 @@ def test_gpu_mode_has_host_mode():
     assert os.readlink(gaming / "host-mode") == "gpu-mode"
     r = subprocess.run(["bash", str(gaming / "gpu-mode"), "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "host-mode" in r.stdout and "ai-mode" in r.stdout
+
+
+# --- the gateway step: a listener outside loopback only behind its nft guard ---------------------------------
+
+DEVICES_WIDE = """api:
+  connect: tcp:127.0.0.1:8080
+  listen: tcp:127.0.0.1:18080
+  type: proxy
+api-walter:
+  connect: tcp:127.0.0.1:8080
+  listen: tcp:192.0.2.1:18080
+  type: proxy"""
+
+
+def fake_incus(host, devices):
+    fake_cmd(host.bindir, "incus", f"""case "$*" in
+  list*) echo STOPPED ;;
+  "config device show"*) cat <<'EOF'
+{devices}
+EOF
+;;
+  start*) echo started >>"{host.conf}.incus" ;;
+esac""")
+
+
+def started(host):
+    return Path(f"{host.conf}.incus").exists()
+
+
+def test_start_refuses_a_bridge_listener_without_the_guard(host):
+    host.set_driver("nvidia")
+    fake_incus(host, DEVICES_WIDE)
+    fake_cmd(host.bindir, "nft", "exit 1")
+    r = host("start")
+    assert r.returncode == 1 and "192.0.2.1" in r.stderr and "inference_api_guard is not loaded" in r.stderr
+    assert not started(host)
+
+
+def test_start_with_the_guard_loaded_starts_the_container(host):
+    host.set_driver("nvidia")
+    fake_incus(host, DEVICES_WIDE)
+    fake_cmd(host.bindir, "nft", 'case "$*" in "list table inet inference_api_guard") exit 0 ;; esac; exit 1')
+    r = host("start")
+    assert r.returncode == 0, r.stderr
+    assert started(host)
+
+
+def test_start_with_loopback_only_never_asks_nft(host):
+    host.set_driver("nvidia")
+    fake_incus(host, DEVICES_WIDE.split("api-walter:")[0])
+    fake_cmd(host.bindir, "nft", "exit 1")
+    r = host("start")
+    assert r.returncode == 0, r.stderr
+    assert started(host)
+
+
+def test_guard_template_admits_only_walter_on_the_api_port():
+    text = (HERE / "inference-api-guard.nft.tmpl").read_text()
+    rules = [line.strip() for line in text.splitlines() if "tcp dport" in line and not line.startswith("#")]
+    assert rules == ['iifname "lo" tcp dport 18080 accept',
+                     "ip saddr ${BACKEND_LAN_IP} ip daddr ${HYPERVISOR_BRIDGE_IP} tcp dport 18080 counter accept",
+                     "tcp dport 18080 counter drop"]
+    assert "hook forward" not in text and "flush ruleset" not in text
+
+
+def test_gateway_step_is_optional_and_shares_the_api_port():
+    setup = (HERE / "inference-setup.sh").read_text()
+    assert re.search(r"^DEFAULT_STEPS=\(headless helper incus models container\)$", setup, re.M)
+    assert '((${#STEPS[@]})) || STEPS=("${DEFAULT_STEPS[@]}")' in setup
+    port = re.search(r"^API_PORT=(\d+)", setup, re.M)[1]
+    litellm = (HERE.parents[1] / "walter/gateway/litellm.yaml.tmpl").read_text()
+    assert f"tcp dport {port} counter drop" in (HERE / "inference-api-guard.nft.tmpl").read_text()
+    assert f"api_base: http://${{HYPERVISOR_BRIDGE_IP}}:{port}/v1" in litellm
+    # the route asks the container's llama-swap for an alias it serves
+    aliases = [a for m in yaml.safe_load((HERE / "llama-swap.yaml").read_text())["models"].values()
+               for a in m.get("aliases", [])]
+    assert re.search(r"model_name: host/qwen4\n\s+litellm_params:\n\s+model: openai/(\S+)", litellm)[1] in aliases
+
+
+def test_gateway_key_sends_the_key_on_stdin_only(tmp_path):
+    """Fake sudo prints a key, fake ssh records its arguments and stdin: the key is in stdin, never in argv."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_cmd(bindir, "sudo", "echo SECRETKEY123")
+    fake_cmd(bindir, "ssh", f'printf "%s\\n" "$@" >"{tmp_path}/argv"; cat >"{tmp_path}/stdin"')
+    site = tmp_path / "site.env"
+    site.write_text('BACKEND_SSH_USER=operator   # comment\nBACKEND_LAN_IP="192.0.2.10"\n')
+    env = dict(os.environ, SITE_ENV=str(site), PATH=f"{bindir}:{os.environ['PATH']}")
+    r = subprocess.run(["bash", str(HERE / "gateway-key.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    argv = (tmp_path / "argv").read_text()
+    assert argv.splitlines()[0] == "operator@192.0.2.10"
+    assert "SECRETKEY123" not in argv and "SECRETKEY123" not in r.stdout + r.stderr
+    assert (tmp_path / "stdin").read_text() == "SECRETKEY123\n"
+
+
+def test_gateway_key_remote_script_replaces_the_line(tmp_path):
+    """The script Walter runs, against a scratch .env: one HOST_INFERENCE_KEY line, the rest kept, mode 600."""
+    text = (HERE / "gateway-key.sh").read_text()
+    remote = re.search(r"^REMOTE='(.*?)'$", text, re.S | re.M)[1]
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLAMA_SWAP_KEY=abc\nHOST_INFERENCE_KEY=old\n")
+    remote = remote.replace("/srv/gateway/.env", str(env_file)).replace('chown root:root "$t"; ', "")
+    r = subprocess.run(["sh", "-c", remote], input="newkey42\n", capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert env_file.read_text() == "LLAMA_SWAP_KEY=abc\nHOST_INFERENCE_KEY=newkey42\n"
+    assert oct(env_file.stat().st_mode & 0o777) == "0o600" and "newkey42" not in r.stdout + r.stderr
+    bad = subprocess.run(["sh", "-c", remote], input="has space\n", capture_output=True, text=True)
+    assert bad.returncode == 1 and env_file.read_text().endswith("HOST_INFERENCE_KEY=newkey42\n")

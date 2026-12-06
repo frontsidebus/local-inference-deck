@@ -32,6 +32,9 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?}
       LLAMA_SWAP_KEY: ${LLAMA_SWAP_KEY:?}
+      # @@if HOST_INFERENCE@@
+      HOST_INFERENCE_KEY: ${HOST_INFERENCE_KEY:?}   # the host inference container's llama-swap key (host/qwen4)
+      # @@endif@@
       DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@db:5432/litellm
       STORE_MODEL_IN_DB: "False"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"   # don't fetch pricing JSON from GitHub at startup

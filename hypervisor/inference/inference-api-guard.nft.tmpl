@@ -1,0 +1,18 @@
+#!/usr/sbin/nft -f
+# Inference API guard (rendered and installed by inference-setup.sh, step gateway, as
+# /etc/inference-api-guard.nft and loaded at boot by inference-api-guard.service). Only the backend VM
+# (${BACKEND_LAN_IP}) may reach the inference container's API on the bridge
+# (${HYPERVISOR_BRIDGE_IP}:18080); the host itself may use loopback. A standalone table with policy
+# accept and one drop rule: no forward hook, no other port, never a ruleset flush, so libvirt NAT, Docker
+# and the other guard tables are unaffected.
+# The first two lines make a reload replace the table atomically instead of adding duplicate rules.
+table inet inference_api_guard
+delete table inet inference_api_guard
+table inet inference_api_guard {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    iifname "lo" tcp dport 18080 accept
+    ip saddr ${BACKEND_LAN_IP} ip daddr ${HYPERVISOR_BRIDGE_IP} tcp dport 18080 counter accept
+    tcp dport 18080 counter drop
+  }
+}

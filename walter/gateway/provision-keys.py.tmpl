@@ -84,10 +84,16 @@ LAB_SANDBOX = True
 # @@else@@
 LAB_SANDBOX = False
 # @@endif@@
+# @@if HOST_INFERENCE@@
+HOST_INFERENCE = True
+# @@else@@
+HOST_INFERENCE = False
+# @@endif@@
 LIMITS = {"rpm_limit": 60, "max_parallel_requests": 4}
 
 # --- model allow-lists per key class ---------------------------------------------------------
-# SERVED = every static model_name in litellm.yaml (walter/gateway/tests checks they match).
+# SERVED = every static model_name in litellm.yaml but the pilot's host/ route (walter/gateway/tests checks
+# they match).
 # Adding an alias to litellm.yaml means adding it here too, or no key can call it.
 SERVED = ["coder", "coder-fast", "big", "flash", "vision", "hermes"]
 # Wildcards in a KEY's `models` are matched by open-source LiteLLM (checked in the pinned v1.103.1
@@ -99,16 +105,20 @@ SERVED = ["coder", "coder-fast", "big", "flash", "vision", "hermes"]
 LOCAL_WILDCARD = "local/*"     # raw llama-swap IDs (evals call local/qwen3.8-flash-next)
 CLAUDE_WILDCARD = "claude-*"   # safety net for Claude Code background tasks -> coder
 LAB_GROUP = "lab"              # access group of the future static lab/<name> entries
+# The pilot route host/qwen4 (HOST_INFERENCE in site.env): the host's inference container, up only in host
+# mode. People and coding harnesses get it; Open WebUI and the digest do not, so neither lists or calls a
+# model that is usually off.
+HOST_ROUTES = ["host/*"] if HOST_INFERENCE else []
 LAB_WILDCARD = "local/lab-*"   # the llama-swap lab models (same wildcard matching as local/*)
 KEY_CLASSES = {
     # coding harnesses: claude-code, codex, opencode, hermes (also the judge's and the evals' key)
-    "agent": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD],
+    "agent": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
     # Open WebUI's shared connection key: the aliases and the raw IDs it lists, no claude-*
     "open-webui": SERVED + [LOCAL_WILDCARD],
     # the digest app calls DIGEST_MODEL (an alias, default coder) only
     "digest": list(SERVED),
     # people: they run the same harnesses on their own machines
-    "user": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD],
+    "user": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
     # Open WebUI's lab connection (LAB_WEBUI): lab models only, nothing else
     "open-webui-lab": [LAB_WILDCARD, LAB_GROUP],
     # the sandboxed eval harness (LAB_SANDBOX): lab models only, and the one key that keeps tools

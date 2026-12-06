@@ -76,7 +76,8 @@ def key_obj(alias, models, key=KEY, metadata=None):
 
 def test_served_matches_litellm_static_models(pk):
     ll = yaml.safe_load((WALTER / "gateway" / "litellm.yaml.tmpl").read_text())
-    static = [m["model_name"] for m in ll["model_list"] if "*" not in m["model_name"]]
+    static = [m["model_name"] for m in ll["model_list"]
+              if "*" not in m["model_name"] and not m["model_name"].startswith("host/")]   # host/: the pilot route
     wild = {m["model_name"] for m in ll["model_list"] if "*" in m["model_name"]}
     assert sorted(pk.SERVED) == sorted(static)
     for cls, models in pk.KEY_CLASSES.items():
@@ -100,6 +101,18 @@ def test_classes(pk):
     assert pk.desired("open-webui", "harness") == (pk.SERVED + ["local/*"], False)
     assert pk.desired("digest", "harness") == (pk.SERVED, False)
     assert pk.desired("alice", "user") == (full, False)
+
+
+def test_host_route_is_off_by_default_and_only_for_agents_and_users(tmp_path, pk):
+    for cls in pk.KEY_CLASSES.values():
+        assert "host/*" not in cls
+    on = load(render(tmp_path, HOST_INFERENCE="1"), tmp_path)
+    full = on.SERVED + ["local/*", "claude-*", "host/*"]
+    assert on.desired("hermes", "harness") == (full, False)
+    assert on.desired("alice", "user") == (full, False)
+    assert on.desired("open-webui", "harness") == (on.SERVED + ["local/*"], False)
+    assert on.desired("digest", "harness") == (on.SERVED, False)
+    assert litellm_key_allows("host/qwen4", full) and not litellm_key_allows("host/qwen4", pk.KEY_CLASSES["agent"])
 
 
 def test_lab_aliases_get_lab_group_and_flag(tmp_path):

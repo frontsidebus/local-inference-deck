@@ -32,6 +32,7 @@ rules:
   - {"key": "SPARK_USERS", "action": "skip", "class": "names"}
   - {"key": "HARNESS_KEYS", "action": "skip", "class": "names"}
   - {"key": "LAB_KEY_ALIASES", "action": "check", "class": "check"}
+  - {"key": "HOST_INFERENCE", "action": "check", "class": "check"}
   - {"key": "LAB_WEBUI", "action": "check", "class": "check"}
   - {"key": "LAB_SANDBOX", "action": "check", "class": "check"}
   - {"key": "TELEMETRY_GROUP", "action": "skip", "class": "generic"}

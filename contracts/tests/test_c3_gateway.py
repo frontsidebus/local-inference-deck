@@ -21,6 +21,9 @@ LLAMA_SWAP = load_yaml(REPO / "walter/llama-swap/config.yaml.tmpl")
 # Known differences, each with its reason. A fixed one must be removed from here (the test fails while it is listed
 # but no longer differs), so the list only shrinks.
 KNOWN_DRIFT = {}   # (client, alias, field) -> reason; empty: the clients agree with the gateway
+# Routes that are deliberately outside this contract: no consumer may rely on them. host/qwen4 is the host
+# inference pilot (hypervisor/inference), rendered only when HOST_INFERENCE is set and up only in host mode.
+PILOT_ROUTES = {"host/qwen4"}
 
 
 def test_contract_header():
@@ -37,7 +40,8 @@ def test_aliases_json_is_generated_from_gateway_yaml():
 def test_litellm_routes_are_the_aliases():
     routes = {m["model_name"]: m for m in LITELLM["model_list"]}
     static = {n for n in routes if "*" not in n}
-    assert static == set(ALIASES)
+    assert static == set(ALIASES) | PILOT_ROUTES
+    assert not PILOT_ROUTES & set(ALIASES)
     assert {n for n in routes if "*" in n} == {GW["routes"]["local"], GW["routes"]["frontier_safety_net"]}
     assert routes["claude-*"]["litellm_params"]["model"] == "openai/coder"
     for name, a in ALIASES.items():
@@ -49,6 +53,20 @@ def test_litellm_routes_are_the_aliases():
         assert info["supports_vision"] is a["vision"], name
     for r in routes.values():
         assert r["model_info"]["supported_endpoints"] == GW["api"]["endpoints"], r["model_name"]
+
+
+def test_pilot_routes_are_optional_and_leave_walters_llama_swap():
+    """A pilot route sits in an @@if block (off unless its site key is set) and points away from Walter's
+    llama-swap, so it can never shadow or stand in for a contract alias."""
+    text = (REPO / "walter/gateway/litellm.yaml.tmpl").read_text()
+    routes = {m["model_name"]: m for m in LITELLM["model_list"]}
+    walter = routes["coder"]["litellm_params"]["api_base"]
+    for name in PILOT_ROUTES:
+        block = re.search(r"@@if ([A-Z_]+)@@(.*?)@@endif@@", text, re.S)
+        assert block and f"model_name: {name}\n" in block[2], name
+        assert example_value(block[1]) == "", "off in the example site"
+        p = routes[name]["litellm_params"]
+        assert p["api_base"] != walter and p["api_key"] != routes["coder"]["litellm_params"]["api_key"], name
 
 
 def _served():
