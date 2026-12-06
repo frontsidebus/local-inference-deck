@@ -61,6 +61,7 @@ keys:
   - {"name": "SPARK_USERS", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": true, "default": "\"alice bob\"", "sanitize": "names"}
   - {"name": "HARNESS_KEYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": true, "default": "\"claude-code codex hermes opencode open-webui\"", "sanitize": "names"}
   - {"name": "LAB_KEY_ALIASES", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
+  - {"name": "HOST_INFERENCE", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_WEBUI", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_SANDBOX", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "TELEMETRY_GROUP", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": true, "default": "telemetry-viewers", "sanitize": "generic"}

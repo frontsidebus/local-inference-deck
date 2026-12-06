@@ -1,12 +1,12 @@
 # Host inference container (Phase 3 pilot)
 
-**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity, the container image pin and gateway routing.
+**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity and the container image pin. The optional gateway route ([Through the gateway](#through-the-gateway)) was written on 2026-12-06 and has not run on the hardware yet.
 
 Phase 3 moves inference out of the Walter VM into an unprivileged Incus container on the host's NVIDIA driver, with llama-swap starting native `llama-server` binaries instead of Docker containers. This directory is the first step: one card, one model.
 
 - **Card:** GPU1, the same card game mode lends to the gaming VM (`GAMING_GPU_PCI`).
 - **Model:** Qwen4-35B-A3B (unsloth UD-IQ4_XS), served as `qwen4` by llama-swap in the container.
-- **Reach:** the host's loopback only, `http://127.0.0.1:18080`. Nothing in Walter, the gateway or the edge changes.
+- **Reach:** the host's loopback only by default, `http://127.0.0.1:18080`. Nothing in Walter, the gateway or the edge changes unless you turn on the optional route [through the gateway](#through-the-gateway).
 
 ## How it works
 
@@ -25,9 +25,11 @@ In host mode `coder` stays up in Walter. `coder-fast`, the two-GPU models (`big`
 | File | What it is |
 |---|---|
 | `inference-setup.sh` | root, one-time setup; a plan by default, `--apply [steps]` to change things |
+| `inference-api-guard.nft.tmpl` | the nft guard of the optional `gateway` step: only Walter reaches the API on the bridge |
 | `inference-gpu`, `inference-gpu.service` | root's helper and unit for the card handoff; the unit is never enabled at boot |
 | `llama-swap.yaml` | the container's llama-swap config (native binaries) |
 | `fetch-models.sh` | downloads the model files, pinned by repo commit, size and sha256 |
+| `gateway-key.sh` | copies the container's API key to Walter's gateway, for the optional route |
 | `../gaming/gpu-mode` | `host-mode` / `gpu-mode host` |
 
 The container is unprivileged with an isolated id map, has no network device, sees the models directory read-only, and runs llama-swap and `llama-server` as uid 10010. Only trusted inference code runs in it: the agent sandbox stays in a VM.
@@ -65,6 +67,50 @@ ai-mode                                    # container off, GPU1 back to Walter
 
 **Do not run `nvidia-smi` on the host in AI mode or game mode.** With no card on the `nvidia` driver, it makes the kernel load the module and unload it again at once (`NVRM: No NVIDIA devices probed` in the kernel log). That is harmless, but it is not a pure read. Use `gpu-mode status` there.
 
+## Through the gateway
+
+Optional, and off until you do the steps below. With it, a gateway key reaches the model as `host/qwen4`, from the same API host as every other model:
+
+```
+client -> edge -> LiteLLM on Walter -> ${HYPERVISOR_BRIDGE_IP}:18080 on the host -> the container's llama-swap
+```
+
+`host/qwen4` answers only in host mode. In AI mode and game mode the container is off, nothing listens on the port, and a request fails at once with a connection error. It is a pilot route, not a stable alias: it is in no contract (`contracts/gateway.yaml`), client catalog or gate manifest, and it may be renamed.
+
+What guards the new listener:
+
+- **nft table `inet inference_api_guard`:** only Walter's address reaches port 18080 on the bridge address; everything else is dropped. It is loaded at boot and, where `nft-guard-check` is installed, reloaded within 5 minutes if it goes missing.
+- **`inference-gpu` refuses to start the container** when it has a listener outside loopback and the table is not loaded.
+- **The container's API key** is still required. Only LiteLLM holds it on Walter.
+
+The guard works by address, so any process on Walter that can open a connection to the bridge address reaches the port. The key is what separates the gateway from the rest of Walter, as with Walter's own llama-swap key.
+
+Set it up in this order. The first step is on the hypervisor, in any mode. `helper` reinstalls `inference-gpu`, so the installed copy has the guard check:
+
+```bash
+cd hypervisor/inference
+sudo ./inference-setup.sh helper gateway             # plan only
+sudo ./inference-setup.sh --apply helper gateway     # the newer inference-gpu; then the guard; then the proxy device api-walter
+```
+
+Then give Walter's gateway the container's key. Run this as the operator in host mode (the container must be running). The key travels on stdin and is never printed:
+
+```bash
+./gateway-key.sh
+```
+
+Then set `HOST_INFERENCE="1"` in site.env and deploy Walter (`walter/deploy.sh`, dry run first). The deploy renders the route into `litellm.yaml`, recreates LiteLLM with the key, and adds `host/*` to the allow-lists of the harness and user keys. Open WebUI's key and the digest's key do not get it. A live deploy with `HOST_INFERENCE` set and no key in `/srv/gateway/.env` stops before it changes anything.
+
+Check it from a client, in host mode:
+
+```bash
+curl -s https://${SPARK_API_HOST}/v1/chat/completions -H "Authorization: Bearer $(cat ~/.config/spark/opencode.key)" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"host/qwen4","max_tokens":2048,"messages":[{"role":"user","content":"Say pong"}]}'
+```
+
+To turn it off: remove `HOST_INFERENCE` from site.env and deploy; then run the undo lines the `gateway` step prints.
+
 ## Gates
 
 Record the results in the PR or in `walter/llama-swap/BENCHMARKS.md` before the next migration step.
@@ -93,7 +139,7 @@ First run, 2026-12-04:
 | 7870 | 115 | 3954 |
 | 32886 | 97 | 3544 |
 
-Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, pinning the container image, and routing through the gateway.
+Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, pinning the container image, and a first run of the gateway route on the hardware.
 
 ## Recovery and rollback
 
@@ -104,4 +150,6 @@ Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity f
 | `ai-mode` stops with "GPU1 is on '...', not vfio-pci" | Do not start Walter. `ai-mode` prints the unit's state and its last journal lines. Fix the reason, then run `sudo /usr/local/sbin/inference-gpu stop` and `ai-mode` again. Running `ai-mode` alone does not help: `systemctl stop` does nothing on a unit that has already failed. |
 | The journal says processes still use the card | Stop them (`nvidia-smi` on the host lists them), then `sudo /usr/local/sbin/inference-gpu stop` and `ai-mode`. |
 | The unbind timed out, or `inference-gpu stop` hangs or fails | Do not start Walter with GPU1. Reboot the host: `vfio-pci` claims both cards at boot. Then run `ai-mode`. |
+| `host-mode` fails and the journal says "nft table inet inference_api_guard is not loaded" | The container has the `gateway` step's bridge listener but its guard is missing. `sudo systemctl start inference-api-guard.service`, then `ai-mode` and `host-mode` again. |
+| `host/qwen4` fails with a connection error | Expected outside host mode. In host mode, from Walter: `curl -s -o /dev/null -w '%{http_code}' http://${HYPERVISOR_BRIDGE_IP}:18080/v1/models` prints 401 when the path is open (no key sent). A timeout means the guard dropped it: check `BACKEND_LAN_IP` in the host's site.env. |
 | Remove the pilot | `sudo incus delete inference`; then each step's undo line (`inference-setup.sh` prints them): remove the helper, unit, polkit rule and modprobe file, `apt-get purge incus`. Walter's configuration and the boot-time binding were never changed. |

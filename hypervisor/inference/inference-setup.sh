@@ -5,9 +5,10 @@
 #   sudo ./inference-setup.sh --apply              # apply the steps in order, asking before each
 #   sudo ./inference-setup.sh --apply helper       # apply only the named steps
 #   --yes skips the per-step questions. --site-env FILE: site values (default: the invoking user's
-#   ~/.config/deck/site.env; keys GAMING_GPU_PCI, INFERENCE_MODELS_DIR; read, never sourced).
+#   ~/.config/deck/site.env; keys GAMING_GPU_PCI, INFERENCE_MODELS_DIR, and BACKEND_LAN_IP, HYPERVISOR_BRIDGE_IP
+#   for the gateway step; read, never sourced).
 #
-# Steps (in this order):
+# Steps (in this order; `gateway` is optional and runs only when it is named):
 #   headless   /etc/modprobe.d: nvidia_drm and nvidia_modeset never load on the host. The host uses the
 #              NVIDIA driver for compute only; a DRM device would let the desktop open the card, and an open
 #              card cannot be given back to vfio-pci
@@ -19,6 +20,11 @@
 #   container  the unprivileged container "inference": no network device, isolated id map, GPU1 through the
 #              host driver, the models directory read-only, llama-swap and llama-server as native binaries
 #              (pinned by sha256), reachable from the host only at 127.0.0.1:18080
+#   gateway    optional: lets Walter's LiteLLM gateway reach the container. nft table inet inference_api_guard
+#              (only Walter reaches port 18080 on the bridge address), loaded at boot by
+#              inference-api-guard.service and added to the 5-minute nft-guard-check; then a second proxy
+#              device on the container, listening on HYPERVISOR_BRIDGE_IP:18080. The guard comes first, and
+#              inference-gpu refuses to start the container without it
 #
 # It never touches Walter, the gaming VM, GRUB or the boot-time vfio-pci binding, never binds a GPU and never
 # starts the container for use: `gpu-mode host` does that. Run it in AI mode (GPU1 on vfio-pci).
@@ -39,6 +45,9 @@ HELPER_CONF=/etc/inference-gpu.conf
 UNIT=inference-gpu.service
 UNIT_FILE=/etc/systemd/system/$UNIT
 POLKIT=/etc/polkit-1/rules.d/50-inference-gpu.rules
+GUARD_NFT=/etc/inference-api-guard.nft
+GUARD_UNIT=inference-api-guard.service
+GUARD_CHECK=/usr/local/sbin/nft-guard-check      # the security script's 5-minute guard check, when installed
 ZABBLY_KEY=/etc/apt/keyrings/zabbly.asc
 ZABBLY_SRC=/etc/apt/sources.list.d/zabbly-incus-stable.sources
 ZABBLY_FPR=4EFC590696CB15B87C73A3AD82CC8797C838DCFD     # pkgs.zabbly.com/key.asc, read 2026-12-04
@@ -56,7 +65,8 @@ LLAMA_SWAP_URL="https://github.com/mostlygeek/llama-swap/releases/download/v${LL
 LLAMA_SWAP_SHA256=1392a6cdb3fec96845d091254b43ed42768082ed9c511e5708ed4a1d1ba95101   # the extracted binary
 HERE=$(dirname "$(readlink -f "$0")")
 
-ALL_STEPS=(headless helper incus models container)
+DEFAULT_STEPS=(headless helper incus models container)
+ALL_STEPS=("${DEFAULT_STEPS[@]}" gateway)        # gateway: only when named
 
 APPLY=0 YES=0 STEPS=() SITE=
 while (($#)); do
@@ -64,13 +74,13 @@ while (($#)); do
         --apply) APPLY=1 ;;
         --yes) YES=1 ;;
         --site-env) SITE=${2:?--site-env needs a file}; shift ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
         *) [[ " ${ALL_STEPS[*]} " == *" $1 "* ]] || { echo "unknown step: $1" >&2; exit 2; }
            STEPS+=("$1") ;;
     esac
     shift
 done
-((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
+((${#STEPS[@]})) || STEPS=("${DEFAULT_STEPS[@]}")
 
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 2; }
 U=${SUDO_USER:-}
@@ -343,6 +353,96 @@ EOF
     ok "$CT is configured and stopped; gpu-mode host starts it"
     note "API key (root only): sudo incus exec $CT -- cat /etc/llama-swap/api-key"
     note "undo: incus delete $CT"
+}
+
+guard_loaded() { nft list table inet inference_api_guard 2>/dev/null | grep -- "dport $API_PORT" >/dev/null; }
+has_walter_proxy() { incus config device get "$CT" api-walter listen 2>/dev/null | grep -Fx "$1" >/dev/null; }
+
+step_gateway() {
+    hdr "gateway: Walter reaches $CT's API on the bridge (port $API_PORT, Walter only)"
+    local lan br ip tmp need=0 tmpl=$HERE/inference-api-guard.nft.tmpl listen
+    lan=$(site BACKEND_LAN_IP) br=$(site HYPERVISOR_BRIDGE_IP)
+    for ip in "$lan" "$br"; do
+        [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || die "BACKEND_LAN_IP and HYPERVISOR_BRIDGE_IP must be IPv4 addresses in $SITE (got '$ip')"
+    done
+    [[ -r $tmpl ]] || die "$tmpl not found"
+    command -v incus >/dev/null || die "incus is not installed (step incus)"
+    [[ -n $(ct_state) ]] || die "no container $CT (step container)"
+    ip -4 -o addr show | grep -F " $br/" >/dev/null || die "$br is not an address of this host (HYPERVISOR_BRIDGE_IP)"
+    listen="tcp:$br:$API_PORT"
+    tmp=$(mktemp)
+    sed -e "s/\${BACKEND_LAN_IP}/$lan/g" -e "s/\${HYPERVISOR_BRIDGE_IP}/$br/g" "$tmpl" >"$tmp"
+    grep -q -- "dport $API_PORT " "$tmp" || die "$tmpl does not guard port $API_PORT"
+    nft -c -f "$tmp" || { rm -f "$tmp"; die "nft rejects the guard (syntax check); nothing changed"; }
+    ok "guard passes 'nft -c' (syntax check)"
+    if [[ -e $GUARD_NFT ]] && cmp -s "$tmp" "$GUARD_NFT"; then ok "$GUARD_NFT is current"; else todo "write $GUARD_NFT"; need=1; fi
+    if systemctl is-enabled -q "$GUARD_UNIT" 2>/dev/null && systemctl is-active -q "$GUARD_UNIT"; then ok "$GUARD_UNIT enabled and active"
+    else todo "install and enable $GUARD_UNIT (oneshot, loads the table at boot)"; need=1; fi
+    if guard_loaded; then ok "table inet inference_api_guard is loaded"; else todo "load table inet inference_api_guard"; need=1; fi
+    if [[ ! -e $GUARD_CHECK ]]; then note "$GUARD_CHECK not found; skipping the health-check hook"
+    elif grep -q 'check inference_api_guard' "$GUARD_CHECK"; then ok "nft-guard-check already covers inference_api_guard"
+    else todo "add inference_api_guard to $GUARD_CHECK (5-minute timer reloads it if it goes missing)"; need=1; fi
+    if has_walter_proxy "$listen"; then ok "$CT has the api-walter proxy ($listen)"
+    else todo "add proxy device api-walter to $CT: $listen -> the container's llama-swap"; need=1; fi
+    ((need)) || { rm -f "$tmp"; return 0; }
+    confirm || { rm -f "$tmp"; return 0; }
+    if ((APPLY)); then
+        backup "$GUARD_NFT"; backup "/etc/systemd/system/$GUARD_UNIT"
+        install -o root -g root -m 644 "$tmp" "$GUARD_NFT"
+        put "/etc/systemd/system/$GUARD_UNIT" 644 <<UNIT
+[Unit]
+Description=Inference API guard: only Walter reaches port $API_PORT on the bridge (nft table inet inference_api_guard)
+After=network-pre.target
+Before=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f $GUARD_NFT
+# The file replaces the table atomically, so a reload has no unguarded gap.
+ExecReload=/usr/sbin/nft -f $GUARD_NFT
+ExecStop=/usr/sbin/nft delete table inet inference_api_guard
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        ok "wrote $GUARD_NFT"
+    else
+        todo "write $GUARD_NFT and /etc/systemd/system/$GUARD_UNIT"
+    fi
+    rm -f "$tmp"
+    run systemctl daemon-reload
+    run systemctl enable "$GUARD_UNIT"
+    run systemctl reload-or-restart "$GUARD_UNIT"
+    if [[ -e $GUARD_CHECK ]] && ! grep -q 'check inference_api_guard' "$GUARD_CHECK"; then
+        if ((APPLY)); then
+            backup "$GUARD_CHECK"
+            grep -qx 'exit $rc' "$GUARD_CHECK" || die "$GUARD_CHECK has no 'exit \$rc' line to insert before; add the check by hand"
+            sed -i 's/^exit \$rc$/# Inference API guard, once inference-setup.sh has installed it.\nif [ -e \/etc\/systemd\/system\/inference-api-guard.service ]; then\n    check inference_api_guard "dport '"$API_PORT"'" inference-api-guard.service\nfi\nexit $rc/' "$GUARD_CHECK"
+            grep -q 'check inference_api_guard' "$GUARD_CHECK" || die "could not add the inference_api_guard check to $GUARD_CHECK"
+            sh -n "$GUARD_CHECK" || die "$GUARD_CHECK no longer parses; restore it from $BK/files$GUARD_CHECK"
+            ok "added the inference_api_guard check to $GUARD_CHECK"
+        else
+            todo "add to $GUARD_CHECK: check inference_api_guard \"dport $API_PORT\" $GUARD_UNIT (if the unit exists)"
+        fi
+    fi
+    if ((APPLY)); then
+        guard_loaded || die "table inet inference_api_guard is not loaded after the restart (journalctl -u $GUARD_UNIT); the proxy device was not added"
+        ok "table inet inference_api_guard is loaded"
+        if [[ -e $GUARD_CHECK ]]; then
+            systemctl start nft-guard-check.service || die "nft-guard-check FAILED (journalctl -u nft-guard-check); the proxy device was not added"
+            ok "nft-guard-check passes"
+        fi
+    fi
+    # Only now, behind the loaded guard, does the container get a listener outside loopback.
+    if ! has_walter_proxy "$listen"; then
+        if incus config device show "$CT" 2>/dev/null | grep -q '^api-walter:'; then run incus config device remove "$CT" api-walter; fi
+        run incus config device add "$CT" api-walter proxy "listen=$listen" connect=tcp:127.0.0.1:8080
+    fi
+    note "Walter's side: HOST_INFERENCE in site.env and the container's API key in /srv/gateway/.env (README, Through the gateway)"
+    note "undo: incus config device remove $CT api-walter; systemctl disable --now $GUARD_UNIT;"
+    note "      rm $GUARD_NFT /etc/systemd/system/$GUARD_UNIT; systemctl daemon-reload (the check in $GUARD_CHECK is skipped once the unit file is gone)"
 }
 
 # ---------------------------------------------------------------------------------------------

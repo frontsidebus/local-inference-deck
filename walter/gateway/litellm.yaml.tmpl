@@ -121,6 +121,31 @@ model_list:
       supports_vision: false
       input_cost_per_token: 0
       output_cost_per_token: 0
+  # @@if HOST_INFERENCE@@
+  # PILOT (hypervisor/inference): Qwen4-35B-A3B in the host's inference container, on GPU1 through the host
+  # driver. It answers only in host mode (`host-mode` on the hypervisor); in every other mode the connection
+  # is refused and the request fails at once. Not a stable alias: it is in no contract, client catalog or
+  # gate manifest. The host's nft guard admits only Walter; the key is the container's own
+  # (HOST_INFERENCE_KEY in /srv/gateway/.env, hypervisor/inference/README.md).
+  - model_name: host/qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://${HYPERVISOR_BRIDGE_IP}:18080/v1
+      api_key: os.environ/HOST_INFERENCE_KEY
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      supported_endpoints: ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
+      max_input_tokens: 131072
+      max_output_tokens: 32768
+      max_tokens: 32768
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: false
+      input_cost_per_token: 0
+      output_cost_per_token: 0
+  # @@endif@@
   # any llama-swap model ID: local/<id> -> <id>
   - model_name: local/*
     litellm_params:
