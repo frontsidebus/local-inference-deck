@@ -108,7 +108,9 @@ LAB_GROUP = "lab"              # access group of the future static lab/<name> en
 # The pilot route host/qwen4 (HOST_INFERENCE in site.env): the host's inference container, up only in host
 # mode. People and coding harnesses get it; Open WebUI and the digest do not, so neither lists or calls a
 # model that is usually off.
-HOST_ROUTES = ["host/*"] if HOST_INFERENCE else []
+# The exact name, not host/*: /v1/models lists only the names a key holds exactly (a wildcard is expanded
+# only where a wildcard route asks its backend), so with host/* the route was callable but never listed.
+HOST_ROUTES = ["host/qwen4"] if HOST_INFERENCE else []
 LAB_WILDCARD = "local/lab-*"   # the llama-swap lab models (same wildcard matching as local/*)
 KEY_CLASSES = {
     # coding harnesses: claude-code, codex, opencode, hermes (also the judge's and the evals' key)

@@ -1,6 +1,6 @@
 # Host inference container (Phase 3 pilot)
 
-**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity and the container image pin. The optional gateway route ([Through the gateway](#through-the-gateway)) was written on 2026-12-06 and has not run on the hardware yet.
+**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity and the container image pin. The optional gateway route ([Through the gateway](#through-the-gateway)) first ran on the hardware on 2026-12-06.
 
 Phase 3 moves inference out of the Walter VM into an unprivileged Incus container on the host's NVIDIA driver, with llama-swap starting native `llama-server` binaries instead of Docker containers. This directory is the first step: one card, one model.
 
@@ -99,7 +99,7 @@ Then give Walter's gateway the container's key. Run this as the operator in host
 ./gateway-key.sh
 ```
 
-Then set `HOST_INFERENCE="1"` in site.env and deploy Walter (`walter/deploy.sh`, dry run first). The deploy renders the route into `litellm.yaml`, recreates LiteLLM with the key, and adds `host/*` to the allow-lists of the harness and user keys. Open WebUI's key and the digest's key do not get it. A live deploy with `HOST_INFERENCE` set and no key in `/srv/gateway/.env` stops before it changes anything.
+Then set `HOST_INFERENCE="1"` in site.env and deploy Walter (`walter/deploy.sh`, dry run first). The deploy renders the route into `litellm.yaml`, recreates LiteLLM with the key, and adds `host/qwen4` to the allow-lists of the harness and user keys. Open WebUI's key and the digest's key do not get it. A live deploy with `HOST_INFERENCE` set and no key in `/srv/gateway/.env` stops before it changes anything.
 
 Check it from a client, in host mode:
 
@@ -139,7 +139,9 @@ First run, 2026-12-04:
 | 7870 | 115 | 3954 |
 | 32886 | 97 | 3544 |
 
-Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, pinning the container image, and a first run of the gateway route on the hardware.
+Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, and pinning the container image.
+
+Gateway route, first run 2026-12-06, in host mode with a harness key through the public API host: chat completions answered in 1.5 s with the model already loaded; `/v1/messages` returned a thinking block and text; `/v1/responses` returned a reasoning item and a message; a tool call came back well-formed. Not tried: a request outside host mode, a mode switch with the bridge listener in place, and a long streamed request through the edge.
 
 ## Recovery and rollback
 
