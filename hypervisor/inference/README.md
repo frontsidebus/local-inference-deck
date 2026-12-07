@@ -141,7 +141,11 @@ First run, 2026-12-04:
 
 Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, and pinning the container image.
 
-Gateway route, first run 2026-12-06, in host mode with a harness key through the public API host: chat completions answered in 1.5 s with the model already loaded; `/v1/messages` returned a thinking block and text; `/v1/responses` returned a reasoning item and a message; a tool call came back well-formed. Not tried: a request outside host mode, a mode switch with the bridge listener in place, and a long streamed request through the edge.
+Gateway route, first run 2026-12-06, in host mode with a harness key through the public API host: chat completions answered in 1.5 s with the model already loaded; `/v1/messages` returned a thinking block and text; `/v1/responses` returned a reasoning item and a message; a tool call came back well-formed. After the deploy that put the exact name on the keys, `/v1/models` listed `host/qwen4`.
+
+A long streamed request the same day, same path: one chat completion with `max_tokens` 32768 streamed for 325 s and ended with HTTP 200, `finish_reason` `length` and the `[DONE]` marker. It returned exactly 32768 completion tokens (2666 of them reasoning), about 101 tokens/s end to end, falling from about 110 at the start to about 92 at the end. The first chunk came after 0.36 s and the longest gap between chunks was 1.3 s.
+
+Not tried: a request outside host mode, and a mode switch with the bridge listener in place.
 
 ## Recovery and rollback
 
