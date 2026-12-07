@@ -105,9 +105,12 @@ def test_classes(pk):
 
 def test_host_route_is_off_by_default_and_only_for_agents_and_users(tmp_path, pk):
     for cls in pk.KEY_CLASSES.values():
-        assert "host/*" not in cls
+        assert not [m for m in cls if m.startswith("host/")]
     on = load(render(tmp_path, HOST_INFERENCE="1"), tmp_path)
-    full = on.SERVED + ["local/*", "claude-*", "host/*"]
+    ll = yaml.safe_load((WALTER / "gateway" / "litellm.yaml.tmpl").read_text())
+    host = [m["model_name"] for m in ll["model_list"] if m["model_name"].startswith("host/")]
+    assert host == on.HOST_ROUTES == ["host/qwen4"]      # exact names: /v1/models lists no key wildcard
+    full = on.SERVED + ["local/*", "claude-*"] + host
     assert on.desired("hermes", "harness") == (full, False)
     assert on.desired("alice", "user") == (full, False)
     assert on.desired("open-webui", "harness") == (on.SERVED + ["local/*"], False)
