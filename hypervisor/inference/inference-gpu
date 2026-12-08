@@ -10,6 +10,8 @@
 # The card's audio function stays on vfio-pci the whole time. Both cards still boot on vfio-pci: a reboot
 # always returns GPU1 to it, which is the recovery when an unbind hangs.
 # Refuses to take the card while a running VM has it, and to give it back while a process still uses it.
+# stop also stops any other running container that has the card (hypervisor/interp shares it with the
+# inference container, one at a time), so the card can always go back.
 # Refuses to start a container that listens outside loopback while its nft guard is not loaded.
 
 set -euo pipefail
@@ -48,6 +50,18 @@ for h in ET.parse(sys.stdin).getroot().iter("hostdev"):
 }
 
 ct_state() { incus list -f csv -c s "^$CT\$" 2>/dev/null | head -1; }
+
+# Stop every other running container that has $GPU as a gpu device. The interp container (hypervisor/interp)
+# takes the card from $CT for a session; ai-mode must not find it still holding the card.
+stop_card_sharers() {
+    local n
+    while read -r n; do
+        [[ -n $n && $n != "$CT" ]] || continue
+        incus config device show "$n" 2>/dev/null | grep -Eq "^ +pci: [\"']?${GPU}[\"']?\$" || continue
+        incus stop "$n" --timeout 90 || incus stop "$n" --force
+        say "container $n stopped (it had $GPU)"
+    done < <(incus list -f csv -c ns 2>/dev/null | awk -F, '$2 == "RUNNING" {print $1}' || true)
+}
 
 # bind_to DRIVER: set the override, then let the PCI core probe the device.
 bind_to() {
@@ -99,6 +113,7 @@ cmd_stop() {
     case $(ct_state) in
         RUNNING) incus stop "$CT" --timeout 90 || incus stop "$CT" --force; say "container $CT stopped" ;;
     esac
+    stop_card_sharers
     d=$(driver)
     if [[ $d == nvidia ]]; then
         apps=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | tr '\n' ';' || true)

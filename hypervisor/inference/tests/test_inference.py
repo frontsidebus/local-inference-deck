@@ -124,6 +124,23 @@ def test_stop_twice_is_harmless(host):
     assert host.sys.joinpath("bus/pci/drivers_probe").read_text() == ""
 
 
+def test_stop_also_stops_another_running_container_that_has_the_card(host):
+    # hypervisor/interp shares GPU1 with the inference container. Only running containers with this card stop.
+    log = host.conf.parent / "incus.log"
+    fake_cmd(host.bindir, "incus", f"""case "$*" in
+  "list -f csv -c ns") printf 'inference,STOPPED\\ninterp,RUNNING\\nother,RUNNING\\nidle,STOPPED\\n' ;;
+  list*) echo STOPPED ;;
+  "config device show interp") printf 'gpu:\\n  gputype: physical\\n  pci: "{GPU}"\\n  type: gpu\\n' ;;
+  "config device show idle") printf 'gpu:\\n  pci: {GPU}\\n  type: gpu\\n' ;;
+  "config device show other") printf 'gpu:\\n  pci: 0000:01:00.0\\n  type: gpu\\n' ;;
+  stop*) echo "$*" >>"{log}" ;;
+esac""")
+    r = host("stop")
+    assert r.returncode == 0, r.stderr
+    assert log.read_text() == "stop interp --timeout 90\n"
+    assert "container interp stopped" in r.stdout
+
+
 def test_unit_returns_the_card_after_a_failed_start():
     # systemd runs ExecStop only after a successful start; ExecStopPost also runs when the start failed.
     unit = (HERE / "inference-gpu.service").read_text()
