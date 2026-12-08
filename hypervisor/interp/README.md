@@ -1,6 +1,6 @@
 # Interpretability container
 
-**Status: written 2026-12-07, not yet run on the hardware.** The scripts' checks and the Python environment were tested on the host without a GPU (see [What was tested](#what-was-tested)). The first run on GPU1 is the list under [First run](#first-run).
+**Status: written 2026-12-07; the container was built on 2026-12-08, and it has not yet run on the GPU.** The scripts' checks and the Python environment were tested on the host without a GPU (see [What was tested](#what-was-tested)). The first run on GPU1 is the list under [First run](#first-run).
 
 The serving stack runs GGUF files through llama.cpp, which gives tokens and logits but no hookable activations. This directory adds a second unprivileged Incus container, `interp`, with PyTorch, TransformerLens, SAELens and JupyterLab, for mechanistic interpretability work on small safetensors models.
 
@@ -110,7 +110,9 @@ On the host, 2026-12-07, without root and without a GPU:
 - `interp-setup.sh` in plan mode, with stand-ins for root and `incus`.
 - `tests/` and shellcheck pass.
 
-Not tested: `interp-setup.sh --apply` (it needs root and Incus), the container on the GPU, the work volume's ownership inside the container, and JupyterLab behind the proxy device.
+On 2026-12-08, as root: `interp-setup.sh --apply dirs` and `--apply container` ran to the end on the first try. The downloads matched their pins, the packages installed inside the container from the local files, `pip check` passed, and PyTorch reported 2.13.0+cu129. Ubuntu 24.04 image: `09ee6c263eafe6093c53e40b81c40f2c79cd771fdd9bdce7af0b53e69117a324`.
+
+Not tested: the container on the GPU, the work volume's ownership inside the container, and JupyterLab behind the proxy device.
 
 ## Recovery and rollback
 
