@@ -1,6 +1,6 @@
 # Interpretability container
 
-**Status: written 2026-12-07; the container was built on 2026-12-08, and it has not yet run on the GPU.** The scripts' checks and the Python environment were tested on the host without a GPU (see [What was tested](#what-was-tested)). The first run on GPU1 is the list under [First run](#first-run).
+**Status: built and first run on GPU1 on 2026-12-08: the smoke test passes.** The JupyterLab and handoff-back checks under [First run](#first-run) are still open. The scripts' checks and the Python environment were tested on the host without a GPU (see [What was tested](#what-was-tested)). The first run on GPU1 is the list under [First run](#first-run).
 
 The serving stack runs GGUF files through llama.cpp, which gives tokens and logits but no hookable activations. This directory adds a second unprivileged Incus container, `interp`, with PyTorch, TransformerLens, SAELens and JupyterLab, for mechanistic interpretability work on small safetensors models.
 
@@ -106,13 +106,24 @@ On the host, 2026-12-07, without root and without a GPU:
 
 - The `container` step's own pip calls, run by hand with the pinned CPython: the download of `requirements.lock` (199 files, 4.2 GB, every hash checked, about a minute), the offline install from those files, the build of the one sdist, and `pip check`. `torch`, `transformer_lens`, `sae_lens` and `jupyterlab` import, and PyTorch reports a CUDA 12.9 build. The environment is 8.1 GB.
 - `fetch-weights.sh` fetched the SAE into the hub cache layout and its sha256 matched. Without a token the Gemma files fail with the "gated" message and exit 1. On 2026-12-08, with access and a token, the operator's run fetched all 19 Gemma files; a second run then checked every file against its recorded sha256 and ended with exit 0.
-- `smoke.py` steps 1 to 3 ran on the CPU with `gpt2`, offline, from a read-only hub cache. Its SAE arithmetic ran on the real SAE file with random activations. Steps 4 and 5 have not run on Gemma 2 2B, so their thresholds are expectations, not measurements.
+- `smoke.py` steps 1 to 3 ran on the CPU with `gpt2`, offline, from a read-only hub cache. Its SAE arithmetic ran on the real SAE file with random activations.
 - `interp-setup.sh` in plan mode, with stand-ins for root and `incus`.
 - `tests/` and shellcheck pass.
 
 On 2026-12-08, as root: `interp-setup.sh --apply dirs` and `--apply container` ran to the end on the first try. The downloads matched their pins, the packages installed inside the container from the local files, `pip check` passed, and PyTorch reported 2.13.0+cu129. Ubuntu 24.04 image: `09ee6c263eafe6093c53e40b81c40f2c79cd771fdd9bdce7af0b53e69117a324`.
 
-Not tested: the container on the GPU, the work volume's ownership inside the container, and JupyterLab behind the proxy device.
+On 2026-12-08, in host mode on GPU1 (RTX 3090, 23.3 of 23.6 GiB free): `interp-session start`, then `interp-session smoke` ended with `SMOKE OK`.
+
+| Check | Result |
+|---|---|
+| Base model load | 6 s, 26 layers, d_model 2304 |
+| Next token after "The Eiffel Tower is in the city of" | " Paris" |
+| Layer-12 residual stream | 94 token positions, all finite, mean norm 177 |
+| SAE active features per token | 80 (the file is the average-L0-82 SAE) |
+| SAE explained variance | 0.90 |
+| Peak GPU memory | 5.2 GiB |
+
+Not tested: `interp-session smoke --it` (step 5, the chat model), the work volume's ownership inside the container, and JupyterLab behind the proxy device.
 
 ## Recovery and rollback
 
