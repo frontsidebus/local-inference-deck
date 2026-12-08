@@ -47,13 +47,9 @@ The `container` step runs in any GPU mode, with `interp` stopped. It downloads C
 
 The two Gemma repos are gated. Accept the licence on each model page with your Hugging Face account ([gemma-2-2b-it](https://huggingface.co/google/gemma-2-2b-it), [gemma-2-2b](https://huggingface.co/google/gemma-2-2b)), then give the script a token: `HF_TOKEN` in the environment, or `~/.cache/huggingface/token` as `hf auth login` writes it. The token goes to curl in a header file, never on a command line.
 
-**The sha256 of the Gemma files is not recorded yet.** The Hub hides the hashes of a gated repo from accounts without access, and the account used to write this list had none. Until they are recorded, each Gemma file is fetched from its pinned commit and checked by size only, and the script ends with exit 3. To record them after the first fetch:
+Every file is pinned by repo commit, size and sha256. The Gemma hashes were recorded on 2026-12-08 from the files of the first fetch (`./fetch-weights.sh --pins`), each downloaded from its pinned commit; they were not compared with the "LFS" details on the model pages, which is worth doing once for the `.safetensors` files.
 
-```bash
-./fetch-weights.sh --pins     # the list, with the sha256 of each file on disk; paste it over WEIGHTS and commit
-```
-
-Compare the hashes of the `.safetensors` and tokenizer files with the ones the model pages show (Files, then the file's "LFS" details) before you commit them. Then change `test_every_weight_file_is_pinned_to_a_commit_and_a_size` so that it accepts no `-`. The SAE file is pinned by sha256 already.
+The Hub hides the hashes of a gated repo from accounts without access. To add a gated model before you have them, give its files a sha256 of `-`: the script fetches them from the pinned commit, checks the size only, and ends with exit 3. Then `./fetch-weights.sh --pins` prints the list with the sha256 of each file on disk; paste it over `WEIGHTS` and commit. The tests accept no `-`.
 
 ## A session
 
@@ -109,7 +105,7 @@ PyTorch stays on a CUDA 12 build (`+cu129`) while the host is on the 580 driver;
 On the host, 2026-12-07, without root and without a GPU:
 
 - The `container` step's own pip calls, run by hand with the pinned CPython: the download of `requirements.lock` (199 files, 4.2 GB, every hash checked, about a minute), the offline install from those files, the build of the one sdist, and `pip check`. `torch`, `transformer_lens`, `sae_lens` and `jupyterlab` import, and PyTorch reports a CUDA 12.9 build. The environment is 8.1 GB.
-- `fetch-weights.sh` fetched the SAE into the hub cache layout and its sha256 matched. Without a token the Gemma files fail with the "gated" message and exit 1.
+- `fetch-weights.sh` fetched the SAE into the hub cache layout and its sha256 matched. Without a token the Gemma files fail with the "gated" message and exit 1. On 2026-12-08, with access and a token, the operator's run fetched all 19 Gemma files; a second run then checked every file against its recorded sha256 and ended with exit 0.
 - `smoke.py` steps 1 to 3 ran on the CPU with `gpt2`, offline, from a read-only hub cache. Its SAE arithmetic ran on the real SAE file with random activations. Steps 4 and 5 have not run on Gemma 2 2B, so their thresholds are expectations, not measurements.
 - `interp-setup.sh` in plan mode, with stand-ins for root and `incus`.
 - `tests/` and shellcheck pass.

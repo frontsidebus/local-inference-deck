@@ -31,18 +31,15 @@ def weight_rows():
 
 # --- weights ---------------------------------------------------------------------------------
 
-def test_every_weight_file_is_pinned_to_a_commit_and_a_size():
+def test_every_weight_file_is_pinned_to_a_commit_a_size_and_a_sha256():
     rows = weight_rows()
     assert {r[0].split("@")[0] for r in rows} == {*GATED, "google/gemma-scope-2b-pt-res"}
     for repo, path, size, sha in rows:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", repo), repo
         assert size.isdigit() and int(size) > 0, path
-        # "-" (sha256 not recorded yet) is tolerated only for the gated Gemma repos, whose hashes could not be
-        # read when the list was written. Record them (fetch-weights.sh --pins) and tighten this test.
-        if sha == "-":
-            assert repo.split("@")[0] in GATED, f"{repo} {path}: no sha256"
-        else:
-            assert re.fullmatch(r"[0-9a-f]{64}", sha), path
+        # fetch-weights.sh accepts "-" for a pin not recorded yet (a gated repo before its first fetch); a
+        # committed list has none.
+        assert re.fullmatch(r"[0-9a-f]{64}", sha), f"{repo} {path}: no sha256"
     assert len({r[0] for r in rows}) == 3                         # one commit per repo
 
 
@@ -75,7 +72,7 @@ def fetch(tmp_path):
 
 def test_list_and_pins_change_nothing(fetch):
     r = fetch("--list")
-    assert r.returncode == 0 and "to download: 16.0 GB" in r.stdout and "sha256 not recorded" in r.stdout
+    assert r.returncode == 0 and "to download: 16.0 GB" in r.stdout and "sha256 not recorded" not in r.stdout
     r = fetch("--pins")
     assert r.returncode == 0 and r.stdout.splitlines() == ["|".join(row) for row in weight_rows()]
     assert list((fetch.dest / "hf").iterdir()) == []
