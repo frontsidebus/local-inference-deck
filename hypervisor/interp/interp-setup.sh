@@ -175,7 +175,7 @@ step_container() {
     fi
 
     WORK=${WORK:-$(mktemp -d)}
-    if echo "$PY_SHA256  $WHEELS/$PY_TGZ" | sha256sum -c --quiet 2>/dev/null; then ok "$PY_TGZ is already in $WHEELS"
+    if echo "$PY_SHA256  $WHEELS/$PY_TGZ" | sha256sum -c --quiet >/dev/null 2>&1; then ok "$PY_TGZ is already in $WHEELS"
     else fetch "$PY_URL" "$PY_SHA256" "$WHEELS/$PY_TGZ"; fi
     tar -xzf "$WHEELS/$PY_TGZ" -C "$WORK"       # the host's copy only downloads; the container unpacks its own
     [[ -x $WORK/python/bin/python3 ]] || die "no python/bin/python3 in $PY_TGZ"
