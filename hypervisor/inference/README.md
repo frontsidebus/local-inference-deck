@@ -167,13 +167,17 @@ First run, 2026-12-04:
 | 7870 | 115 | 3954 |
 | 32886 | 97 | 3544 |
 
-Open after the gates: MTP drafting for Qwen4, and teaching the eval gate (sec-evals) to read the host's serving identity ([Serving identity and the pins](#serving-identity-and-the-pins)). The serving identity and the image pin were written on 2026-12-06. `inference-serving` ran on the hardware on 2026-12-08 from a checkout: it found the container's files and its base image, and reported the old install directory as a problem, as it should. The new `helper` and `container` steps have not run yet.
+Open after the gates: MTP drafting for Qwen4, and teaching the eval gate (sec-evals) to read the host's serving identity ([Serving identity and the pins](#serving-identity-and-the-pins)). The serving identity and the image pin were written on 2026-12-06. Both were rolled out on 2026-12-08. The first attempt ran the `container` step on a container that already had llama-swap enabled, failed with "text file busy" and left the container running without its GPU device; the step now stops the service first and stops the container when it fails. After the second run, `sudo -n inference-serving` printed cmd hash `8f55cf50ceab` for `qwen4-35b-a3b`, the hash of the repo's `llama-swap.yaml`, with no problem, and it printed the same in host mode on 2026-12-09 with the container running.
 
 Gateway route, first run 2026-12-06, in host mode with a harness key through the public API host: chat completions answered in 1.5 s with the model already loaded; `/v1/messages` returned a thinking block and text; `/v1/responses` returned a reasoning item and a message; a tool call came back well-formed. After the deploy that put the exact name on the keys, `/v1/models` listed `host/qwen4`.
 
 A long streamed request the same day, same path: one chat completion with `max_tokens` 32768 streamed for 325 s and ended with HTTP 200, `finish_reason` `length` and the `[DONE]` marker. It returned exactly 32768 completion tokens (2666 of them reasoning), about 101 tokens/s end to end, falling from about 110 at the start to about 92 at the end. The first chunk came after 0.36 s and the longest gap between chunks was 1.3 s.
 
-Not tried: a request outside host mode, and a mode switch with the bridge listener in place.
+Outside host mode (AI mode, 2026-12-06): a request to `host/qwen4` failed in 0.29 s with HTTP 500 and "Connection error". The model stayed in `/v1/models` and `coder` was not affected.
+
+A switch into host mode with the bridge listener in place (2026-12-09): `inference-gpu` started the container, so its guard check passed, and `nft-guard-check` ran clean two seconds later. A request to `host/qwen4` through the gateway 13 s after the container started returned HTTP 200 in 0.7 s, the next in 0.4 s, and `/v1/models` listed it.
+
+Not tried: a switch back to AI mode with a request in flight.
 
 ## Recovery and rollback
 
