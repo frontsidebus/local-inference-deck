@@ -147,7 +147,8 @@ CONFIG = yaml.safe_load((HERE / "llama-swap.yaml").read_text())
 
 def test_models_are_native_processes_from_the_pinned_build():
     build = re.search(r"^LLAMA_BUILD=(\S+)$", SETUP, re.M).group(1)
-    assert CONFIG["macros"]["server"].startswith(f"/opt/llama.cpp/{build}/llama-server ")
+    tree = re.search(r"^LLAMA_TREE_SHA256=(\S+)$", SETUP, re.M).group(1)
+    assert CONFIG["macros"]["server"].startswith(f"/opt/llama.cpp/{build}-{tree[:16]}/llama-server ")
     for mid, m in CONFIG["models"].items():
         assert "docker" not in m["cmd"] and "${server}" in m["cmd"], mid
     assert CONFIG["captureBuffer"] == 0

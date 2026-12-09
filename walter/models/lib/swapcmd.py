@@ -20,6 +20,16 @@ def sha256_text(s: str) -> str:
 
 def entries(text: str) -> dict:
     """model id -> {"aliases", "name", "cmd_sha256", "server_flags"} for every model in a llama-swap config."""
+    return {mid: e for mid, (e, _) in _parse(text).items()}
+
+
+def commands(text: str) -> dict:
+    """model id -> the expanded cmd text that ``entries`` hashes. For a reader on the same host that checks
+    what the cmd runs (hypervisor/inference/inference-serving); the cmd itself must not leave that host."""
+    return {mid: cmd for mid, (_, cmd) in _parse(text).items()}
+
+
+def _parse(text: str) -> dict:
     macros = {}
     msec = re.search(r"^macros:\n(.*?)^\S", text, re.S | re.M)
     if msec:
@@ -45,6 +55,6 @@ def entries(text: str) -> dict:
         if "-m" in flags:  # the basename only, as run.py records it
             flags["-m"] = flags["-m"].rsplit("/", 1)[-1]
         nm = re.search(r'name:\s*"([^"]+)"', block)
-        out[mid] = {"aliases": aliases, "name": nm.group(1) if nm else mid, "cmd_sha256": sha256_text(cmd),
-                    "server_flags": flags}
+        out[mid] = ({"aliases": aliases, "name": nm.group(1) if nm else mid, "cmd_sha256": sha256_text(cmd),
+                     "server_flags": flags}, cmd)
     return out
