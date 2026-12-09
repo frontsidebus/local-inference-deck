@@ -250,3 +250,15 @@ def test_reader_takes_its_libraries_from_roots_directory_when_installed():
     src = SERVING.read_text()
     assert 'if HERE == "/usr/local/sbin":\n    sys.path.append("/usr/local/lib/inference")' in src
     assert src.startswith("#!/usr/bin/python3 -I\n") and (HERE / "treehash.py").read_text().startswith("#!/usr/bin/python3 -I\n")
+
+
+def test_a_second_run_can_replace_the_running_binary_and_a_failed_run_stops_the_container():
+    # Found on the hardware (2026-12-08): the unit is enabled after the first run, so the second run pushed
+    # llama-swap over a running binary ("text file busy") and left the container running without its GPU.
+    stop, push = SETUP.index("systemctl stop llama-swap.service"), SETUP.index('"$CT/usr/local/bin/llama-swap"')
+    assert stop < push
+    assert SETUP.index("PROVISIONING=$CT") < SETUP.index('run incus start "$CT"')
+    handler = SETUP[SETUP.index("on_exit() {"):SETUP.index("trap on_exit EXIT")]
+    assert 'incus stop "$PROVISIONING"' in handler
+    after_stop = SETUP[SETUP.index('run incus stop "$CT" --timeout 60'):]
+    assert after_stop.index("PROVISIONING=\n") < after_stop.index("nvidia.runtime=true")

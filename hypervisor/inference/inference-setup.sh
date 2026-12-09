@@ -118,8 +118,14 @@ if ((APPLY)); then
     TEEPID=$!
 fi
 WORK=
+PROVISIONING=       # the container, while the container step has it running without its GPU
 on_exit() {
     local rc=$?
+    if [[ -n $PROVISIONING ]]; then
+        # A failed run must not leave the container running: the next run would take it for host mode and refuse.
+        echo "!! stopping $PROVISIONING: it was left half provisioned and has no GPU device. Fix the cause and run the container step again." >&2
+        incus stop "$PROVISIONING" --timeout 60 >/dev/null 2>&1 || incus stop "$PROVISIONING" --force >/dev/null 2>&1 || true
+    fi
     ((rc == 0)) || echo "!! stopped (rc=$rc) during step: ${CUR:-none}; later steps were not run" >&2
     [[ -z $WORK ]] || rm -rf "$WORK"
     if [[ -n ${TEEPID:-} ]]; then exec >&- 2>&-; wait "$TEEPID" 2>/dev/null || true; fi
@@ -370,6 +376,7 @@ step_container() {
         incus config device remove "$CT" gpu >/dev/null 2>&1 || true
     fi
     keep_image
+    PROVISIONING=$CT
     run incus start "$CT"
     local i
     for ((i = 0; i < 60; i++)); do incus exec "$CT" -- true 2>/dev/null && break; sleep 2; done
@@ -386,6 +393,9 @@ step_container() {
         incus exec "$CT" -- dpkg -i /tmp/libgomp1.deb >/dev/null || die "libgomp1 did not install in $CT"
     fi
     # one build at a time: earlier ones go (also the pilot's first directory, named by the build alone)
+    # On a second run the unit is enabled, so llama-swap is running: a running binary cannot be overwritten
+    # ("text file busy").
+    incus exec "$CT" -- sh -c 'systemctl stop llama-swap.service 2>/dev/null || true'
     incus exec "$CT" -- find /opt/llama.cpp -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     run incus file push -r --uid 0 --gid 0 "$WORK/$LLAMA_DIR" "$CT/opt/llama.cpp/"
     run incus file push --uid 0 --gid 0 --mode 0755 "$WORK/s/llama-swap" "$CT/usr/local/bin/llama-swap"
@@ -430,6 +440,7 @@ EOF
     incus exec "$CT" -- "/opt/llama.cpp/$LLAMA_DIR/llama-server" --version 2>&1 | sed 's/^/  llama-server: /' | head -3 || true
 
     run incus stop "$CT" --timeout 60
+    PROVISIONING=
     run incus config set "$CT" nvidia.runtime=true nvidia.driver.capabilities=compute,utility
     incus config device show "$CT" | grep -q '^gpu:' || run incus config device add "$CT" gpu gpu gputype=physical "pci=$GPU"
     incus config device show "$CT" | grep -q '^models:' || run incus config device add "$CT" models disk "source=$MODELS/gguf" path=/models/gguf readonly=true
