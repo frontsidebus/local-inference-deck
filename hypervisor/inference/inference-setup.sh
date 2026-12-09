@@ -13,13 +13,17 @@
 #              NVIDIA driver for compute only; a DRM device would let the desktop open the card, and an open
 #              card cannot be given back to vfio-pci
 #   helper     /usr/local/sbin/inference-gpu, /etc/inference-gpu.conf, inference-gpu.service (never enabled)
-#              and a polkit rule that lets the libvirt group start and stop that one unit (gpu-mode host)
+#              and a polkit rule that lets the libvirt group start and stop that one unit (gpu-mode host);
+#              /usr/local/sbin/inference-serving (read-only: the serving identity of the container's models)
+#              with a sudoers rule that lets the operator run that one program
 #   incus      Incus, current release, from the upstream package repository (pkgs.zabbly.com, key pinned by
 #              fingerprint), and a "dir" storage pool. No Incus network is created
 #   models     ${INFERENCE_MODELS_DIR}/gguf, owned by the operator (fill it with ./fetch-models.sh)
 #   container  the unprivileged container "inference": no network device, isolated id map, GPU1 through the
 #              host driver, the models directory read-only, llama-swap and llama-server as native binaries
-#              (pinned by sha256), reachable from the host only at 127.0.0.1:18080
+#              (pinned by sha256), reachable from the host only at 127.0.0.1:18080. A new container comes
+#              from the pinned base image (IMAGE_FPR), of which a copy is kept in /var/lib/inference/image.
+#              llama.cpp goes to /opt/llama.cpp/<build>-<16 hex of its tree hash>, so a cmd names its bytes
 #   gateway    optional: lets Walter's LiteLLM gateway reach the container. nft table inet inference_api_guard
 #              (only Walter reaches port 18080 on the bridge address), loaded at boot by
 #              inference-api-guard.service and added to the 5-minute nft-guard-check; then a second proxy
@@ -38,13 +42,19 @@ POOL=default
 API_PORT=18080                 # host loopback -> the container's llama-swap
 MEM_GIB=32                     # container RAM cap (page cache of the model files is charged to it)
 RUN_UID=10010                  # llama-swap's and llama-server's uid and gid inside the container
-IMAGE=images:ubuntu/24.04
+# The base image, by fingerprint: the images: server's ubuntu/24.04 (amd64, default variant) build that the
+# pilot's gates ran on. That server keeps a build for about 3 days, so the step keeps its own copy.
+IMAGE_FPR=aebceae7c77268784509011eef38d6cfbc3b3e7fd36302c3514621b57657e219
+IMAGE_KEEP=/var/lib/inference/image
 HEADLESS=/etc/modprobe.d/inference-nvidia-headless.conf
 HELPER=/usr/local/sbin/inference-gpu
 HELPER_CONF=/etc/inference-gpu.conf
 UNIT=inference-gpu.service
 UNIT_FILE=/etc/systemd/system/$UNIT
 POLKIT=/etc/polkit-1/rules.d/50-inference-gpu.rules
+SERVING=/usr/local/sbin/inference-serving
+LIBDIR=/usr/local/lib/inference
+SUDOERS=/etc/sudoers.d/inference-serving
 GUARD_NFT=/etc/inference-api-guard.nft
 GUARD_UNIT=inference-api-guard.service
 GUARD_CHECK=/usr/local/sbin/nft-guard-check      # the security script's 5-minute guard check, when installed
@@ -59,6 +69,10 @@ LLAMA_TGZ=llama-$LLAMA_BUILD-bin-ubuntu-cuda-12.8-x64.tar.gz
 LLAMA_SHA256=259aa6ab7e8afce61b9b3b12f1dd68e5805b317b573e7d50b82e538e15e7b6ba
 CUDART_TGZ=cudart-llama-$LLAMA_BUILD-bin-ubuntu-cuda-12.8-x64.tar.gz
 CUDART_SHA256=ea63987935015a63f68731095065bce3e09f9424d373ae4461cbb36765c14a28
+# The tree hash (treehash.py) of the install directory: the llama.cpp archive's files plus the CUDA runtime's
+# libraries. Its first 16 hex digits are in the directory's name, which llama-swap.yaml must match.
+LLAMA_TREE_SHA256=1966bee254f9efd970449a16d962888d1620cb97a7c328baaf3f52191456edf7
+LLAMA_DIR=$LLAMA_BUILD-${LLAMA_TREE_SHA256:0:16}
 # Same llama-swap as Walter (walter/deploy.sh): keep the two in step.
 LLAMA_SWAP_VERSION=260
 LLAMA_SWAP_URL="https://github.com/mostlygeek/llama-swap/releases/download/v${LLAMA_SWAP_VERSION}/llama-swap_${LLAMA_SWAP_VERSION}_linux_amd64.tar.gz"
@@ -74,7 +88,7 @@ while (($#)); do
         --apply) APPLY=1 ;;
         --yes) YES=1 ;;
         --site-env) SITE=${2:?--site-env needs a file}; shift ;;
-        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
         *) [[ " ${ALL_STEPS[*]} " == *" $1 "* ]] || { echo "unknown step: $1" >&2; exit 2; }
            STEPS+=("$1") ;;
     esac
@@ -171,9 +185,20 @@ EOF
 }
 
 step_helper() {
-    hdr "helper: inference-gpu, its unit and the polkit rule"
+    hdr "helper: inference-gpu, its unit and the polkit rule; inference-serving and its sudoers rule"
+    local swapcmd=$HERE/../../walter/models/lib/swapcmd.py sudoers
     [[ -r $HERE/inference-gpu && -r $HERE/$UNIT ]] || die "inference-gpu or $UNIT missing next to this script"
+    [[ -r $HERE/inference-serving && -r $HERE/treehash.py && -r $swapcmd ]] \
+        || die "inference-serving, treehash.py or walter/models/lib/swapcmd.py missing: run this from a full checkout"
     getent group libvirt >/dev/null || die "no group libvirt"
+    [[ $U =~ ^[a-z_][a-z0-9_-]*$ ]] || die "user name '$U' does not fit a sudoers rule"
+    sudoers="# hypervisor/inference (inference-setup.sh): $U may run inference-serving, and nothing else through this
+# rule, as root without a password. It is read-only and takes no path from its arguments. The eval gate reads
+# the serving identity of the container's models with it. env_reset and no SETENV: the caller cannot pass
+# INFERENCE_* or PYTHON* variables.
+Defaults!$SERVING env_reset, !setenv
+$U ALL=(root) NOPASSWD: $SERVING"
+    printf '%s\n' "$sudoers" | visudo -cqf - || die "the sudoers rule does not pass visudo -c; not installing it"
     confirm || return 0
     put "$HELPER" 755 <"$HERE/inference-gpu"
     put "$HELPER_CONF" 644 <<EOF
@@ -196,7 +221,13 @@ polkit.addRule(function(action, subject) {
 EOF
     run systemctl daemon-reload
     note "the unit has no [Install] section: it never starts at boot"
-    note "undo: rm $HELPER $HELPER_CONF $UNIT_FILE $POLKIT; systemctl daemon-reload"
+    run install -d -m 755 -o root -g root "$LIBDIR"
+    put "$LIBDIR/treehash.py" 644 <"$HERE/treehash.py"
+    put "$LIBDIR/swapcmd.py" 644 <"$swapcmd"
+    put "$SERVING" 755 <"$HERE/inference-serving"
+    put "$SUDOERS" 440 <<<"$sudoers"
+    note "then, as $U: sudo -n $SERVING    (the cmd hash per model; add --json for the eval gate's record)"
+    note "undo: rm $HELPER $HELPER_CONF $UNIT_FILE $POLKIT $SERVING $SUDOERS; rm -r $LIBDIR; systemctl daemon-reload"
 }
 
 step_incus() {
@@ -248,6 +279,47 @@ step_models() {
     note "undo: rm -r $MODELS"
 }
 
+image_local() { incus image info "$IMAGE_FPR" >/dev/null 2>&1; }
+# kept_image: when $IMAGE_KEEP holds exactly the pinned image, print its file or files (metadata first).
+# The fingerprint of an image is the sha256 of its one file, or of its metadata and root files in that order.
+kept_image() {
+    local f=() x
+    for x in "$IMAGE_KEEP"/*; do if [[ -f $x ]]; then f+=("$x"); fi; done
+    sum() { cat "$@" | sha256sum | cut -d' ' -f1; }
+    if ((${#f[@]} == 1)) && [[ $(sum "${f[0]}") == "$IMAGE_FPR" ]]; then printf '%s\n' "${f[0]}"
+    elif ((${#f[@]} == 2)) && [[ $(sum "${f[0]}" "${f[1]}") == "$IMAGE_FPR" ]]; then printf '%s\n' "${f[0]}" "${f[1]}"
+    elif ((${#f[@]} == 2)) && [[ $(sum "${f[1]}" "${f[0]}") == "$IMAGE_FPR" ]]; then printf '%s\n' "${f[1]}" "${f[0]}"
+    else return 1; fi
+}
+# ensure_image: the pinned image in the local store, from the store itself, else the kept copy, else the server.
+ensure_image() {
+    local files=()
+    if image_local; then ok "image ${IMAGE_FPR:0:12} is in the local store"; return 0; fi
+    mapfile -t files < <(kept_image || true)
+    if ((${#files[@]})); then run incus image import "${files[@]}"
+    else
+        run incus image copy "images:$IMAGE_FPR" local: \
+            || die "image $IMAGE_FPR is not in the local store, not kept in $IMAGE_KEEP, and the image server no longer has it. Review a current images:ubuntu/24.04 build and move IMAGE_FPR to it (README, The pins)"
+    fi
+    image_local || die "image $IMAGE_FPR is still not in the local store"
+}
+# keep_image: a copy of the pinned image outside Incus's store, where a cached image expires after 10 unused days.
+keep_image() {
+    if kept_image >/dev/null; then ok "a copy of image ${IMAGE_FPR:0:12} is kept in $IMAGE_KEEP"; return 0; fi
+    if ! image_local; then
+        note "image ${IMAGE_FPR:0:12} is neither in the local store nor kept in $IMAGE_KEEP: $CT keeps working, but a new container could not be created from the pin"
+        return 0
+    fi
+    rm -rf "$IMAGE_KEEP"
+    install -d -m 700 -o root -g root "$IMAGE_KEEP"
+    if (cd "$IMAGE_KEEP" && incus image export "$IMAGE_FPR" >/dev/null) && kept_image >/dev/null; then
+        ok "kept a copy of image ${IMAGE_FPR:0:12} in $IMAGE_KEEP ($(du -sh "$IMAGE_KEEP" | cut -f1))"
+    else
+        rm -rf "$IMAGE_KEEP"
+        note "!! could not keep a copy of image ${IMAGE_FPR:0:12}: the export failed or its files do not hash to the fingerprint"
+    fi
+}
+
 step_container() {
     hdr "container: $CT (unprivileged, no network, GPU $GPU, native llama-swap + llama-server $LLAMA_BUILD)"
     command -v incus >/dev/null || { todo "needs incus (step incus)"; ((APPLY)) && die "incus is not installed"; return 0; }
@@ -255,10 +327,17 @@ step_container() {
     [[ $st != RUNNING ]] || die "$CT is running (host mode). Run ai-mode first: this step restarts it without the GPU."
     [[ $(gpu_driver) == vfio-pci ]] || die "$GPU is on '$(gpu_driver)', not vfio-pci: run this step in AI mode"
     [[ -d $MODELS/gguf ]] || die "$MODELS/gguf does not exist (step models)"
-    if [[ -n $st ]]; then ok "$CT exists ($st); its binaries and config are refreshed"; else todo "create $CT from $IMAGE"; fi
+    local base
+    if [[ -n $st ]]; then
+        ok "$CT exists ($st); its binaries and config are refreshed"
+        base=$(incus config get "$CT" volatile.base_image 2>/dev/null || true)
+        if [[ $base == "$IMAGE_FPR" ]]; then ok "$CT was created from the pinned image ${IMAGE_FPR:0:12}"
+        else note "$CT was created from image ${base:-unknown}, not the pinned ${IMAGE_FPR:0:12}: delete and re-create it to move it to the pin"; fi
+    else todo "create $CT from image $IMAGE_FPR"; fi
     confirm || return 0
     if ! ((APPLY)); then
-        todo "download and check llama.cpp $LLAMA_BUILD (cuda 12.8), its CUDA runtime and llama-swap v$LLAMA_SWAP_VERSION; push them into $CT"
+        todo "keep a copy of the pinned image in $IMAGE_KEEP (if there is none)"
+        todo "download and check llama.cpp $LLAMA_BUILD (cuda 12.8), its CUDA runtime and llama-swap v$LLAMA_SWAP_VERSION; push them into $CT (/opt/llama.cpp/$LLAMA_DIR)"
         todo "set nvidia.runtime, add the gpu, models (read-only) and api (127.0.0.1:$API_PORT) devices; leave $CT stopped"
         return 0
     fi
@@ -272,21 +351,25 @@ step_container() {
     local bin
     bin=$(find "$WORK/x" -type f -name llama-server | head -1)
     [[ -n $bin ]] || die "no llama-server in $LLAMA_TGZ"
-    mv "$(dirname "$bin")" "$WORK/$LLAMA_BUILD"
-    find "$WORK/c" -type f -name '*.so*' -exec cp -a {} "$WORK/$LLAMA_BUILD/" \;
+    mv "$(dirname "$bin")" "$WORK/$LLAMA_DIR"
+    find "$WORK/c" -type f -name '*.so*' -exec cp -a {} "$WORK/$LLAMA_DIR/" \;
+    local tree
+    tree=$(python3 -I "$HERE/treehash.py" "$WORK/$LLAMA_DIR") || die "treehash.py failed"
+    [[ $tree == "$LLAMA_TREE_SHA256" ]] || die "the llama.cpp directory's tree hash is $tree, not the pinned $LLAMA_TREE_SHA256"
     curl -fsSL "$LLAMA_SWAP_URL" | tar -xz -C "$WORK/s" llama-swap || die "llama-swap download failed"
     echo "$LLAMA_SWAP_SHA256  $WORK/s/llama-swap" | sha256sum -c --quiet || die "llama-swap sha256 mismatch"
-    ok "downloads match their pins"
+    ok "downloads match their pins; the llama.cpp directory matches its tree hash"
 
     if [[ -z $st ]]; then
-        run incus init "$IMAGE" "$CT" --no-profiles -s "$POOL" \
+        ensure_image
+        run incus init "$IMAGE_FPR" "$CT" --no-profiles -s "$POOL" \
             -c security.idmap.isolated=true -c security.nesting=false -c boot.autostart=false -c "limits.memory=${MEM_GIB}GiB"
-        note "image: $(incus config get "$CT" volatile.base_image) (record it in the PR; pin it when the pilot becomes the deployment)"
     else
         # provisioning runs without the GPU: the card is on vfio-pci now, and the NVIDIA hook would refuse to start
         incus config set "$CT" nvidia.runtime=false
         incus config device remove "$CT" gpu >/dev/null 2>&1 || true
     fi
+    keep_image
     run incus start "$CT"
     local i
     for ((i = 0; i < 60; i++)); do incus exec "$CT" -- true 2>/dev/null && break; sleep 2; done
@@ -302,8 +385,9 @@ step_container() {
         incus file push "$WORK"/libgomp1_*.deb "$CT/tmp/libgomp1.deb"
         incus exec "$CT" -- dpkg -i /tmp/libgomp1.deb >/dev/null || die "libgomp1 did not install in $CT"
     fi
-    incus exec "$CT" -- rm -rf "/opt/llama.cpp/$LLAMA_BUILD"
-    run incus file push -r --uid 0 --gid 0 "$WORK/$LLAMA_BUILD" "$CT/opt/llama.cpp/"
+    # one build at a time: earlier ones go (also the pilot's first directory, named by the build alone)
+    incus exec "$CT" -- find /opt/llama.cpp -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    run incus file push -r --uid 0 --gid 0 "$WORK/$LLAMA_DIR" "$CT/opt/llama.cpp/"
     run incus file push --uid 0 --gid 0 --mode 0755 "$WORK/s/llama-swap" "$CT/usr/local/bin/llama-swap"
     run incus file push --uid 0 --gid "$RUN_UID" --mode 0640 "$HERE/llama-swap.yaml" "$CT/etc/llama-swap/config.yaml"
     cat >"$WORK/llama-swap.service" <<EOF
@@ -317,7 +401,7 @@ Type=simple
 User=llamaswap
 Group=llamaswap
 Environment=HOME=/var/lib/llama-swap
-Environment=LD_LIBRARY_PATH=/opt/llama.cpp/$LLAMA_BUILD
+Environment=LD_LIBRARY_PATH=/opt/llama.cpp/$LLAMA_DIR
 StateDirectory=llama-swap
 WorkingDirectory=/var/lib/llama-swap
 ExecStart=/bin/sh -c 'LLAMA_SWAP_API_KEY="\$\$(cat /etc/llama-swap/api-key)" exec /usr/local/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 127.0.0.1:8080'
@@ -339,11 +423,11 @@ EOF
         systemctl daemon-reload; systemctl enable llama-swap.service >/dev/null 2>&1'
     # Every library must resolve except the driver's own (libcuda, libnvidia-*): those arrive with nvidia.runtime.
     local missing
-    missing=$(incus exec "$CT" -- sh -c "cd /opt/llama.cpp/$LLAMA_BUILD && for f in llama-server *.so*; do LD_LIBRARY_PATH=. ldd \"\$f\" 2>/dev/null; done" \
+    missing=$(incus exec "$CT" -- sh -c "cd /opt/llama.cpp/$LLAMA_DIR && for f in llama-server *.so*; do LD_LIBRARY_PATH=. ldd \"\$f\" 2>/dev/null; done" \
         | awk '/not found/ && $1 !~ /^lib(cuda|nvidia)/ {print $1}' | sort -u | tr '\n' ' ')
     [[ -z ${missing// /} ]] || die "libraries missing in $CT: $missing"
     ok "llama-server's libraries resolve (the driver's own arrive with the GPU)"
-    incus exec "$CT" -- "/opt/llama.cpp/$LLAMA_BUILD/llama-server" --version 2>&1 | sed 's/^/  llama-server: /' | head -3 || true
+    incus exec "$CT" -- "/opt/llama.cpp/$LLAMA_DIR/llama-server" --version 2>&1 | sed 's/^/  llama-server: /' | head -3 || true
 
     run incus stop "$CT" --timeout 60
     run incus config set "$CT" nvidia.runtime=true nvidia.driver.capabilities=compute,utility
@@ -351,6 +435,11 @@ EOF
     incus config device show "$CT" | grep -q '^models:' || run incus config device add "$CT" models disk "source=$MODELS/gguf" path=/models/gguf readonly=true
     incus config device show "$CT" | grep -q '^api:' || run incus config device add "$CT" api proxy "listen=tcp:127.0.0.1:$API_PORT" connect=tcp:127.0.0.1:8080
     ok "$CT is configured and stopped; gpu-mode host starts it"
+    # The serving identity, read the way the eval gate reads it: the installed files, checked again.
+    local ident
+    if ident=$(python3 -I "$HERE/inference-serving" 2>&1); then ok "the serving identity reads and checks out:"
+    else note "!! inference-serving reports a problem (needs step helper for $HELPER_CONF):"; fi
+    printf '%s\n' "$ident" | sed 's/^/        /'
     note "API key (root only): sudo incus exec $CT -- cat /etc/llama-swap/api-key"
     note "undo: incus delete $CT"
 }
