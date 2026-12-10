@@ -6,6 +6,8 @@ The host that runs Walter is managed outside this repo, by a separate (private) 
 
 **Host inference (Phase 3 pilot):** `host-mode` lends the same GPU to an unprivileged Incus container on the host's NVIDIA driver, where llama-swap runs native `llama-server` binaries. Setup, gates and recovery are in [inference/](inference/README.md).
 
+**Interpretability:** inside a host-mode session, `interp-session start` lends that GPU to a second unprivileged container with PyTorch, TransformerLens, SAELens and JupyterLab, for work on small safetensors models (Gemma 2 2B first). Setup and the first run are in [interp/](interp/README.md).
+
 ## Requirements
 
 | Requirement | Why |

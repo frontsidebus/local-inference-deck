@@ -1,0 +1,214 @@
+"""hypervisor/interp: the pins (weights, CPython, packages), the container's isolation settings, and the session
+helper's order of operations against fake commands.
+
+Building the container needs root and Incus, and running a model needs the GPU: those are the first run in
+README.md, not unit tests.
+"""
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parents[1]
+SETUP = (HERE / "interp-setup.sh").read_text()
+FETCH = (HERE / "fetch-weights.sh").read_text()
+SESSION = (HERE / "interp-session").read_text()
+LOCK = (HERE / "requirements.lock").read_text()
+GATED = ("google/gemma-2-2b", "google/gemma-2-2b-it")
+
+
+def fake_cmd(bindir, name, body):
+    p = bindir / name
+    p.write_text("#!/bin/sh\n" + body + "\n")
+    p.chmod(0o755)
+
+
+def weight_rows():
+    return [ln.split("|") for ln in FETCH.splitlines() if re.match(r"[\w.-]+/[\w.-]+@", ln) and ln.count("|") == 3]
+
+
+# --- weights ---------------------------------------------------------------------------------
+
+def test_every_weight_file_is_pinned_to_a_commit_a_size_and_a_sha256():
+    rows = weight_rows()
+    assert {r[0].split("@")[0] for r in rows} == {*GATED, "google/gemma-scope-2b-pt-res"}
+    for repo, path, size, sha in rows:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", repo), repo
+        assert size.isdigit() and int(size) > 0, path
+        # fetch-weights.sh accepts "-" for a pin not recorded yet (a gated repo before its first fetch); a
+        # committed list has none.
+        assert re.fullmatch(r"[0-9a-f]{64}", sha), f"{repo} {path}: no sha256"
+    assert len({r[0] for r in rows}) == 3                         # one commit per repo
+
+
+def test_the_sae_is_pinned_by_sha256_and_smoke_reads_what_is_fetched():
+    smoke = (HERE / "smoke.py").read_text()
+    sae = [r for r in weight_rows() if r[0].startswith("google/gemma-scope-2b-pt-res@")]
+    assert len(sae) == 1 and re.fullmatch(r"[0-9a-f]{64}", sae[0][3])
+    assert f'"{sae[0][1]}"' in smoke and '"google/gemma-scope-2b-pt-res"' in smoke
+    for repo in GATED:
+        assert f'"{repo}"' in smoke
+
+
+@pytest.fixture
+def fetch(tmp_path):
+    dest = tmp_path / "interp"
+    (dest / "hf").mkdir(parents=True)
+    site = tmp_path / "site.env"
+    site.write_text(f'INTERP_DIR="{dest}"   # comment\n')
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+
+    def run(*args, **env):
+        e = dict(os.environ, SITE_ENV=str(site), HOME=str(tmp_path), PATH=f"{bindir}:{os.environ['PATH']}", **env)
+        e.pop("HF_TOKEN", None) if "HF_TOKEN" not in env else None
+        return subprocess.run(["bash", str(HERE / "fetch-weights.sh"), *args], env=e, capture_output=True, text=True)
+
+    run.dest, run.bindir, run.tmp = dest, bindir, tmp_path
+    return run
+
+
+def test_list_and_pins_change_nothing(fetch):
+    r = fetch("--list")
+    assert r.returncode == 0 and "to download: 16.0 GB" in r.stdout and "sha256 not recorded" not in r.stdout
+    r = fetch("--pins")
+    assert r.returncode == 0 and r.stdout.splitlines() == ["|".join(row) for row in weight_rows()]
+    assert list((fetch.dest / "hf").iterdir()) == []
+
+
+def test_the_token_reaches_curl_in_a_header_file_never_on_the_command_line(fetch):
+    """Fake curl records its arguments and the header file, then fails like a 401 does."""
+    fake_cmd(fetch.bindir, "df", "echo Avail; echo 999999999999")
+    fake_cmd(fetch.bindir, "curl", f"""printf '%s\\n' "$@" >>"{fetch.tmp}/argv"
+for a in "$@"; do case $a in @*) cat "${{a#@}}" >>"{fetch.tmp}/headers" ;; esac; done
+exit 22""")
+    r = fetch(HF_TOKEN="hf_SECRETTOKEN123")
+    argv = (fetch.tmp / "argv").read_text()
+    assert r.returncode == 1 and "is gated" in r.stderr
+    assert "hf_SECRETTOKEN123" not in argv and "hf_SECRETTOKEN123" not in r.stdout + r.stderr
+    assert "Authorization: Bearer hf_SECRETTOKEN123" in (fetch.tmp / "headers").read_text()
+    # every file comes from its pinned commit, into the hub cache layout
+    urls = [a for a in argv.splitlines() if a.startswith("https://")]
+    assert len(urls) == len(weight_rows())
+    assert all(re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/resolve/[0-9a-f]{40}/\S+", u) for u in urls)
+    snap = fetch.dest / "hf/hub/models--google--gemma-2-2b-it"
+    assert (snap / "refs/main").read_text() == "299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8"
+    assert f"{snap}/snapshots/299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8/config.json" in argv
+
+
+# --- the environment -------------------------------------------------------------------------
+
+def test_setup_pins_downloads_by_sha256():
+    for name in ("PY_SHA256", "TSG_SHA256"):
+        assert re.search(rf"^{name}=[0-9a-f]{{64}}\b", SETUP, re.M), name
+    # packages: hashes required, wheels only on the host, and no index inside the container
+    assert "--require-hashes --only-binary :all:" in SETUP.replace("\\\n        ", "")
+    assert SETUP.count("--no-index") == 2 and "pip download" in SETUP
+
+
+def test_lock_is_fully_hashed_and_torch_is_the_cuda_12_build():
+    pins = re.findall(r"^([A-Za-z0-9_.-]+)(==| @ )(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", LOCK, re.M)
+    names = {p[0].lower() for p in pins}
+    entries = [ln for ln in LOCK.splitlines() if ln and not ln.startswith((" ", "#"))]
+    assert len(pins) == len(entries) > 100                        # every entry is pinned and has hashes
+    # torch is the only package named by URL: the CUDA 12.9 build from PyTorch's index. The rest is PyPI.
+    assert [(p[0], p[2]) for p in pins if p[1] == " @ "] == [
+        ("torch", next(ln for ln in (HERE / "requirements.in").read_text().splitlines() if ln.startswith("torch @ "))[8:])]
+    assert re.fullmatch(r"https://download\.pytorch\.org/whl/cu129/torch-[\d.]+%2Bcu129-cp312-cp312-manylinux_\S+_x86_64\.whl",
+                        next(p[2] for p in pins if p[0] == "torch"))
+    assert "--extra-index-url" not in SETUP and "--index-url" not in SETUP
+    assert not [n for n in names if n.startswith("nvidia-") and not n.endswith("-cu12")]
+    # the one sdist stays out of the lock and is pinned in the setup script
+    assert "transformers-stream-generator" not in names and "TSG=transformers-stream-generator-" in SETUP
+    wanted = [re.split(r"[=<> ]", ln)[0] for ln in (HERE / "requirements.in").read_text().splitlines()
+              if ln and not ln.startswith("#")]
+    assert wanted and all(w in names for w in wanted)
+
+
+def test_container_has_no_network_and_is_unprivileged():
+    assert "--no-profiles" in SETUP and "security.idmap.isolated=true" in SETUP
+    assert "security.privileged" not in SETUP and "security.nesting=false" in SETUP
+    assert "shift=true" not in SETUP                              # no host directory is writable from inside
+    assert re.findall(r"listen=tcp:([^:]+):", SETUP) == ["127.0.0.1"]      # JupyterLab on the host's loopback only
+    assert 'path=/srv/hf readonly=true' in SETUP and 'path=/mnt/wheels readonly=true' in SETUP
+    assert 'incus config device remove "$CT" wheels' in SETUP     # the package directory is gone after the build
+    assert "network" not in re.findall(r"device add .*", SETUP).__repr__()
+
+
+def test_setup_refuses_without_the_helper_that_returns_the_card():
+    helper = (HERE.parent / "inference/inference-gpu").read_text()
+    assert re.search(r"^stop_card_sharers\(\) \{", helper, re.M) and "    stop_card_sharers\n" in helper
+    assert "grep -q '^stop_card_sharers()' \"$HELPER\"" in SETUP
+
+
+# --- the session helper ----------------------------------------------------------------------
+
+def test_session_and_setup_agree():
+    for name in ("RUN_UID", "CT"):
+        pat = rf"^{name}=(\w+)"
+        assert re.search(pat, SETUP, re.M)[1] == re.search(pat, SESSION, re.M)[1], name
+    port = re.search(r"^LAB_PORT=(\d+)", SETUP, re.M)[1]
+    assert re.search(rf"^LAB_URL=http://127\.0\.0\.1:{port}$", SESSION, re.M)
+    unit = (HERE.parent / "inference/inference-gpu.service").read_text()
+    assert "INF_UNIT=inference-gpu.service" in SESSION and "ExecStart=/usr/local/sbin/inference-gpu start" in unit
+
+
+@pytest.fixture
+def session(tmp_path):
+    """Fake sudo runs its arguments; fake incus keeps container states in files and logs what it is asked."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "log"
+    for name, st in (("inference", "RUNNING"), ("interp", "STOPPED")):
+        (tmp_path / f"state-{name}").write_text(st + "\n")
+    fake_cmd(bindir, "sudo", 'exec "$@"')
+    fake_cmd(bindir, "systemctl", f'cat "{tmp_path}/unit"')
+    fake_cmd(bindir, "incus", f"""case "$1" in
+  list) n=$(printf '%s' "$6" | tr -d '^$'); cat "{tmp_path}/state-$n" 2>/dev/null ;;
+  start) echo "start $2" >>"{log}"; echo RUNNING >"{tmp_path}/state-$2" ;;
+  stop) echo "stop $2" >>"{log}"; echo STOPPED >"{tmp_path}/state-$2" ;;
+esac""")
+    (tmp_path / "unit").write_text("active\n")
+
+    def run(*args):
+        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+        return subprocess.run(["bash", str(HERE / "interp-session"), *args], env=env, capture_output=True, text=True)
+
+    run.tmp, run.log = tmp_path, log
+    return run
+
+
+def test_start_needs_host_mode(session):
+    (session.tmp / "unit").write_text("inactive\n")
+    r = session("start")
+    assert r.returncode == 1 and "host-mode first" in r.stderr
+    assert not session.log.exists()
+
+
+def test_start_stops_inference_before_it_starts_interp(session):
+    r = session("start")
+    assert r.returncode == 0, r.stderr
+    assert session.log.read_text() == "stop inference\nstart interp\n"
+    r = session("start")                                          # already running: nothing more happens
+    assert r.returncode == 0 and session.log.read_text() == "stop inference\nstart interp\n"
+
+
+def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):
+    helper = tmp_path / "inference-gpu"
+    helper.write_text(f'#!/bin/sh\necho "helper $*" >>"{session.log}"\n')
+    helper.chmod(0o755)
+    script = tmp_path / "interp-session"
+    script.write_text(SESSION.replace("HELPER=/usr/local/sbin/inference-gpu", f"HELPER={helper}"))
+    (session.tmp / "state-interp").write_text("RUNNING\n")
+    env = dict(os.environ, PATH=f"{session.tmp}/bin:{os.environ['PATH']}")
+    r = subprocess.run(["bash", str(script), "stop"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert session.log.read_text() == "stop interp\nhelper start\n"
+
+
+def test_url_and_shell_need_a_running_container(session):
+    for cmd in ("url", "shell", "smoke"):
+        r = session(cmd)
+        assert r.returncode == 1 and "is not running" in r.stderr, cmd
