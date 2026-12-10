@@ -2,6 +2,7 @@
 # Phase 3 pilot: models are native llama-server processes started by llama-swap, not Docker containers.
 # The container sees one GPU (the host's GPU1 as CUDA 0) and ${MODELS}/gguf read-only at /models/gguf.
 # The pins (llama.cpp build, GGUF files) are in inference-setup.sh and fetch-models.sh next to this file.
+# This file has no site values, so the cmd hashes of the repo copy and of the installed copy are the same.
 
 healthCheckTimeout: 600
 logLevel: info
@@ -17,7 +18,9 @@ apiKeys:
 
 macros:
   # llama.cpp b12994 (CUDA 12.8 build): the first builds with qwen4_moe are b12969 and later (llama.cpp #33626).
-  "server": "/opt/llama.cpp/b12994/llama-server --host 127.0.0.1 --port ${PORT}"
+  # The directory's name ends in the first 16 hex digits of its tree hash (treehash.py), so a cmd, and with
+  # it the cmd hash the eval gate records, names the exact files that run. inference-serving checks it.
+  "server": "/opt/llama.cpp/b12994-1966bee254f9efd9/llama-server --host 127.0.0.1 --port ${PORT}"
   # the same common args as Walter's models: everything on the GPU, fail instead of auto-shrinking, one slot
   "common": "-a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui"
 

@@ -1,6 +1,6 @@
 # Host inference container (Phase 3 pilot)
 
-**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, the eval gate's serving identity and the container image pin. The optional gateway route ([Through the gateway](#through-the-gateway)) first ran on the hardware on 2026-12-06.
+**Status: pilot, written 2026-12-04. By 2026-12-05 it had passed gates 1, 3, 4, 6 and 7 on the hardware: handoff in, first load, speed, three handoffs out, and game mode after a host session without a reboot.** The numbers are under [Gates](#gates). Still open is the list after the gates: MTP, and the eval gate reading the host's serving identity. The optional gateway route ([Through the gateway](#through-the-gateway)) first ran on the hardware on 2026-12-06.
 
 Phase 3 moves inference out of the Walter VM into an unprivileged Incus container on the host's NVIDIA driver, with llama-swap starting native `llama-server` binaries instead of Docker containers. This directory is the first step: one card, one model.
 
@@ -28,6 +28,8 @@ In host mode `coder` stays up in Walter. `coder-fast`, the two-GPU models (`big`
 | `inference-api-guard.nft.tmpl` | the nft guard of the optional `gateway` step: only Walter reaches the API on the bridge |
 | `inference-gpu`, `inference-gpu.service` | root's helper and unit for the card handoff; the unit is never enabled at boot |
 | `llama-swap.yaml` | the container's llama-swap config (native binaries) |
+| `inference-serving` | root, read-only: the serving identity of the container's models, for the eval gate |
+| `treehash.py` | the content hash of a llama.cpp install directory |
 | `fetch-models.sh` | downloads the model files, pinned by repo commit, size and sha256 |
 | `gateway-key.sh` | copies the container's API key to Walter's gateway, for the optional route |
 | `../gaming/gpu-mode` | `host-mode` / `gpu-mode host` |
@@ -117,6 +119,32 @@ curl -s https://${SPARK_API_HOST}/v1/chat/completions -H "Authorization: Bearer 
 
 To turn it off: remove `HOST_INFERENCE` from site.env and deploy; then run the undo lines the `gateway` step prints.
 
+## Serving identity and the pins
+
+The eval gate records what served a run as the sha256 of the model's live llama-swap cmd. On Walter a cmd names a Docker image by digest, so that hash covers the llama.cpp build. Here the cmd names a directory, and three things make its hash cover the build as well:
+
+- **The directory's name holds its content hash.** llama.cpp is installed at `/opt/llama.cpp/<build>-<16 hex>`, where the 16 hex digits start the directory's tree hash (`treehash.py`: every file's path and content, the CUDA runtime's libraries included). A different build, or a different CUDA runtime, gives a different directory, a different cmd and a different cmd hash.
+- **`inference-setup.sh` pins the tree hash** (`LLAMA_TREE_SHA256`) next to the archives' sha256 and checks the assembled directory against it before it installs it.
+- **`inference-serving` checks it again on every read.** It reports a problem, and `"ok": false`, when a model's cmd runs from anywhere else, when the directory's files no longer hash to its name, or when llama-swap's unit loads libraries from another directory.
+
+```bash
+sudo -n inference-serving             # one line per model: the cmd hash and its aliases; then the base image
+sudo -n inference-serving --json      # the record the eval gate reads
+```
+
+`inference-serving` gives the same record as `spark-model-agent serving --json` on Walter (`contracts/serving-identity/serving.schema.json`). It is read-only, works whether the container runs or not, and runs nothing in the container: it reads the container's files from the host. The `helper` step installs it with a sudoers rule that lets the operator run that one program. `llama-swap.yaml` has no site values, so the cmd hash of the repo's copy equals the installed one.
+
+The eval gate (sec-evals) still asks only Walter for this record. Pointing it at the host for `host/qwen4` is a change in that repo and is not done yet.
+
+**The base image** is pinned by fingerprint (`IMAGE_FPR`): a new container is created from that image and no other. The image server keeps a build for about three days, and Incus drops an unused cached image after ten, so the `container` step keeps a copy in `/var/lib/inference/image` and checks that its files hash to the fingerprint. A new container comes from the local store, else from that copy, else from the server. Back the copy up with the host: without it and without the local store, the step stops and asks for a newer build to be reviewed and pinned.
+
+To move a pin:
+
+| Pin | How |
+|---|---|
+| llama.cpp build | Set `LLAMA_BUILD` and the two archive sha256. Run the `container` step once: it stops and prints the new tree hash. Put it in `LLAMA_TREE_SHA256` and its first 16 hex digits in the `server` macro of `llama-swap.yaml`. This changes the cmd hash, so the eval gate sees a new serving identity |
+| Base image | Create a scratch container from `images:ubuntu/24.04`, read its `volatile.base_image`, set `IMAGE_FPR`, then delete and re-create `inference` |
+
 ## Gates
 
 Record the results in the PR or in `walter/llama-swap/BENCHMARKS.md` before the next migration step.
@@ -145,13 +173,17 @@ First run, 2026-12-04:
 | 7870 | 115 | 3954 |
 | 32886 | 97 | 3544 |
 
-Open after the gates: MTP drafting for Qwen4, the eval gate's serving identity for native binaries, and pinning the container image.
+Open after the gates: MTP drafting for Qwen4, and teaching the eval gate (sec-evals) to read the host's serving identity ([Serving identity and the pins](#serving-identity-and-the-pins)). The serving identity and the image pin were written on 2026-12-06. Both were rolled out on 2026-12-08. The first attempt ran the `container` step on a container that already had llama-swap enabled, failed with "text file busy" and left the container running without its GPU device; the step now stops the service first and stops the container when it fails. After the second run, `sudo -n inference-serving` printed cmd hash `8f55cf50ceab` for `qwen4-35b-a3b`, the hash of the repo's `llama-swap.yaml`, with no problem, and it printed the same in host mode on 2026-12-09 with the container running.
 
 Gateway route, first run 2026-12-06, in host mode with a harness key through the public API host: chat completions answered in 1.5 s with the model already loaded; `/v1/messages` returned a thinking block and text; `/v1/responses` returned a reasoning item and a message; a tool call came back well-formed. After the deploy that put the exact name on the keys, `/v1/models` listed `host/qwen4`.
 
 A long streamed request the same day, same path: one chat completion with `max_tokens` 32768 streamed for 325 s and ended with HTTP 200, `finish_reason` `length` and the `[DONE]` marker. It returned exactly 32768 completion tokens (2666 of them reasoning), about 101 tokens/s end to end, falling from about 110 at the start to about 92 at the end. The first chunk came after 0.36 s and the longest gap between chunks was 1.3 s.
 
-Not tried: a request outside host mode, and a mode switch with the bridge listener in place.
+Outside host mode (AI mode, 2026-12-06): a request to `host/qwen4` failed in 0.29 s with HTTP 500 and "Connection error". The model stayed in `/v1/models` and `coder` was not affected.
+
+A switch into host mode with the bridge listener in place (2026-12-09): `inference-gpu` started the container, so its guard check passed, and `nft-guard-check` ran clean two seconds later. A request to `host/qwen4` through the gateway 13 s after the container started returned HTTP 200 in 0.7 s, the next in 0.4 s, and `/v1/models` listed it.
+
+Not tried: a switch back to AI mode with a request in flight.
 
 ## Recovery and rollback
 
@@ -164,4 +196,5 @@ Not tried: a request outside host mode, and a mode switch with the bridge listen
 | The unbind timed out, or `inference-gpu stop` hangs or fails | Do not start Walter with GPU1. Reboot the host: `vfio-pci` claims both cards at boot. Then run `ai-mode`. |
 | `host-mode` fails and the journal says "nft table inet inference_api_guard is not loaded" | The container has the `gateway` step's bridge listener but its guard is missing. `sudo systemctl start inference-api-guard.service`, then `ai-mode` and `host-mode` again. |
 | `host/qwen4` fails with a connection error | Expected outside host mode. In host mode, from Walter: `curl -s -o /dev/null -w '%{http_code}' http://${HYPERVISOR_BRIDGE_IP}:18080/v1/models` prints 401 when the path is open (no key sent). A timeout means the guard dropped it: check `BACKEND_LAN_IP` in the host's site.env. |
+| `inference-serving` prints `PROBLEM` and exits 1 | The files in the container are not the ones its cmd names. In AI mode, `sudo ./inference-setup.sh --apply container` installs the pinned build again. If it says the storage pool is not `dir`, the reader cannot see the container's files from the host. |
 | Remove the pilot | `sudo incus delete inference`; then each step's undo line (`inference-setup.sh` prints them): remove the helper, unit, polkit rule and modprobe file, `apt-get purge incus`. Walter's configuration and the boot-time binding were never changed. |

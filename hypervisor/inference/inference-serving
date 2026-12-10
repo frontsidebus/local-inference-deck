@@ -1,0 +1,195 @@
+#!/usr/bin/python3 -I
+"""What the host inference container serves, as hashes: the serving identity of its models (contract C4).
+
+    sudo inference-serving [serving] [--json]
+
+The same record `spark-model-agent serving --json` gives for Walter (contracts/serving-identity/
+serving.schema.json): per model, the sha256 of the LIVE llama-swap cmd and a few server flags. No cmd text, path
+contents or key leaves the host. Read-only; it works whether the container runs or not, and runs nothing in it.
+
+On Walter a cmd names a Docker image by digest, so the cmd's hash covers the llama.cpp build. Here a cmd names
+a directory, /opt/llama.cpp/<build>-<16 hex>, and those 16 hex digits are the start of the directory's tree
+hash (treehash.py). This program checks that on every read, so the cmd's hash covers the build here too:
+
+  - every model's cmd starts with /opt/llama.cpp/<build>-<16 hex>/llama-server,
+  - that directory's tree hash starts with the 16 hex digits in its name,
+  - llama-swap's unit points LD_LIBRARY_PATH at that same directory.
+
+If one of them does not hold, "ok" is false, "error" says why, and the exit code is 1.
+
+Installed to /usr/local/sbin by inference-setup.sh (step helper) with a sudoers rule for the operator. It takes
+no path from its arguments: the container's name comes from /etc/inference-gpu.conf, its root filesystem from
+Incus (a "dir" storage pool).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Installed: only root's library directory. From a checkout: the files next to this one and Walter's swapcmd.
+if HERE == "/usr/local/sbin":
+    sys.path.append("/usr/local/lib/inference")
+else:
+    sys.path += [HERE, os.path.join(HERE, "..", "..", "walter", "models", "lib")]
+import swapcmd     # noqa: E402
+import treehash    # noqa: E402
+
+CONF = os.environ.get("INFERENCE_GPU_CONF", "/etc/inference-gpu.conf")
+ROOTFS = os.environ.get("INFERENCE_SERVING_ROOTFS")      # tests: a fake root filesystem, no Incus
+CONFIG = "etc/llama-swap/config.yaml"
+UNIT = "etc/systemd/system/llama-swap.service"
+BUILDS = "opt/llama.cpp"
+SERVER = re.compile(r"^/opt/llama\.cpp/([A-Za-z0-9._]+-([0-9a-f]{%d}))/llama-server$" % treehash.HEX)
+
+
+class Problem(Exception):
+    pass
+
+
+def container() -> str:
+    try:
+        text = open(CONF).read()
+    except OSError as e:
+        raise Problem(f"cannot read {CONF}: {e.strerror}") from None
+    names = re.findall(r"^CONTAINER=(.*)$", text, re.M)
+    if not names or not re.fullmatch(r"[a-z][a-z0-9-]*", names[-1]):
+        raise Problem(f"CONTAINER in {CONF} is missing or malformed")
+    return names[-1]
+
+
+def incus(path: str) -> dict:
+    try:
+        out = subprocess.run(["incus", "query", path], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Problem(f"incus query {path}: {e}") from None
+    if out.returncode != 0:
+        raise Problem(f"incus query {path}: {out.stderr.strip()[:200] or 'failed'}")
+    try:
+        data = json.loads(out.stdout)
+    except ValueError:
+        raise Problem(f"incus query {path}: not JSON") from None
+    if not isinstance(data, dict):
+        raise Problem(f"incus query {path}: not an object")
+    return data
+
+
+def locate(ct: str):
+    """(the container's root filesystem on the host, the fingerprint of its base image or None)."""
+    if ROOTFS:
+        return ROOTFS, None
+    inst = incus(f"/1.0/instances/{ct}")
+    pool = ((inst.get("expanded_devices") or {}).get("root") or {}).get("pool")
+    if not pool or not re.fullmatch(r"[A-Za-z0-9._-]+", pool):
+        raise Problem(f"{ct} has no root disk in a storage pool")
+    p = incus(f"/1.0/storage-pools/{pool}")
+    source = (p.get("config") or {}).get("source") or ""
+    if p.get("driver") != "dir" or not source.startswith("/"):
+        raise Problem(f"storage pool {pool} is '{p.get('driver')}', not 'dir': its files cannot be read from the host")
+    return os.path.join(source, "containers", ct, "rootfs"), (inst.get("config") or {}).get("volatile.base_image")
+
+
+def open_beneath(root_fd: int, rel: str, flags: int) -> int:
+    """Open rel under root_fd; no component may be a symlink, so the path cannot leave the root filesystem."""
+    parts = rel.split("/")
+    fd = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return os.open(parts[-1], flags | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def read_text(root_fd: int, rel: str) -> str:
+    try:
+        fd = open_beneath(root_fd, rel, os.O_RDONLY)
+    except OSError as e:
+        raise Problem(f"cannot read /{rel} in the container: {e.strerror}") from None
+    with os.fdopen(fd, "rb") as f:
+        return f.read(4 << 20).decode("utf-8", "replace")
+
+
+def check_builds(root_fd: int, cmds: dict, unit: str) -> list:
+    """Problems that mean a cmd's hash does not name the bytes it runs."""
+    problems, dirs = [], {}
+    for mid, cmd in cmds.items():
+        m = SERVER.match(cmd.split(" ", 1)[0]) if cmd else None
+        if not m:
+            problems.append(f"{mid}: its cmd does not start with /opt/llama.cpp/<build>-<{treehash.HEX} hex>/llama-server")
+            continue
+        dirs.setdefault(m.group(1), m.group(2))
+    for name, want in sorted(dirs.items()):
+        try:
+            fd = open_beneath(root_fd, f"{BUILDS}/{name}", os.O_RDONLY | os.O_DIRECTORY)
+        except OSError as e:
+            problems.append(f"/{BUILDS}/{name}: {e.strerror}")
+            continue
+        try:
+            got = treehash.tree_sha256(fd)
+        except OSError as e:
+            problems.append(f"/{BUILDS}/{name}: {e.strerror}")
+            continue
+        finally:
+            os.close(fd)
+        if not got.startswith(want):
+            problems.append(f"/{BUILDS}/{name}: its tree hash is {got[:treehash.HEX]}…, not the {want} in its name")
+    libs = re.findall(r"^Environment=LD_LIBRARY_PATH=(\S+)\s*$", unit, re.M)
+    want_libs = {f"/{BUILDS}/{n}" for n in dirs}
+    if dirs and set(libs) != want_libs:
+        problems.append("llama-swap.service: LD_LIBRARY_PATH is not the directory the models' cmds run from")
+    return problems
+
+
+def serving() -> tuple:
+    """(the C4 record, the base image fingerprint or None)."""
+    ct = container()
+    rootfs, image = locate(ct)
+    try:
+        root_fd = os.open(rootfs, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        raise Problem(f"cannot open {ct}'s root filesystem: {e.strerror}") from None
+    try:
+        text = read_text(root_fd, CONFIG)
+        models = swapcmd.entries(text)
+        data = {"ok": bool(models), "verb": "serving", "config": f"{ct}:/{CONFIG}",
+                "config_sha256": swapcmd.sha256_text(text), "models": models}
+        if not models:
+            data["error"] = f"no models parsed from {ct}:/{CONFIG}"
+            return data, image
+        problems = check_builds(root_fd, swapcmd.commands(text), read_text(root_fd, UNIT))
+        if problems:
+            data["ok"], data["error"] = False, "; ".join(problems)
+        return data, image
+    finally:
+        os.close(root_fd)
+
+
+def main(argv) -> int:
+    args = [a for a in argv if a != "serving"]
+    if any(a not in ("--json",) for a in args):
+        print(__doc__.split("\n\n")[1].strip(), file=sys.stderr)
+        return 2
+    try:
+        data, image = serving()
+    except Problem as e:
+        data, image = {"ok": False, "verb": "serving", "config": "", "config_sha256": "0" * 64, "models": {},
+                       "error": str(e)}, None
+    if "--json" in args:
+        print(json.dumps(data, indent=1))
+    else:
+        print(f"config {data['config']} sha256 {data['config_sha256'][:12]}")
+        for mid, e in data["models"].items():
+            print(f"  {mid:<24} cmd {e['cmd_sha256'][:12]}  {' '.join(e['aliases'])}")
+        if image:
+            print(f"base image {image}")
+        if data.get("error"):
+            print(f"PROBLEM {data['error']}", file=sys.stderr)
+    return 0 if data["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
