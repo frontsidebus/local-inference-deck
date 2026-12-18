@@ -12,6 +12,7 @@ judge/       pointer README only: the agent judge is its own repo, agent-judge (
 hypervisor/  requirements for the host layer (managed in a separate IaC project); gaming/: GPU modes and the
              gaming VM (gpu-mode, gaming-setup.sh), run on the host
              inference/: the host inference container (inference-setup.sh; Phase 3 pilot), run on the host
+             interp/: the interpretability container (interp-setup.sh; PyTorch and JupyterLab on GPU1 in host mode)
 evals/       pointer README only: the security eval harness is the sec-evals repo (~/src/deck/sec-evals); old
              checkouts' gitignored evals/data/ and evals/results/ stay ignored
 docs/        decisions, runbooks, history (old Ollama-era docs live in docs/history/)

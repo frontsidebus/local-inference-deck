@@ -103,6 +103,7 @@ keys:
   - {"name": "GAMING_VPN_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit.conf", "sanitize": "check"}
   - {"name": "GAMING_VPN_ALLOW_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit-allow.conf", "sanitize": "check"}
   - {"name": "INFERENCE_MODELS_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/inference", "sanitize": "check"}
+  - {"name": "INTERP_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/interp", "sanitize": "check"}
   - {"name": "JUDGE_MODE", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "frontier", "sanitize": "judge-knob"}
   - {"name": "JUDGE_LOCAL_MODEL", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "big", "sanitize": "judge-knob"}
   - {"name": "JUDGE_FRONTIER_CMD", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "claude", "sanitize": "judge-knob"}

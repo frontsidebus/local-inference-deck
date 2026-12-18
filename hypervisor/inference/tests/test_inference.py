@@ -124,6 +124,54 @@ def test_stop_twice_is_harmless(host):
     assert host.sys.joinpath("bus/pci/drivers_probe").read_text() == ""
 
 
+def test_stop_also_stops_another_running_container_that_has_the_card(host):
+    # hypervisor/interp shares GPU1 with the inference container. Only running containers with this card stop.
+    log = host.conf.parent / "incus.log"
+    fake_cmd(host.bindir, "incus", f"""case "$*" in
+  "list -f csv -c ns") printf 'inference,STOPPED\\ninterp,RUNNING\\nother,RUNNING\\nidle,STOPPED\\n' ;;
+  list*) echo STOPPED ;;
+  "config device show interp") printf 'gpu:\\n  gputype: physical\\n  pci: "{GPU}"\\n  type: gpu\\n' ;;
+  "config device show idle") printf 'gpu:\\n  pci: {GPU}\\n  type: gpu\\n' ;;
+  "config device show other") printf 'gpu:\\n  pci: 0000:01:00.0\\n  type: gpu\\n' ;;
+  stop*) echo "$*" >>"{log}" ;;
+esac""")
+    r = host("stop")
+    assert r.returncode == 0, r.stderr
+    assert log.read_text() == "stop interp --timeout 90\n"
+    assert "container interp stopped" in r.stdout
+
+
+def nvidia_smi_log(host, mode="Enabled"):
+    log = host.conf.parent / "smi.log"
+    fake_cmd(host.bindir, "nvidia-smi", f"""echo "$*" >>"{log}"
+case "$*" in *query-gpu=persistence_mode*) echo {mode} ;; esac""")
+    return log
+
+
+def test_start_turns_persistence_mode_on_and_stop_turns_it_off_before_the_unbind(host):
+    # An idle card without it is initialised and shut down by every nvidia-smi poll (README, "Idle card").
+    host.set_driver("nvidia")
+    fake_incus(host, "")
+    log = nvidia_smi_log(host)
+    r = host("start")
+    assert r.returncode == 0 and "persistence mode on" in r.stdout, r.stderr
+    assert f"--id={GPU} --persistence-mode=1" in log.read_text().splitlines()
+    log.unlink()
+    r = host("stop")          # in the fake tree the unbind moves nothing, so stop ends "did not take"; see above
+    calls = log.read_text().splitlines()
+    assert calls[-1] == f"--id={GPU} --persistence-mode=0"        # after the compute-apps check, last before unbind
+    assert host.sys.joinpath("bus/pci/drivers/nvidia/unbind").read_text() == GPU + "\n"
+
+
+def test_start_goes_on_when_persistence_mode_cannot_be_set(host):
+    host.set_driver("nvidia")
+    fake_incus(host, "")
+    nvidia_smi_log(host, mode="Disabled")
+    r = host("start")
+    assert r.returncode == 0 and "warning: could not turn on persistence mode" in r.stdout
+    assert started(host)
+
+
 def test_unit_returns_the_card_after_a_failed_start():
     # systemd runs ExecStop only after a successful start; ExecStopPost also runs when the start failed.
     unit = (HERE / "inference-gpu.service").read_text()

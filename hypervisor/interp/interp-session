@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# interp-session: give GPU1 to the interp container for a while, inside a host-mode session, and hand it back.
+# Run as the operator; it calls sudo for incus. See README.md next to this file.
+#
+#   interp-session start    stop the inference container, start interp (needs host mode: run host-mode first)
+#   interp-session stop     stop interp, start the inference container again
+#   interp-session status   which of the two containers is running, and what uses the card
+#   interp-session url      print JupyterLab's address with its token (a secret: it lets a browser run code)
+#   interp-session shell    a shell in the container as the interp user, in /work
+#   interp-session smoke    run /opt/interp/smoke.py: load Gemma 2 2B on the GPU, cache activations, apply the SAE
+#
+# The two containers share one 24 GB card, one at a time: while interp runs, llama-swap in the inference
+# container (and the gateway route host/qwen4) is off. ai-mode stops whichever is running and takes the card back.
+
+set -euo pipefail
+
+CT=interp INF_CT=inference
+INF_UNIT=inference-gpu.service
+HELPER=/usr/local/sbin/inference-gpu
+LAB_URL=http://127.0.0.1:18888
+RUN_UID=10020                  # the interp user in the container (interp-setup.sh)
+ENVV=(HOME=/var/lib/interp PATH=/opt/interp/venv/bin:/usr/local/bin:/usr/bin:/bin
+      HF_HUB_CACHE=/srv/hf/hub HF_HOME=/work/.hf HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
+      HF_HUB_DISABLE_TELEMETRY=1 WANDB_MODE=offline)
+
+die() { printf 'interp-session: %s\n' "$*" >&2; exit 1; }
+say() { printf 'interp-session: %s\n' "$*"; }
+state() { sudo incus list -f csv -c s "^$1\$" 2>/dev/null | head -1; }
+# as_interp CMD...: run CMD in the container as the interp user, in /work, with the offline environment
+as_interp() {
+    local e args=()
+    for e in "${ENVV[@]}"; do args+=(--env "$e"); done
+    sudo incus exec "$CT" --user "$RUN_UID" --group "$RUN_UID" --cwd /work "${args[@]}" -- "$@"
+}
+need_running() { [[ $(state "$CT") == RUNNING ]] || die "$CT is not running (interp-session start)"; }
+
+cmd_start() {
+    [[ $(systemctl is-active "$INF_UNIT" 2>/dev/null || true) == active ]] \
+        || die "not in host mode ($INF_UNIT is not active). Run host-mode first: it puts GPU1 on the host's NVIDIA driver."
+    [[ -n $(state "$CT") ]] || die "no container $CT (sudo ./interp-setup.sh --apply)"
+    if [[ $(state "$CT") == RUNNING ]]; then say "$CT is already running"
+    else
+        if [[ $(state "$INF_CT") == RUNNING ]]; then
+            say "stopping $INF_CT (llama-swap and host/qwen4 are off until interp-session stop)"
+            sudo incus stop "$INF_CT" --timeout 90
+        fi
+        sudo incus start "$CT"
+        say "$CT started with GPU1"
+    fi
+    say "JupyterLab: $LAB_URL (address with token: interp-session url). First run: interp-session smoke"
+}
+
+cmd_stop() {
+    if [[ $(state "$CT") == RUNNING ]]; then
+        sudo incus stop "$CT" --timeout 90 || sudo incus stop "$CT" --force
+        say "$CT stopped"
+    fi
+    if [[ $(systemctl is-active "$INF_UNIT" 2>/dev/null || true) == active ]]; then
+        # The helper's start is safe to repeat: the card is already on nvidia, so it only checks the nft guard
+        # and starts the container.
+        sudo "$HELPER" start
+    else
+        say "not in host mode: $INF_CT stays off"
+    fi
+}
+
+cmd_status() {
+    say "$INF_UNIT: $(systemctl is-active "$INF_UNIT" 2>/dev/null || true); $INF_CT: $(state "$INF_CT"); $CT: $(state "$CT")"
+    if [[ $(state "$CT") == RUNNING ]]; then
+        sudo incus exec "$CT" -- nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader || true
+        sudo incus exec "$CT" -- systemctl is-active jupyter-lab.service || true
+    fi
+}
+
+cmd_url() {
+    need_running
+    printf '%s/lab?token=%s\n' "$LAB_URL" "$(sudo incus exec "$CT" -- cat /etc/interp/lab-token)"
+}
+
+cmd_shell() { need_running; as_interp bash -l; }
+
+cmd_smoke() { need_running; shift || true; as_interp python /opt/interp/smoke.py "$@"; }
+
+case ${1:-} in
+    start|stop|status|url|shell) "cmd_$1" ;;
+    smoke) cmd_smoke "$@" ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
+esac

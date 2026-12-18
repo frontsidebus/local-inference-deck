@@ -74,6 +74,7 @@ rules:
   - {"key": "GAMING_VPN_CONF", "action": "check", "class": "check"}
   - {"key": "GAMING_VPN_ALLOW_CONF", "action": "check", "class": "check"}
   - {"key": "INFERENCE_MODELS_DIR", "action": "check", "class": "check"}
+  - {"key": "INTERP_DIR", "action": "check", "class": "check"}
   - {"key": "JUDGE_MODE", "action": "skip", "class": "judge-knob"}
   - {"key": "JUDGE_LOCAL_MODEL", "action": "skip", "class": "judge-knob"}
   - {"key": "JUDGE_FRONTIER_CMD", "action": "skip", "class": "judge-knob"}

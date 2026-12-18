@@ -36,6 +36,12 @@ In host mode `coder` stays up in Walter. `coder-fast`, the two-GPU models (`big`
 
 The container is unprivileged with an isolated id map, has no network device, sees the models directory read-only, and runs llama-swap and `llama-server` as uid 10010. Only trusted inference code runs in it: the agent sandbox stays in a VM.
 
+### Idle card
+
+While the card is on the host's driver, `inference-gpu start` turns on the driver's persistence mode, and `stop` turns it off before the unbind. Without it, a card that no process has open is initialised and shut down again by every `nvidia-smi` call, and the gaming exporter makes one every 5 s.
+
+Measured on 2026-12-08 in a session with no model loaded: the driver's kernel thread (`nv_open_q`) used about a third of a core, the kernel logged `knvlinkCoreShutdownDeviceLinks_IMPL` 12 times a minute, and audio on the host dropped out. With the card held open by one process, both stopped. Checked by the operator on the hardware the same day, with the new helper installed: after `host-mode`, `nvidia-smi --query-gpu=persistence_mode --format=csv,noheader` printed `Enabled`, the kernel log stayed quiet and the audio was clean, and `ai-mode` returned the card.
+
 ## One-time setup
 
 Run in AI mode. Each step shows what it will do and asks first.

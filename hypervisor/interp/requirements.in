@@ -1,0 +1,18 @@
+# hypervisor/interp: what the interp container's Python environment is built from (requirements.lock is the
+# resolved, hashed result). PyTorch is pinned to a CUDA 12.9 build: the host's 580 driver runs it, and the
+# default PyPI wheels are CUDA 13 builds that need a newer driver branch.
+# It is named by URL so that only this wheel comes from PyTorch's index and everything else from PyPI: that
+# index sends the NVIDIA libraries to pypi.nvidia.com (about 250 kB/s here) and carries its own triton build.
+torch @ https://download.pytorch.org/whl/cu129/torch-2.13.0%2Bcu129-cp312-cp312-manylinux_2_28_x86_64.whl
+transformer-lens>=4.5
+sae-lens>=6.56
+# pyarrow in this set refuses NumPy 1.x at import and does not declare it: keep the floor
+numpy>=2
+jupyterlab
+ipywidgets
+matplotlib
+plotly
+pandas
+# build tools for the one sdist (transformers-stream-generator), installed with --no-build-isolation
+setuptools
+wheel

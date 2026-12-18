@@ -10,7 +10,11 @@
 # The card's audio function stays on vfio-pci the whole time. Both cards still boot on vfio-pci: a reboot
 # always returns GPU1 to it, which is the recovery when an unbind hangs.
 # Refuses to take the card while a running VM has it, and to give it back while a process still uses it.
+# stop also stops any other running container that has the card (hypervisor/interp shares it with the
+# inference container, one at a time), so the card can always go back.
 # Refuses to start a container that listens outside loopback while its nft guard is not loaded.
+# While the card is on nvidia, the driver's persistence mode is on: with no process on the card, every
+# nvidia-smi poll (the gaming exporter runs one every 5 s) otherwise initialises and shuts down the whole card.
 
 set -euo pipefail
 
@@ -49,6 +53,31 @@ for h in ET.parse(sys.stdin).getroot().iter("hostdev"):
 
 ct_state() { incus list -f csv -c s "^$CT\$" 2>/dev/null | head -1; }
 
+# Stop every other running container that has $GPU as a gpu device. The interp container (hypervisor/interp)
+# takes the card from $CT for a session; ai-mode must not find it still holding the card.
+stop_card_sharers() {
+    local n
+    while read -r n; do
+        [[ -n $n && $n != "$CT" ]] || continue
+        incus config device show "$n" 2>/dev/null | grep -Eq "^ +pci: [\"']?${GPU}[\"']?\$" || continue
+        incus stop "$n" --timeout 90 || incus stop "$n" --force
+        say "container $n stopped (it had $GPU)"
+    done < <(incus list -f csv -c ns 2>/dev/null | awk -F, '$2 == "RUNNING" {print $1}' || true)
+}
+
+# Persistence mode keeps the card initialised while nothing has it open. Without it, an idle card (no model
+# loaded) is initialised and shut down again by every nvidia-smi poll: about a third of a core in the
+# driver's kernel thread and a kernel log line each time, measured 2026-12-08, with audio dropouts on the host.
+# Not fatal: the session works without it.
+keep_card_initialised() {
+    if nvidia-smi --id="$GPU" --persistence-mode=1 >/dev/null 2>&1 \
+        && [[ $(nvidia-smi --id="$GPU" --query-gpu=persistence_mode --format=csv,noheader 2>/dev/null) == Enabled ]]; then
+        say "$GPU: persistence mode on"
+    else
+        say "warning: could not turn on persistence mode for $GPU; an idle card will be re-initialised by every nvidia-smi poll"
+    fi
+}
+
 # bind_to DRIVER: set the override, then let the PCI core probe the device.
 bind_to() {
     printf '%s\n' "$1" >"$DEV/driver_override"
@@ -79,6 +108,7 @@ cmd_start() {
     # Creates /dev/nvidiactl, /dev/nvidia0 and the nvidia-uvm nodes the container gets.
     nvidia-smi --query-gpu=pci.bus_id,name --format=csv,noheader >/dev/null || die "nvidia-smi fails on the host"
     nvidia-modprobe -u -c=0 || die "could not create the nvidia-uvm device nodes"
+    keep_card_initialised
     # A proxy device that listens outside loopback (inference-setup.sh, step gateway) is only safe behind its
     # nft guard. Without the table, anything that can reach the bridge address could reach the API.
     local wide
@@ -99,10 +129,12 @@ cmd_stop() {
     case $(ct_state) in
         RUNNING) incus stop "$CT" --timeout 90 || incus stop "$CT" --force; say "container $CT stopped" ;;
     esac
+    stop_card_sharers
     d=$(driver)
     if [[ $d == nvidia ]]; then
         apps=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | tr '\n' ';' || true)
         [[ -z $apps ]] || die "processes still use the card ($apps); stop them, then run: sudo $0 stop"
+        nvidia-smi --id="$GPU" --persistence-mode=0 >/dev/null 2>&1 || true   # let the driver release the card
         say "$GPU: nvidia -> vfio-pci"
         timeout "$UNBIND_TIMEOUT" sh -c 'printf "%s\n" "$1" >"$2"' sh "$GPU" "$SYS/bus/pci/drivers/nvidia/unbind" \
             || die "unbinding $GPU from nvidia did not finish in ${UNBIND_TIMEOUT}s. Do not start Walter with GPU1; reboot the host (vfio-pci claims both cards at boot)."
