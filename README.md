@@ -1,6 +1,6 @@
-# 343 Guilty Spark
+Walter || Andy
 
-> "I am the Monitor of Installation 04. I am 343 Guilty Spark."
+> "When one note is off, it eventually destroys the whole symphony"
 
 A self-hosted LLM stack: two RTX 3090s at home, a thin edge in the cloud, and one OpenAI- and Anthropic-compatible gateway that every coding agent and chat user goes through.
 
