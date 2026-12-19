@@ -48,6 +48,13 @@ MAX_SSE = int(os.environ.get("MAX_SSE_CLIENTS", "64"))
 # The default comes from site.env at render time; an unrendered placeholder parses as "no expectation".
 GPU_EXPECTED_WIDTH = os.environ.get("TELEMETRY_GPU_EXPECTED_WIDTH", "${TELEMETRY_GPU_EXPECTED_WIDTH}")
 HEARTBEAT_S = 15
+# Live tok/s: llama-server's token counters (and so every llamacpp:tokens_predicted_total rate) only move when
+# a request FINISHES, so a long generation reads 0 and then spikes. Each running model's /slots is polled with
+# /running instead; next_token.n_decoded moves while a request generates.
+LIVE_WINDOW_S = float(os.environ.get("LIVE_TPS_WINDOW", "10"))  # smoothing window of the live rate
+SLOTS_TIMEOUT_S = 1.5
+# llama-swap binds every model to loopback; anything else in /running's proxy field is never fetched
+LOOPBACK_PROXY_RE = re.compile(r"^http://127\.0\.0\.1:([0-9]{2,5})$")
 STATIC = Path(__file__).parent / "static"
 
 # model id -> alias, GPU placement (fallback when the model isn't running and we can't parse --gpus)
@@ -207,12 +214,91 @@ def _r(v, nd=2):
     return None if v is None else round(v, nd)
 
 
+class LiveTps:
+    """Tokens generated per second, from successive /slots polls of the running llama-servers.
+
+    Per (model, slot) it keeps the last (id_task, n_decoded). The same task adds the increase; a new task adds
+    its n_decoded (a request that began, or began and ended, since the last poll). The first sight of a slot
+    adds nothing: its count predates us. A request shorter than one poll that is replaced by another before
+    the next poll is missed; nothing is ever counted twice. `total` is a monotonic counter per model."""
+
+    def __init__(self, window_s: float = 10.0) -> None:
+        self.window_s = window_s
+        self.slots: dict = {}  # (model, slot id) -> (id_task, n_decoded)
+        self.total: dict = {}  # model -> tokens counted so far
+        self.samples: dict = {}  # model -> [(t, total), ...] within the window
+        self._gone = 0  # tokens of models that were forgotten
+
+    @staticmethod
+    def _slot(s) -> tuple | None:
+        if not isinstance(s, dict):
+            return None
+        nt = s.get("next_token")
+        if isinstance(nt, list):  # llama-server reports it as a one-element list
+            nt = nt[0] if nt else None
+        n = nt.get("n_decoded") if isinstance(nt, dict) else None
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return None
+        return s.get("id"), s.get("id_task"), n
+
+    def observe(self, model: str, slots, t: float) -> None:
+        """Feed one /slots answer (a list) for a model at monotonic time t."""
+        add = 0
+        for raw in slots if isinstance(slots, list) else []:
+            p = self._slot(raw)
+            if p is None:
+                continue
+            sid, task, n = p
+            prev = self.slots.get((model, sid))
+            if prev is None:
+                pass
+            elif prev[0] != task:
+                add += n
+            elif n > prev[1]:
+                add += n - prev[1]
+            self.slots[(model, sid)] = (task, n)
+        tot = self.total.get(model, 0) + add
+        self.total[model] = tot
+        sm = self.samples.setdefault(model, [])
+        sm.append((t, tot))
+        while len(sm) > 2 and sm[1][0] <= t - self.window_s:
+            sm.pop(0)
+
+    def forget(self, keep) -> None:
+        """Drop models that are no longer running (a reload restarts their slot counters)."""
+        keep = set(keep)
+        for m in [m for m in self.total if m not in keep]:
+            self._gone += self.total.pop(m, 0)
+            self.samples.pop(m, None)
+        for k in [k for k in self.slots if k[0] not in keep]:
+            self.slots.pop(k, None)
+
+    def rate(self, model: str) -> float | None:
+        """tok/s over the window; None until a model has two samples."""
+        sm = self.samples.get(model) or []
+        if len(sm) < 2 or sm[-1][0] <= sm[0][0]:
+            return None
+        return (sm[-1][1] - sm[0][1]) / (sm[-1][0] - sm[0][0])
+
+    def rates(self) -> dict:
+        return {m: r for m in self.total if (r := self.rate(m)) is not None}
+
+    def tokens(self) -> int:
+        """Tokens counted over every model ever seen (monotonic; forget() does not lower it)."""
+        return self._gone + sum(self.total.values())
+
+
 class Collector:
     def __init__(self) -> None:
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0))
         self.fast: dict = {}
         self.slow: dict = {}
         self.running: list = []
+        self.proxies: dict = {}  # model id -> loopback base URL (internal; never in a snapshot)
+        self.live = LiveTps(LIVE_WINDOW_S)
+        self.live_ok = False  # the last cycle read /slots of at least one model, or nothing is running
+        self.tps_hist: list = []  # [[unix ts, tok/s], ...] measured here, one point per HIST_STEP
+        self._tps_mark: tuple | None = None  # (monotonic t, token total) at the last history point
         self.sources: dict = {
             "prometheus": {"ok": False, "error": "starting"},
             "llama_swap": {"ok": False, "error": "starting"},
@@ -279,6 +365,11 @@ class Collector:
             for s in r:
                 key = n if n != "gpu_util" else f"gpu{s['metric'].get('gpu', '?')}"
                 series[key] = [[int(float(t)), _r(_num(v), 2)] for t, v in s["values"]]
+        # tok/s: Prometheus only for the time before this process measured it (its rate is 0 during a
+        # generation and a spike at its end); our own points after that
+        if self.tps_hist:
+            first = self.tps_hist[0][0]
+            series["tps"] = [p for p in series.get("tps", []) if p[0] < first] + [list(p) for p in self.tps_hist]
         self.history = {"window_s": HIST_WINDOW, "step_s": HIST_STEP, "series": series}
         self.history_bytes = json.dumps(self.history, separators=(",", ":")).encode()
 
@@ -310,7 +401,7 @@ class Collector:
             r = await self.client.get(f"{LLAMA_SWAP}/running", headers={"Authorization": f"Bearer {key}"})
             del key
             r.raise_for_status()
-            running = []
+            running, proxies = [], {}
             for m in r.json().get("running", []):
                 mid = str(m.get("model", ""))
                 gpus = STATIC_GPUS.get(mid, [])
@@ -319,10 +410,47 @@ class Collector:
                     gpus = [int(x) for x in mm.group(1).split(",") if x.isdigit()]
                 # only pass through safe, non-secret fields (never cmd/proxy)
                 running.append({"id": mid, "state": str(m.get("state", "?"))[:32], "gpus": gpus, "ttl": m.get("ttl")})
-            self.running = running
+                if mid and m.get("state") == "ready" and LOOPBACK_PROXY_RE.match(str(m.get("proxy", ""))):
+                    proxies[mid] = str(m["proxy"])
+            self.running, self.proxies = running, proxies
             self.sources["llama_swap"] = {"ok": True}
         except Exception as e:  # noqa: BLE001
             self.sources["llama_swap"] = {"ok": False, "error": type(e).__name__}
+            self.proxies = {}
+
+    async def refresh_live(self) -> None:
+        """Poll /slots of every ready model (directly on loopback: this can never make llama-swap load one)."""
+        ids = list(self.proxies)
+
+        async def one(mid: str):
+            r = await self.client.get(f"{self.proxies[mid]}/slots", timeout=SLOTS_TIMEOUT_S)
+            r.raise_for_status()
+            return r.json()
+
+        res = await asyncio.gather(*(one(m) for m in ids), return_exceptions=True)
+        now, ok = time.monotonic(), 0
+        self.live.forget(ids)
+        for mid, r in zip(ids, res):
+            if isinstance(r, Exception):
+                log.debug("slots %s failed: %s", mid, type(r).__name__)
+                continue
+            self.live.observe(mid, r, now)
+            ok += 1
+        self.live_ok = ok > 0 or (not ids and self.sources["llama_swap"].get("ok", False))
+        # history point: tokens counted since the last point over the time since it (exact, not a sampled rate)
+        tok = self.live.tokens()
+        if self._tps_mark is None or not self.live_ok:
+            self._tps_mark = (now, tok)
+        elif now - self._tps_mark[0] >= HIST_STEP:
+            self.tps_hist.append([int(time.time()), _r((tok - self._tps_mark[1]) / (now - self._tps_mark[0]), 2)])
+            self._tps_mark = (now, tok)
+            cut = time.time() - HIST_WINDOW - HIST_STEP
+            while self.tps_hist and self.tps_hist[0][0] < cut:
+                self.tps_hist.pop(0)
+
+    def live_total(self) -> float | None:
+        """Sum of the live per-model rates; None when /slots gave nothing (the Prometheus rate is used then)."""
+        return sum(self.live.rates().values()) if self.live_ok else None
 
     # ---------------- backup marker (written by the root sidecar) ----------------
     def refresh_backup(self) -> None:
@@ -390,6 +518,8 @@ class Collector:
             f.get("m_gen_rate"), "model"
         )
         calls = by(f.get("m_decode_calls"), "model")
+        live = self.live.rates()
+        live_total = self.live_total()
         proc, dfr, last = by(f.get("m_processing"), "model"), by(f.get("m_deferred"), "model"), by(
             f.get("m_last_decode_tps"), "model"
         )
@@ -409,6 +539,7 @@ class Collector:
                     "prompt_tps": _r(pre.get(mid), 1),
                     "gen_rate": _r(gen.get(mid), 2),
                     "decode_calls_s": _r(calls.get(mid), 1) if r_ else None,
+                    "live_tps": _r(live.get(mid), 1) if r_ else None,
                     "last_decode_tps": _r(last.get(mid), 1) if r_ else None,
                     "processing": proc.get(mid) if r_ else None,
                     "deferred": dfr.get(mid) if r_ else None,
@@ -534,7 +665,7 @@ class Collector:
                 **{f"gpu{g['index']}": g["util"] for g in gpus},
                 "gpu_gaming": hypervisor["gpu"]["util"] if hypervisor["gpu"] else None,
                 "rpm": gateway["rpm"],
-                "tps": _r(scalar(f.get("tps_total")), 2),
+                "tps": _r(live_total, 2) if live_total is not None else _r(scalar(f.get("tps_total")), 2),
                 "cpu": host["cpu_pct"],
             },
         }
@@ -568,6 +699,7 @@ class Collector:
                     self.refresh_alerts() if do_slow else nothing(),
                     return_exceptions=True,
                 )
+                await self.refresh_live()
                 if do_fast and isinstance(res[1], dict):
                     self.fast, last_fast = res[1], now
                 if do_slow:

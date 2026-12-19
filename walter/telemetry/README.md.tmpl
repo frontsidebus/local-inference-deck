@@ -28,6 +28,13 @@ They need starlette, httpx and uvicorn installed locally; otherwise they are ski
 - One collector loop. llama-swap `/running` is polled every 2 s, the fast PromQL set every 4 s (Prometheus scrapes every 15 s, the `hypervisor` job every 5 s),
   the slow set (latency, 1 h totals, per-key today, probes, up, alerts) every 15 s, and range queries every 30 s.
   The JSON is serialised once per cycle and every HTTP/SSE client gets the same bytes, so N viewers add no Prometheus load.
+- Live tok/s. llama-server's token counters (`llamacpp:tokens_predicted_total`) only move when a request finishes, so a
+  Prometheus rate reads 0 during a long generation and spikes at its end. With `/running`, the collector also reads `/slots`
+  of every ready model, directly on its loopback port (taken from `/running`, used only if it is `http://127.0.0.1:<port>`;
+  a direct read can never make llama-swap load a model). `next_token.n_decoded` moves while a request generates: the
+  increase per poll is the token count (`LiveTps`). It feeds the headline tok/s, the per-model live figure next to
+  "processing", and the tok/s graph: one point per `HISTORY_STEP`, kept in memory, with Prometheus filling only the time
+  before the process started. If `/slots` cannot be read, the headline falls back to the Prometheus rate.
 - Host networking is used because Prometheus listens only on 127.0.0.1:9090 (host network). There is no monitoring docker
   network to join. The app binds ${BACKEND_WG_IP}:3200 itself (IP_FREEBIND, so it starts even before wg0 is up).
 - `backup-status` (alpine, root without capabilities, no network, read-only) reads `${MODELS_DIR}/backups/LAST_OK` every 60 s
