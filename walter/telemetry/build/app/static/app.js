@@ -558,9 +558,10 @@
         el("td", { class: "r" },
           decode != null ? fmt.n1(decode) : "—"),
         el("td", { class: "r", text: m.prompt_tps != null ? fmt.n1(m.prompt_tps) : "—" }),
-        el("td", { class: "r", title: busy && m.decode_calls_s ? "live llama-server decode steps per second (token counters only update when a request finishes)" : null },
+        el("td", { class: "r", title: busy && m.live_tps != null ? "tokens per second being generated right now (from the model server's slots, over the last few seconds)" : busy && m.decode_calls_s ? "live llama-server decode steps per second (token counters only update when a request finishes)" : null },
           loaded ? el("span", { class: busy ? "busy" : "muted" }, `${m.processing ?? 0}${m.deferred ? " +" + m.deferred : ""}`,
-            busy && m.decode_calls_s ? el("span", { class: "sts", text: ` · ${fmt.n1(m.decode_calls_s)} st/s` }) : null) : "—"));
+            busy && m.live_tps != null ? el("span", { class: "sts", text: ` · ${fmt.n1(m.live_tps)} tok/s` })
+              : busy && m.decode_calls_s ? el("span", { class: "sts", text: ` · ${fmt.n1(m.decode_calls_s)} st/s` }) : null) : "—"));
     });
     if (!rows.length) rows.push(el("tr", { class: "empty-row" }, el("td", { colspan: 6, text: "no models reported" })));
     return rows;
