@@ -45,6 +45,7 @@ ai-mode   -> gaming-nat stops  -> hook: wg-gaming down
 - The instance and its public IPv4 address: roughly 16 USD a month in `us-east-1` with the defaults (`t4g.micro` or `t4g.nano` is less).
 - **Data transfer out is billed per GB** beyond the account's monthly free allowance (100 GB at the time of writing). Everything the guest uploads counts, and so does everything it **downloads**, because the instance sends it on to you: a 100 GB game download through the tunnel is 100 GB of transfer out. For a big download, see [Large downloads](#large-downloads).
 - The instance type's baseline bandwidth caps sustained throughput (`variables.tf`).
+- **`./usage.sh`** shows what the exit has sent this month, day by day, and what that costs at the list rate (`./usage.sh 2026-12` for another month). It reads the instance's CloudWatch metric and changes nothing.
 
 ## Deploy
 
