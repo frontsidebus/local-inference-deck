@@ -298,7 +298,7 @@ def test_render_refuses_a_base_without_a_matrix(base):
     with pytest.raises(R.RegistryError, match="matrix"):
         R.render(no_matrix, reg(entry(enabled=True)))
     with pytest.raises(R.RegistryError, match="GPU0"):
-        R.render(base.replace("c: qwen3.8-27b", "c: qwen3-coder-next"), reg(entry(enabled=True)))
+        R.render(base.replace("c: muse-glimmer-1.5-30b", "c: qwen3-coder-next"), reg(entry(enabled=True)))
 
 
 def test_render_refuses_set_name_collisions(base):

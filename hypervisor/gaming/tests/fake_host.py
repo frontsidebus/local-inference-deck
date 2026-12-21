@@ -14,7 +14,7 @@ from pathlib import Path
 GPU0 = ("0000:02:00.0", "0000:02:00.1")
 GPU1 = ("0000:03:00.0", "0000:03:00.1")
 GUEST = {GPU0[0]: "05:00.0", GPU0[1]: "06:00.0", GPU1[0]: "09:00.0", GPU1[1]: "0a:00.0"}   # guest bus:slot.fn
-CODER, CODER_FAST = "qwen3.8-27b", "qwen3.6-35b-a3b"
+CODER, CODER_FAST = "muse-glimmer-1.5-30b", "qwen3.6-35b-a3b"
 INF_UNIT = "inference-gpu.service"
 JUDGE = ["judge-review.path", "judge-review.timer", "judge-runaway-watch.service"]
 

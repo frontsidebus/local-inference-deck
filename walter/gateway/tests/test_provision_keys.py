@@ -220,7 +220,7 @@ def litellm_key_allows(model, key_models):
         "*" in p and re.match("^" + p.replace("*", ".*") + "$", model) for p in key_models)
 
 
-@pytest.mark.parametrize("model", ["coder", "flash", "local/qwen3.8-flash-next", "local/qwen3.8-27b",
+@pytest.mark.parametrize("model", ["coder", "flash", "local/qwen3.8-flash-next", "local/muse-glimmer-1.5-30b",
                                    "claude-sonnet-4-5-20250929", "claude-haiku-4-5"])
 def test_harness_models_still_reachable(pk, model):
     for name in ("claude-code", "hermes", "codex", "opencode"):
@@ -257,7 +257,7 @@ def test_webui_lab_key_cannot_be_a_lab_alias(tmp_path):
 
 def test_lab_model_ids_from_llama_swap_config(pk, tmp_path):
     cfg = tmp_path / "config.yaml"
-    cfg.write_text('models:\n  "qwen3.8-27b":\n    cmd: x\n  lab-glm-5.3-flash:\n    cmd: |\n      lab-not-a-key:\n'
+    cfg.write_text('models:\n  "muse-glimmer-1.5-30b":\n    cmd: x\n  lab-glm-5.3-flash:\n    cmd: |\n      lab-not-a-key:\n'
                    '  "lab-nemotron-bolt-abl":\n    name: y\n  "lab-qwen38-flash-abl":   # generated\n'
                    'routing:\n  lab-gpu-pairs: "c"\n  "lab-nemotron-bolt-abl":\n')
     assert pk.lab_model_ids(str(cfg)) == ["local/lab-glm-5.3-flash", "local/lab-nemotron-bolt-abl",

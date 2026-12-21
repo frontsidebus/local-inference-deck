@@ -2,8 +2,8 @@
   "models": [
     {
       "slug": "coder",
-      "display_name": "coder (Qwen3.8-27B)",
-      "description": "Spark gateway: Qwen3.8-27B dense, 128K ctx, reasoning",
+      "display_name": "coder (Muse Glimmer 1.5 30B)",
+      "description": "Spark gateway: Muse Glimmer 1.5 30B dense, 128K ctx, reasoning, image input",
       "default_reasoning_level": null,
       "supported_reasoning_levels": [],
       "shell_type": "shell_command",
@@ -44,7 +44,8 @@
       "effective_context_window_percent": 90,
       "experimental_supported_tools": [],
       "input_modalities": [
-        "text"
+        "text",
+        "image"
       ],
       "supports_search_tool": false,
       "supports_experimental_context": false,

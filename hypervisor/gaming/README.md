@@ -17,7 +17,7 @@ All three read their site values from `~/.config/deck/site.env` (keys below). No
 | Walter's GPUs | GPU0 and GPU1 | GPU0 only |
 | Walter's RAM | `WALTER_MEM_GIB` (80) | `WALTER_SPLIT_MEM_GIB` (64) |
 | Walter's CPUs | all, unpinned | pinned to `GAMING_HOST_CPUS` |
-| Models | everything (`coder` on CUDA 0, `coder-fast` on CUDA 1, split models across both) | `coder` only. A `coder-fast` request fails; a two-GPU model (`big`, `vision`, `hermes`, ...) unloads `coder` and then fails, and the next `coder` request reloads it (~20 s) |
+| Models | everything (`coder` on CUDA 0, `coder-fast` on CUDA 1, split models across both) | `coder` only. A `coder-fast` request fails; a two-GPU model (`big`, `hermes`, ...) unloads `coder` and then fails, and the next `coder` request reloads it (~20 s) |
 | Agent judge | running | paused (`judge-review.path/.timer`, `judge-runaway-watch`) |
 | Gaming VM | off | on GPU1, 24 GiB, `GAMING_GUEST_CPUS` (pinned, the host and Walter stay off them) |
 

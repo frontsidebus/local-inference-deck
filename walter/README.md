@@ -73,7 +73,7 @@ Templates of installed docs (`*.md.tmpl`) render to the host copy of the doc.
 
 - Fresh Ubuntu 24.04 VM, two NVIDIA GPUs passed through (live: 2x RTX 3090, 16 vCPU, 80 GiB RAM).
   Single-GPU models are pinned by index in `config.yaml.tmpl`. Live, both GPUs are PCIe Gen4 x8 on CPU root
-  ports. If one link is slower, make it GPU1. Tensor split (hermes, vision) needs a reasonably fast link on both GPUs.
+  ports. If one link is slower, make it GPU1. Tensor split (hermes) needs a reasonably fast link on both GPUs.
 - A second disk for models and backups (live: a raw NVMe given to the VM as `virtio-models-990pro`).
   Format it once, by stable path, and put its UUID in `site.env`:
   ```bash
@@ -376,7 +376,7 @@ is full. One such request to `coder` ran for 21 minutes to 131072 tokens. Two la
 
 | layer | where | what it does |
 |---|---|---|
-| gateway (per request) | `gateway/hooks/spark_hooks.py`, `cap_output()` | A request with no output limit (or a non-positive or non-integer one) gets `max_tokens` (chat, text completion, `/v1/messages`) or `max_output_tokens` (`/v1/responses`) = 16384. A limit above the model's maximum is clamped to it; a smaller limit passes unchanged. Maxima: `coder`, `coder-fast`, `big` 32768; `vision`, `hermes` 16384; `claude-*` as `coder`; `local/<id>` as that ID's alias, unknown IDs 16384. The LiteLLM log shows `spark_hooks: output cap ...` for every change. `SPARK_DEFAULT_MAX_OUTPUT` (env of the litellm service) overrides the default. |
+| gateway (per request) | `gateway/hooks/spark_hooks.py`, `cap_output()` | A request with no output limit (or a non-positive or non-integer one) gets `max_tokens` (chat, text completion, `/v1/messages`) or `max_output_tokens` (`/v1/responses`) = 16384. A limit above the model's maximum is clamped to it; a smaller limit passes unchanged. Maxima: `coder`, `vision`, `coder-fast`, `big` 32768; `hermes` 16384; `claude-*` as `coder`; `local/<id>` as that ID's alias, unknown IDs 16384. The LiteLLM log shows `spark_hooks: output cap ...` for every change. `SPARK_DEFAULT_MAX_OUTPUT` (env of the litellm service) overrides the default. |
 | llama-server (backstop) | `llama-swap/config.yaml.tmpl`, `-n <N>` in every model's `cmd` | Same maxima as the gateway. Covers anything that reaches llama-swap without a limit (direct calls from Walter, a hook failure). **`-n` is only a default**: on build 11277 a request that asks for more than `-n` still gets more (tested with `-n 8` and `max_tokens 20` → 20 tokens). The clamp therefore has to stay in the gateway. |
 
 The three places that hold the maxima (`model_info.max_tokens` in `litellm.yaml`, `-n` in the llama-swap
@@ -386,7 +386,7 @@ config, `MODEL_MAX_OUTPUT` in the hook) are checked against each other by
 Check on the host (`/slots` shows the `n_predict` of the slot's **last** task; a fresh slot has none):
 ```bash
 docker ps --filter label=llama-swap=1 --format '{{.Names}} {{.Ports}}'         # per-model ports
-docker inspect qwen3.8-27b --format '{{join .Args " "}}' | grep -o -- '-n [0-9]*'  # backstop flag
+docker inspect muse-glimmer-1.5-30b --format '{{join .Args " "}}' | grep -o -- '-n [0-9]*'  # backstop flag
 curl -s 127.0.0.1:<port>/slots | jq '.[].params.n_predict'   # 16384 after a gateway request without a limit
 sudo docker logs --since 10m gateway-litellm-1 2>&1 | grep 'output cap'
 ```
@@ -479,7 +479,7 @@ hardened flash command.
 ### Verify after deploy
 
 ```bash
-C=qwen3.8-27b                                    # coder; repeat for qwen3.6-35b-a3b, and load vision/hermes/flash once
+C=muse-glimmer-1.5-30b                           # coder and vision; repeat for qwen3.6-35b-a3b, and load hermes/flash once
 sudo docker exec $C id -u                                                   # 10010, not 0
 sudo docker exec $C sh -c 'ls /models; test -e /models/backups && echo EXPOSED || echo "no backups"'   # gguf / no backups
 sudo docker exec $C sh -c 'touch /x 2>/dev/null && echo WRITABLE || echo read-only'                   # read-only
@@ -491,8 +491,8 @@ curl -s http://${BACKEND_WG_IP}:4000/v1/chat/completions -H "Authorization: Bear
   -d '{"model":"coder","max_tokens":64,"messages":[{"role":"user","content":"Say OK."}]}' | jq -r '.choices[0].message'; unset K
 ```
 
-Also load `vision` (an image request) and `hermes` once: they use tensor split, and NCCL's shared-memory path is
-the part most likely to notice the non-root user. Load `flash` and watch `sudo docker stats --no-stream` for its
+Also send `vision` an image request (it runs on the coder container: this checks the projector) and load `hermes`
+once: it uses tensor split, and NCCL's shared-memory path is the part most likely to notice the non-root user. Load `flash` and watch `sudo docker stats --no-stream` for its
 memory against the 64g cap. If a model fails to start, `journalctl -u llama-swap -n 100` shows the docker error.
 
 ## Verify
@@ -524,7 +524,7 @@ cat /var/lib/spark-offsite/LAST_OK; journalctl -u spark-offsite -n 20   # offsit
 | `render: refusing to render .../<file>.tmpl with missing values` | a site variable that file needs is empty: `scripts/render.sh -e site.env --check walter/<component>` lists them |
 | `<VAR> is empty in site.env` / `set <VAR> in site.env` | fill it in `site.env` (`site.env.example` documents each one) |
 | models load CPU-only, or llama-swap fails right after boot | `sudo systemctl restart nvidia-persistenced llama-swap`; check `nvidia-smi` |
-| a split model (`vision`, `hermes`) crashes at load with `ncclGroupEnd()` / "unhandled system error" | the container lacks `--shm-size 2g`: the `${tp}` macro must be in its `cmd` ([BENCHMARKS](llama-swap/BENCHMARKS.md)) |
+| the tensor-split model (`hermes`) crashes at load with `ncclGroupEnd()` / "unhandled system error" | the container lacks `--shm-size 2g`: the `${tp}` macro must be in its `cmd` ([BENCHMARKS](llama-swap/BENCHMARKS.md)) |
 | `nvidia-smi` shows a link narrower than x8 or a GPU is missing | hypervisor side: [hypervisor/README.md](../hypervisor/README.md#troubleshooting) |
 | one stack unhealthy | `sudo docker compose -f /srv/<stack>/compose.yaml ps` and `logs`; the component READMEs have their own tables |
 | no fresh backup / offsite | `journalctl -u spark-backup -u spark-offsite -n 50`, `cat ${MODELS_DIR}/backups/LAST_OK /var/lib/spark-offsite/LAST_OK` |
@@ -566,7 +566,7 @@ cat /var/lib/spark-offsite/LAST_OK; journalctl -u spark-offsite -n 20   # offsit
   `POCKETID_PORT`, `LITELLM_PORT` and `TELEMETRY_PORT` must keep their defaults, or you must edit
   the walter compose files, firewall scripts and probe lists to match.
 - **GPU indices** `device=0` / `device=1` and the matrix in `config.yaml.tmpl` assume two ~24 GB GPUs. Tensor split
-  (`hermes`, `vision`) assumes both are on fast links (live: Gen4 x8 each) and needs `--shm-size 2g` on the container.
+  (`hermes`) assumes both are on fast links (live: Gen4 x8 each) and needs `--shm-size 2g` on the container.
 - **Docker group IDs.** Grafana runs as uid 472, the llama-swap SD sidecar as 65534, and telemetry
   as 10001. The secret copies are owned accordingly.
 - The interface names `wg0` and `BACKEND_LAN_IF` are used in `docker-user-rules.sh` and in the

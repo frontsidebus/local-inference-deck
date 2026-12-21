@@ -2,7 +2,8 @@
 # Each model is a llama-server container (image pinned by digest), bound to 127.0.0.1 only.
 # Model IDs are the concrete model; aliases (coder, coder-fast, big, vision) are the stable names harnesses use.
 # GPU0 and GPU1 are both PCIe Gen4 x8 on CPU root ports (x8/x8 bifurcation riser). Single-GPU models are
-# pinned (-sm none). big splits by layer; hermes and vision use tensor split (see the notes above those entries).
+# pinned (-sm none). big splits by layer; hermes uses tensor split (see the note above its entry). vision is an
+# alias of the coder model (Muse Glimmer 1.5 has a vision projector), so image chats stay on GPU0.
 
 healthCheckTimeout: 600        # generous: the slowest load (big, cold page cache) is about 20 s, disk-bound
 logLevel: info
@@ -29,6 +30,9 @@ macros:
   # expert counts, which load from llama.cpp PR #30520 (merged 2026-10-15) on; 11277 and 11459 refuse them
   # (check_tensor_dims). Measured 2026-10-20: Bolt 74B-A9B 24GB on GPU1, 21.2 GiB at 32K, ~87 t/s.
   "image-lab": "ghcr.io/ggml-org/llama.cpp:server-cuda-b11749@sha256:31b39eacce2bab5fde9286ec3980ed5548a3987644e94da0d0c2092f93313538"
+  # build 13537 (2026-12-20), used only by muse-glimmer-1.5-30b (coder, vision): the first pinned build with llama.cpp
+  # PR #35153 ("Glimmer 1.5 vision and video", merged 2026-12-18) and #35195. Not in the lab registry's IMAGES.
+  "image-glimmer": "ghcr.io/ggml-org/llama.cpp:server-cuda-b13537@sha256:d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3"
   # spark-docker-run.sh waits for a same-named container (from a reload) to be gone, then execs docker run --name <id>
   # Hardened (walter/README.md "Model container hardening"; tests: walter/tests/test_llama_swap_config.py):
   #  - mounts ONLY ${MODELS_DIR}/gguf (read-only) at /models/gguf; never ${MODELS_DIR} itself, which holds backups/
@@ -57,7 +61,7 @@ macros:
   "common": "-a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui"
   # docker args for tensor split (-sm tensor): NCCL allreduce has no P2P between GeForce cards under vfio, so it
   # goes through host shared memory; Docker's default 64 MB /dev/shm crashes at the first allreduce
-  # ("unhandled system error ... ncclGroupEnd()"). Only the tensor-split models use it; ${run} is unchanged.
+  # ("unhandled system error ... ncclGroupEnd()"). Only the tensor-split model (hermes) uses it; ${run} is unchanged.
   "tp": "--shm-size 2g"
   # Project Maya (walter/maya/README.md): built on Walter's side from pinned sources, so a local tag, not a digest.
   # deploy.sh checks the tag is present. Bump the tag with walter/maya/Dockerfile.
@@ -66,23 +70,36 @@ macros:
   "stop": "docker rm -f ${MODEL_ID}"
 
 models:
-  "qwen3.8-27b":
-    name: "Qwen3.8 27B (GPU0)"
-    aliases: ["coder"]
+  # Muse Glimmer 1.5 30B (Meta, Apache-2.0; 2026-12-20): dense, 52 layers, attention [local, local, local, global]
+  # with a 2048-token sliding window (13 global layers), ~1.8B ViT-G/14 perception encoder (--mmproj), and a separate
+  # ~2.8B DFlash-2 drafter (-md, fully on the GPU with -ngld 999; llama-server resolves --spec-type draft-dflash to
+  # its 'draft-dflash2' implementation for it). Sampling is Meta's recommendation. It serves both coder and vision,
+  # so image chats no longer evict the coding pair. Measured 2026-12-20 on build 13537 (BENCHMARKS.md): ~12 s warm
+  # load, 21.2-21.3 GiB of 24 at -c 131072 with drafter and projector resident, decode 92-158 t/s. NOT yet measured:
+  # prompts beyond a few thousand tokens, VRAM near full context, the sec-evals upgrade gate. Video input needs
+  # ffmpeg in the image and is untested. reasoning_effort low|medium|high|xhigh is honoured (model default xhigh).
+  # Upstream, open on 2026-12-20: llama.cpp issue #35250 (Glimmer 1.5 sometimes emits broken tool_calls), PR #35283
+  # (token-aware parser), PR #35154 (hybrid SWA KV cache types, --cache-type-k-swa: not in b13537, not used).
+  "muse-glimmer-1.5-30b":
+    name: "Muse Glimmer 1.5 30B + vision (GPU0)"
+    aliases: ["coder", "vision"]
     cmd: |
-      ${run} ${mem} --gpus "\"device=0\"" ${image}
-      -m /models/gguf/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf
-      ${common} -c 131072 -n 32768 -sm none --spec-type draft-mtp --spec-draft-n-max 2
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0
+      ${run} ${mem} --gpus "\"device=0\"" ${image-glimmer}
+      -m /models/gguf/muse-glimmer-1.5-30b/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+      --mmproj /models/gguf/muse-glimmer-1.5-30b/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf --image-max-tokens 4096
+      ${common} -c 131072 -n 32768 -sm none
+      -md /models/gguf/muse-glimmer-1.5-30b/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999
+      --temp 1.0 --top-p 0.95 --top-k 64
     cmdStop: ${stop}
     proxy: http://127.0.0.1:${PORT}
     unloadTimeout: 30
-    capabilities: { in: [text], out: [text], tools: true, context: 131072 }
+    capabilities: { in: [text, image], out: [text], tools: true, context: 131072 }
 
   # --presence-penalty 1.5 is a default: a request's own presence_penalty overrides it (0 turns it off). Measured
   # 2026-10-05 (BENCHMARKS.md): thinking-mode code runaways (reasoning past 12288 tokens) 5/20 -> 1/20, tests passed
   # 14/20 -> 18/20; json_schema, the judge's json_object and digest curation unchanged. llama-server applies it only
-  # to the last 64 tokens (--repeat-last-n). coder stays at 0 (no measured benefit); big was not measured.
+  # to the last 64 tokens (--repeat-last-n). The coder of that time (Qwen3.8 27B) showed no benefit and the current
+  # coder sets none; big was not measured.
   "qwen3.6-35b-a3b":
     name: "Qwen3.6 35B-A3B (GPU1)"
     aliases: ["coder-fast"]
@@ -109,25 +126,6 @@ models:
     unloadTimeout: 30
     ttl: 1800
     capabilities: { in: [text], out: [text], tools: true, context: 131072 }
-
-  # Tensor split (EXPERIMENTAL in llama.cpp), measured 2026-10-05 on build 11277, Gen4 x8 + x8, vs -sm layer -ts 1,1:
-  #   decode +39 % (512-token prompt), +42 % (8k), +47 % (32k); image prompt 39.9 -> 52-55 t/s;
-  #   prompt processing +17 % at 512 tokens but -20 % at 8k and -22 % at 32k; VRAM and load time unchanged.
-  # Fallback to layer split: drop "${tp} " and replace "-sm tensor" with "-sm layer -ts 1,1".
-  "gemma-4-31b":
-    name: "Gemma 4 31B QAT + vision (GPU0+GPU1)"
-    aliases: ["vision"]
-    cmd: |
-      ${run} ${mem} ${tp} --gpus "\"device=0,1\"" ${image}
-      -m /models/gguf/gemma-4-31b-qat/gemma-4-31B-it-qat-UD-Q4_K_XL.gguf
-      --mmproj /models/gguf/gemma-4-31b-qat/mmproj-BF16.gguf
-      ${common} -c 131072 -n 16384 -sm tensor --ctx-checkpoints 8
-      --temp 1.0 --top-p 0.95 --top-k 64
-    cmdStop: ${stop}
-    proxy: http://127.0.0.1:${PORT}
-    unloadTimeout: 30
-    ttl: 1800
-    capabilities: { in: [text, image], out: [text], tools: true, context: 131072 }
 
   # Tensor split (EXPERIMENTAL in llama.cpp), measured 2026-10-05 on build 11277, Gen4 x8 + x8, vs -sm layer -ts 1,1:
   #   decode +47 % (512-token prompt), +53 % (8k), +63 % (32k), +67 % (60k);
@@ -228,10 +226,9 @@ routing:
     settings:
       matrix:
         vars:
-          c: qwen3.8-27b
+          c: muse-glimmer-1.5-30b
           f: qwen3.6-35b-a3b
           b: qwen3-coder-next
-          v: gemma-4-31b
           h: hermes-4.3-36b
           x: qwen3.8-flash-next
           m: lab-glm-5.3-flash
@@ -244,7 +241,6 @@ routing:
         sets:
           coding: "c & f"   # one per GPU, the default working pair
           big: "b"
-          vision: "v"
           hermes: "h"
           flash: "x"
           maya: "m"
@@ -252,6 +248,6 @@ routing:
 
 hooks:
   on_startup:
-    preload: ["qwen3.8-27b", "qwen3.6-35b-a3b"]
+    preload: ["muse-glimmer-1.5-30b", "qwen3.6-35b-a3b"]
 
 # Reloads are safe: tested 2026-10-01, both models come back via the startup preload (spark-docker-run.sh).

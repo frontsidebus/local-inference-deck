@@ -238,16 +238,16 @@ MODEL_MAX_OUTPUT = {
     "coder": 32768,
     "coder-fast": 32768,
     "big": 32768,
-    "vision": 16384,
+    "vision": 32768,
     "hermes": 16384,
     "flash": 32768,
 }
-# local/<llama-swap model ID> -> the alias that ID serves
+# local/<llama-swap model ID> -> the alias that ID serves (an ID with several aliases: its first, so
+# muse-glimmer-1.5-30b, which serves coder and vision, is listed as coder)
 LOCAL_ID_ALIAS = {
-    "qwen3.8-27b": "coder",
+    "muse-glimmer-1.5-30b": "coder",
     "qwen3.6-35b-a3b": "coder-fast",
     "qwen3-coder-next": "big",
-    "gemma-4-31b": "vision",
     "hermes-4.3-36b": "hermes",
     "qwen3.8-flash-next": "flash",
 }

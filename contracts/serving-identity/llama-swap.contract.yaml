@@ -1,7 +1,8 @@
 # C4 fixture template (owner: local-inference-deck): a small llama-swap config in the exact layout of
 # walter/llama-swap/config.yaml.tmpl, for the serving-identity vectors (vectors.json, generated from this file).
 # Consumers test their reader against a vendored copy (sec-evals: evals/tests/fixtures/llama-swap.contract.yaml).
-# Versioned by vectors.json (contract_version there). The "qwen3.8-27b" entry is the coder entry of the real template; the others exercise the parse: two aliases,
+# Versioned by vectors.json (contract_version there). The "muse-glimmer-1.5-30b" entry is the coder entry of the real
+# template (2.0, 2026-12-20: Muse Glimmer 1.5 30B replaced qwen3.8-27b and also serves vision); the others exercise the parse: two aliases,
 # a full -m path, nested macros, an unknown ${...} reference, no aliases and no name. No site values.
 healthCheckTimeout: 600
 startPort: 10001
@@ -9,6 +10,7 @@ startPort: 10001
 macros:
   "image": "ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:7149a45c80596644320de1d565db1b3b8e70b22c66fed612e69b73f6b1e0d746"
   # comment lines between macros are skipped
+  "image-glimmer": "ghcr.io/ggml-org/llama.cpp:server-cuda-b13537@sha256:d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3"
   "run": "/usr/local/sbin/spark-docker-run.sh ${MODEL_ID} --rm --init --label llama-swap=1 --runtime nvidia --network llama-net -p 127.0.0.1:${PORT}:8080 -v ${MODELS_DIR}/gguf:/models/gguf:ro"
   "mem": "--memory 32g --memory-swap 32g"
   "common": "-a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui"
@@ -18,18 +20,20 @@ macros:
   "stop": "docker rm -f ${MODEL_ID}"
 
 models:
-  "qwen3.8-27b":
-    name: "Qwen3.8 27B (GPU0)"
-    aliases: ["coder"]
+  "muse-glimmer-1.5-30b":
+    name: "Muse Glimmer 1.5 30B + vision (GPU0)"
+    aliases: ["coder", "vision"]
     cmd: |
-      ${run} ${mem} --gpus "\"device=0\"" ${image}
-      -m /models/gguf/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf
-      ${common} -c 131072 -n 32768 -sm none --spec-type draft-mtp --spec-draft-n-max 2
-      --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0
+      ${run} ${mem} --gpus "\"device=0\"" ${image-glimmer}
+      -m /models/gguf/muse-glimmer-1.5-30b/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+      --mmproj /models/gguf/muse-glimmer-1.5-30b/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf --image-max-tokens 4096
+      ${common} -c 131072 -n 32768 -sm none
+      -md /models/gguf/muse-glimmer-1.5-30b/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999
+      --temp 1.0 --top-p 0.95 --top-k 64
     cmdStop: ${stop}
     proxy: http://127.0.0.1:${PORT}
     unloadTimeout: 30
-    capabilities: { in: [text], out: [text], tools: true, context: 131072 }
+    capabilities: { in: [text, image], out: [text], tools: true, context: 131072 }
 
   # a comment between models
   "example-moe":

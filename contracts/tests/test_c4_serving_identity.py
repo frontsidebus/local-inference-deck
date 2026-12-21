@@ -25,7 +25,7 @@ AGENT = REPO / "walter" / "models" / "spark-model-agent"
 
 
 def test_vectors_are_versioned_and_generated_from_the_fixture():
-    assert VECTORS["contract"] == "serving-identity" and VECTORS["contract_version"].startswith("1.")
+    assert VECTORS["contract"] == "serving-identity" and VECTORS["contract_version"].startswith("2.")
     assert (SERVING / "vectors.json").read_text() == TOOL.gen_vectors(FIXTURE), \
         "stale: python3 contracts/tools/contracts.py vectors --write (and bump contract_version)"
 
