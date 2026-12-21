@@ -19,13 +19,13 @@ model is swapped on Walter:
 
 | Alias | Today | Context | Notes |
 |---|---|---|---|
-| `coder` | Qwen3.8-27B dense, reasoning | 131072 | default everywhere |
+| `coder` | Muse Glimmer 1.5 30B dense, reasoning, image input | 131072 | default everywhere |
 | `coder-fast` | Qwen3.6-35B-A3B MoE, reasoning | 131072 | small/background model; shares the GPUs with `coder` |
 | `big` | Qwen3-Coder-Next, no reasoning | 131072 | evicts the `coder` pair |
-| `vision` | Gemma 4 31B, image input | 131072 | evicts the `coder` pair |
+| `vision` | the same model as `coder` (Muse Glimmer 1.5 30B) | 131072 | kept as a stable name; does not evict anything |
 | `hermes` | Hermes 4.3 36B | 65536 | evicts the `coder` pair |
 
-Use `big`, `vision` and `hermes` sparingly when others share the box: loading any of
+Use `big` and `hermes` sparingly when others share the box: loading any of
 them unloads `coder` + `coder-fast` for everyone.
 
 ## Layout
@@ -210,7 +210,7 @@ fragment becomes the config and Hermes fills in defaults on first run.
 - `enabled_providers: ["spark"]` hides every other provider; `share: "disabled"`, `autoupdate: false`.
 - `model: spark/coder`; `small_model: spark/coder-fast` (session titles etc.).
 - Reasoning models use `interleaved.field = "reasoning_content"` (LiteLLM's field name).
-  All five aliases are defined; `vision` accepts image attachments.
+  All five aliases are defined; `coder` and `vision` (one model) accept image attachments.
 - Install/upgrade: `npm i -g opencode-ai --prefix ~/.local`.
 
 ## Cline (VS Code)

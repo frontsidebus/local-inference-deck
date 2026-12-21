@@ -15,13 +15,13 @@
       },
       "models": {
         "coder": {
-          "name": "coder (Qwen3.8-27B, reasoning)",
+          "name": "coder (Muse Glimmer 1.5 30B, reasoning, image input)",
           "tool_call": true,
           "reasoning": true,
           "interleaved": { "field": "reasoning_content" },
-          "attachment": false,
+          "attachment": true,
           "temperature": true,
-          "modalities": { "input": ["text"], "output": ["text"] },
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
           "limit": { "context": 131072, "output": 32768 }
         },
         "coder-fast": {
@@ -44,13 +44,14 @@
           "limit": { "context": 131072, "output": 32768 }
         },
         "vision": {
-          "name": "vision (Gemma 4 31B, image input)",
+          "name": "vision (same model as coder: Muse Glimmer 1.5 30B)",
           "tool_call": true,
-          "reasoning": false,
+          "reasoning": true,
+          "interleaved": { "field": "reasoning_content" },
           "attachment": true,
           "temperature": true,
           "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 131072, "output": 16384 }
+          "limit": { "context": 131072, "output": 32768 }
         },
         "hermes": {
           "name": "hermes (64K)",

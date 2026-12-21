@@ -220,8 +220,8 @@ enable refuses flagged + unreviewed). The heuristics are deliberately simple:
   until the next deploy (or `render --apply` on Walter).
 - `args <id>`: shows the entry's `extra_args`; `args <id> -- FLAG [VALUE]...` replaces them, `args <id> --clear`
   empties them. Validated against the whitelist before the registry is saved; served after the next deploy. A
-  model with its MTP head preserved in the GGUF (e.g. a Qwen3.8 27B fine-tune) gets native speculative decoding
-  like the core `qwen3.8-27b`: `args <id> -- --spec-type draft-mtp --spec-draft-n-max 2`.
+  model with its MTP head preserved in the GGUF (e.g. a Qwen3.8 27B fine-tune) gets native speculative decoding,
+  as the former core `qwen3.8-27b` did: `args <id> -- --spec-type draft-mtp --spec-draft-n-max 2`.
 - `render`: the diff; from the workstation it is dry only (deploy.sh applies).
 - `status`: paths, settings, whether config.yaml equals base + registry, lab models in `/running`.
 - `serving`: read-only. For each model in the live config.yaml: the cmd sha256, aliases and a few server flags

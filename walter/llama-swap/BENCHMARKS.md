@@ -1,5 +1,30 @@
 # Walter benchmarks
 
+## 2026-12-20: Muse Glimmer 1.5 30B for `coder` and `vision` (muse-glimmer-1.5-30b)
+
+Setup: llama.cpp b13537 (`${image-glimmer}`, pinned digest; the first pinned build with llama.cpp PR #35153 "Glimmer 1.5 vision and video" and #35195). Files from `meta-models/Muse-Glimmer-1.5-30B-GGUF` @ `916bf4e6737f6e99751310a7d4c569f21da516aa`, sha256 checked against HF LFS: `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`, `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`. The test ran on GPU1, which is the same hardware as GPU0, where the model is served. Flags as deployed: `${common}` (`-ctk/-ctv q8_0 -np 1 --fit off -ngl all --jinja`) `-c 131072 -n 32768 -sm none --mmproj … --image-max-tokens 4096 -md … --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999 --temp 1.0 --top-p 0.95 --top-k 64` (Meta's recommended sampling). llama-server logged that `draft-dflash` resolves to its `draft-dflash2` implementation for this drafter.
+
+| what | result |
+|---|---|
+| load, warm page cache | about 12 s |
+| VRAM at `-c 131072`, drafter and projector resident | 21.2–21.3 GiB of 24 |
+| decode with the DFlash drafter | 92–158 tok/s |
+| code generation, default reasoning effort (`xhigh`) | 128 tok/s |
+| code generation, `reasoning_effort: low` | 158 tok/s |
+| image description (shapes, colours, text all correct) | 92 tok/s |
+| prompt processing, short prompts | 450–1300 tok/s |
+| tool calls | 8/8 valid JSON, plus one tool round trip |
+| `response_format: json_object` | works |
+| `reasoning_effort` `low`, `medium`, `high`, `xhigh` | honoured (model default `xhigh`) |
+
+For comparison, Qwen3.8 27B with MTP (the previous `coder`, section below) decoded at about 74 tok/s.
+
+**Not yet measured:** prompts beyond a few thousand tokens, VRAM near full context, and the sec-evals upgrade gate. Video input (it needs ffmpeg in the image) is untested.
+
+Known upstream, open on this date: llama.cpp issue #35250 (Glimmer 1.5 sometimes emits broken `tool_calls`), PR #35283 (token-aware parser), PR #35154 (hybrid SWA KV cache types, `--cache-type-k-swa`; not in b13537, not used).
+
+Decision: `muse-glimmer-1.5-30b` replaces `qwen3.8-27b` behind `coder` and `gemma-4-31b` behind `vision` ([decisions.md §13](../../docs/decisions.md)).
+
 ## 2026-10-01: MTP speculative decoding for `coder` (qwen3.8-27b, GPU0)
 
 Setup: llama.cpp b11277 (pinned digest), Qwen3.8-27B-UD-Q4_K_XL with its embedded MTP head (`blk.64.nextn.*`, no separate draft GGUF needed). Flags: `-c 131072 -ctk/-ctv q8_0 -np 1 --fit off -ngl all -sm none`. Sampling is the server default (temp 0.6, top-p 0.95, top-k 20). Requests went straight to llama-swap `$BACKEND_WG_IP:8080` from Walter. Numbers are from `timings.predicted_per_second`. Thinking off: 3 prompts x 3 runs (mean). Thinking on: 1 run per prompt, capped at 4096 tokens. (Since 2026-10-03 the live config also passes `-n 32768`, an output backstop; it does not change speed, and every benchmark request set its own limit anyway.)

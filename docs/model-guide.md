@@ -2,6 +2,8 @@
 
 **Status:** provisional. These results are exploratory until the harness's confirmatory run and the human parser and answer-key audits are done (see the roadmap in the sec-evals repo, `docs/evals-roadmap.md`).
 
+> **2026-12-20: `coder` and `vision` are now Muse Glimmer 1.5 30B** (one model on GPU0). Every `coder` result in this guide was measured on Qwen3.8 27B and every `vision` result on Gemma 4 31B. None of it has been re-measured on Muse Glimmer: treat the `coder` and `vision` rows as evidence about the previous models until the shared subsets and the upgrade gate have been re-run. `vision` no longer evicts the coding pair.
+
 Default to **`coder`**. For batches of CVSS triage, don't use `coder` or `coder-fast`: **`flash`**, `hermes` and `vision` tie. Keep **`coder-fast`** for quick lookups. Check every CVSS score and CWE mapping against the source, whichever model you use.
 
 This guidance comes from the security eval runs of 2026-10-06 to 2026-10-09:

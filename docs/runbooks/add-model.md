@@ -5,7 +5,7 @@ The path is: GGUF on disk → llama-swap entry → matrix set → LiteLLM alias 
 ## 0. Will it fit?
 
 - **One GPU (24 GB):** weights + KV cache + compute buffers must fit with about 1–2 GB headroom. With `-ctk q8_0 -ctv q8_0`, KV is about half of f16. Every entry runs `--fit off`, so a model that does not fit fails at load instead of quietly shrinking its context. Both GPUs are on PCIe Gen4 x8 links, so either loads at 10–13 GB/s; cold loads are limited by the models disk, not the link.
-- **Both GPUs (48 GB):** start with `-sm layer -ts 1,1`. For a **dense** model, also benchmark `-sm tensor` (experimental in llama.cpp) with `--shm-size 2g` on the docker side, as `hermes` and `vision` do: it gave them +39–67 % decode at the cost of 12–22 % prompt processing on long prompts. It does nothing for a 3B-active MoE such as `big`. Without the larger `/dev/shm` the container crashes at the first allreduce. `-sm row` does not load at all on the pinned build ("does not support split buffers").
+- **Both GPUs (48 GB):** start with `-sm layer -ts 1,1`. For a **dense** model, also benchmark `-sm tensor` (experimental in llama.cpp) with `--shm-size 2g` on the docker side, as `hermes` does: it gave it +47–67 % decode at the cost of 12–23 % prompt processing on long prompts. It does nothing for a 3B-active MoE such as `big`. Without the larger `/dev/shm` the container crashes at the first allreduce. `-sm row` does not load at all on the pinned build ("does not support split buffers").
 - Ampere has no FP8. Use GGUF quants (Q4_K_M, UD-Q4_K_XL, IQ4_NL and so on).
 - The model's chat template must work with `--jinja` and tool calling, or harnesses will fail. Check the model card for llama.cpp support.
 
@@ -20,13 +20,14 @@ cd ${MODELS_DIR}/gguf/<model-id>
 sha256sum *.gguf
 ```
 
-Use a lowercase, version-specific `<model-id>` (e.g. `qwen3.8-27b`). It becomes the llama-swap model ID, the container name and the `local/<model-id>` name in LiteLLM.
+Use a lowercase, version-specific `<model-id>` (e.g. `muse-glimmer-1.5-30b`). It becomes the llama-swap model ID, the container name and the `local/<model-id>` name in LiteLLM.
 
 ## 2. Add the llama-swap entry
 
 Edit `walter/llama-swap/config.yaml.tmpl` (see [walter/](../../walter/README.md); deployed to `/etc/llama-swap/config.yaml`). Copy the closest existing entry and change:
 
-- `name`, `aliases` (only if it takes over an existing alias), the `-m` path and `--mmproj` if any;
+- `name`, `aliases` (only if it takes over an existing alias; one model may carry several, as `muse-glimmer-1.5-30b` carries `coder` and `vision`), the `-m` path and `--mmproj` if any;
+- the image macro, if the model needs a newer llama.cpp than `${image}` (`${image-glimmer}` is the example: add a macro pinned by digest, and move no other model to it);
 - `--gpus "\"device=N\""` and `-sm none` for one GPU, or `device=0,1` and `-sm layer -ts 1,1` for a split (or `${tp}` before `${image}` plus `-sm tensor`, see above);
 - `-c` (context), sampling defaults from the model card;
 - `capabilities` (`in`, `tools`, `context`);

@@ -1,6 +1,6 @@
 {
   "contract": "serving-identity",
-  "contract_version": "1.0",
+  "contract_version": "2.0",
   "generated_from": "contracts/serving-identity/llama-swap.contract.yaml (python3 contracts/tools/contracts.py vectors --write)",
   "flags": [
     "-c",
@@ -19,22 +19,22 @@
   ],
   "hash": "sha256 of the cmd text, UTF-8: the cmd block's lines stripped and joined with one space, then ${macro} references expanded (3 passes); unknown ${...} stay as written",
   "entries": {
-    "qwen3.8-27b": {
-      "name": "Qwen3.8 27B (GPU0)",
+    "muse-glimmer-1.5-30b": {
+      "name": "Muse Glimmer 1.5 30B + vision (GPU0)",
       "aliases": [
-        "coder"
+        "coder",
+        "vision"
       ],
-      "cmd": "/usr/local/sbin/spark-docker-run.sh ${MODEL_ID} --rm --init --label llama-swap=1 --runtime nvidia --network llama-net -p 127.0.0.1:${PORT}:8080 -v ${MODELS_DIR}/gguf:/models/gguf:ro --memory 32g --memory-swap 32g --gpus \"\\\"device=0\\\"\" ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:7149a45c80596644320de1d565db1b3b8e70b22c66fed612e69b73f6b1e0d746 -m /models/gguf/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf -a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui -c 131072 -n 32768 -sm none --spec-type draft-mtp --spec-draft-n-max 2 --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0",
-      "cmd_sha256": "e2fa13d4fb770b199aff8ac0c3994cf53098b03c2386a6b67653f64febedbc89",
+      "cmd": "/usr/local/sbin/spark-docker-run.sh ${MODEL_ID} --rm --init --label llama-swap=1 --runtime nvidia --network llama-net -p 127.0.0.1:${PORT}:8080 -v ${MODELS_DIR}/gguf:/models/gguf:ro --memory 32g --memory-swap 32g --gpus \"\\\"device=0\\\"\" ghcr.io/ggml-org/llama.cpp:server-cuda-b13537@sha256:d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3 -m /models/gguf/muse-glimmer-1.5-30b/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --mmproj /models/gguf/muse-glimmer-1.5-30b/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf --image-max-tokens 4096 -a ${MODEL_ID} --fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics --no-webui -c 131072 -n 32768 -sm none -md /models/gguf/muse-glimmer-1.5-30b/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999 --temp 1.0 --top-p 0.95 --top-k 64",
+      "cmd_sha256": "ddc7f0055e51adcfba5efe9535040d23ef26c021293224c654380eba0132fe3c",
       "server_flags": {
         "-c": "131072",
         "-n": "32768",
         "-sm": "none",
-        "-m": "Qwen3.8-27B-UD-Q4_K_XL.gguf",
-        "--temp": "0.6",
+        "-m": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "--temp": "1.0",
         "--top-p": "0.95",
-        "--top-k": "20",
-        "--min-p": "0"
+        "--top-k": "64"
       }
     },
     "example-moe": {
@@ -73,8 +73,9 @@
     }
   },
   "lookups": {
-    "coder": "qwen3.8-27b",
-    "qwen3.8-27b": "qwen3.8-27b",
+    "coder": "muse-glimmer-1.5-30b",
+    "vision": "muse-glimmer-1.5-30b",
+    "muse-glimmer-1.5-30b": "muse-glimmer-1.5-30b",
     "fast": "example-moe",
     "fast-2": "example-moe",
     "example-moe": "example-moe",
@@ -83,11 +84,11 @@
   },
   "coder": {
     "alias": "coder",
-    "model_id": "qwen3.8-27b",
-    "image_pinned": "llama.cpp:server-cuda@sha256:",
-    "no_unexpanded": "${image}",
+    "model_id": "muse-glimmer-1.5-30b",
+    "image_pinned": "@sha256:",
+    "no_unexpanded": "${image",
     "server_flags": {
-      "--temp": "0.6"
+      "--temp": "1.0"
     }
   }
 }

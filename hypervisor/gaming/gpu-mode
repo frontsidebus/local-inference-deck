@@ -29,7 +29,7 @@ JUDGE_UNITS=(judge-review.path judge-review.timer judge-runaway-watch.service)
 # Host mode (hypervisor/inference): root's unit that moves GPU1 to the nvidia driver and runs the container.
 INF_UNIT=inference-gpu.service INF_URL=http://127.0.0.1:18080
 # The model ids behind the coder / coder-fast aliases (walter/llama-swap/config.yaml.tmpl). Update with it.
-CODER_ID=qwen3.8-27b CODER_FAST_ID=qwen3.6-35b-a3b
+CODER_ID=muse-glimmer-1.5-30b CODER_FAST_ID=qwen3.6-35b-a3b
 VIRSH=(virsh -q -c qemu:///system)
 # Tests point these at fake trees (hypervisor/gaming/tests/test_gpu_mode.py).
 SYS=${GPU_MODE_SYSFS:-/sys} MEMINFO=${GPU_MODE_MEMINFO:-/proc/meminfo}
@@ -337,8 +337,8 @@ cmd_game() {
     say ""
     say "This will: pause the judge; restart Walter with GPU0 only and ${SPLIT_MEM_GIB} GiB (chat/API down for a few"
     say "minutes; coder comes back, coder-fast stays off); then start $GDOM on GPU1."
-    say "While you play, a request for a two-GPU model (big, vision incl. image chats, hermes, flash, lab) unloads"
-    say "coder and then fails; the next coder request reloads coder (about 20 s)."
+    say "While you play, a request for a two-GPU model (big, hermes, flash, lab) unloads coder and then fails; the"
+    say "next coder request reloads coder (about 20 s). vision and image chats run on coder and keep working."
     confirm "go to game mode?" || die "cancelled; nothing changed"
     walter_split
 
@@ -372,7 +372,7 @@ cmd_host() {
     say ""
     say "This will: pause the judge; restart Walter with GPU0 only and ${SPLIT_MEM_GIB} GiB (chat/API down for a few"
     say "minutes; coder comes back, coder-fast stays off); then bind GPU1 to the host's NVIDIA driver and start the"
-    say "inference container. Two-GPU models (big, vision, hermes, flash, lab) fail in Walter until ai-mode."
+    say "inference container. Two-GPU models (big, hermes, flash, lab) fail in Walter until ai-mode; vision runs on coder."
     say "Giving the card back (ai-mode) can hang in the driver; the recovery is a host reboot."
     confirm "go to host mode?" || die "cancelled; nothing changed"
     MODE=host

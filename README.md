@@ -94,9 +94,9 @@ The order matters; each step assumes the one before works. Deploy steps live in 
 Lessons:
 
 - **Link width matters for loading and for tensor split, not for layer split.** Until the riser went in (October 2026) the second GPU sat in a chipset PCIe x1 slot: fine for inference once loaded, but `coder-fast` took about 20 s to load. An x8/x8 bifurcation riser now puts both GPUs on CPU lanes at Gen4 x8. Weights upload at 10–13 GB/s per GPU, so cold loads are limited by the models disk (about 2.8 GB/s), and `coder-fast` loads in about 12 s.
-- **No NVLink and no P2P, but tensor split still pays for dense models.** llama.cpp's experimental `-sm tensor` does an allreduce every layer through host shared memory (the container needs `--shm-size 2g`). On x8 that gives the dense split models `hermes` and `vision` +39–67 % decode, at the cost of 12–23 % prompt processing on long prompts. The 3B-active MoE `big` gains nothing and stays on layer split (`-sm layer`), which only passes one small activation per token across the link. Row split does not load on the pinned build.
+- **No NVLink and no P2P, but tensor split still pays for dense models.** llama.cpp's experimental `-sm tensor` does an allreduce every layer through host shared memory (the container needs `--shm-size 2g`). On x8 that gives the dense split model `hermes` +47–67 % decode, at the cost of 12–23 % prompt processing on long prompts. The 3B-active MoE `big` gains nothing and stays on layer split (`-sm layer`), which only passes one small activation per token across the link. Row split does not load on the pinned build.
 - **One model per GPU beats one big split.** The default working pair, `coder` on GPU0 and `coder-fast` on GPU1, stays loaded together. Larger models evict that pair on demand ([matrix](ARCHITECTURE.md#models-and-gpu-placement)).
-- **MTP speculative decoding is nearly free speed.** Qwen3.8-27B carries its own multi-token-prediction head. With `--spec-type draft-mtp --spec-draft-n-max 2`, `coder` decodes at about 74 tok/s instead of 40.5 (+83%) with thinking off and about 70 instead of 40 with thinking on. It costs about 1.3 GB of VRAM, keeps the full 128K context, and greedy output is byte-identical.
+- **A drafter model is the cheapest speed.** `coder` (Muse Glimmer 1.5 30B) runs with its DFlash-2 drafter, a separate ~2.8B GGUF on the same GPU (`-md dflash-….gguf --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999`). Measured on 2026-12-20: 92–158 tok/s decode (code generation 128 at the default reasoning effort, 158 at `low`), with model, drafter and vision projector using 21.2–21.3 GiB of 24 at the full 128K context. The model it replaced, Qwen3.8-27B with its built-in MTP head, decoded at about 74. Not yet measured: prompts beyond a few thousand tokens and VRAM near full context ([benchmarks](walter/llama-swap/BENCHMARKS.md)).
 - **`--fit off` everywhere.** Each model is sized to fail loudly at load time instead of silently shrinking its context.
 
 ## Models
@@ -105,14 +105,14 @@ Harnesses use aliases. The concrete IDs are also available as `local/<id>`, and 
 
 | Alias | Model (GGUF) | GPU | Context | Decode tok/s | Notes |
 |---|---|---|---|---|---|
-| `coder` | Qwen3.8-27B UD-Q4_K_XL | 0 | 128K | ~74 (MTP) | Default for chat and agents. |
+| `coder` | Muse Glimmer 1.5 30B INT4 Q4_K + mmproj + DFlash drafter | 0 | 128K | 92–158 (DFlash drafter) | Default for chat and agents. Accepts images. |
 | `coder-fast` | Qwen3.6-35B-A3B UD-IQ4_NL_XL | 1 | 128K | ~137 | MoE; Claude Code's Haiku tier, titles, subagents. |
 | `big` | Qwen3-Coder-Next 80B-A3B UD-IQ4_NL | 0+1 (layer split) | 128K | ~117 | Evicts the coding pair. Unloads after 30 min idle. |
-| `vision` | Gemma 4 31B QAT UD-Q4_K_XL + mmproj | 0+1 (tensor split) | 128K | ~52 | Image input. Thinks by default. |
+| `vision` | the same model as `coder` | 0 | 128K | ~92 on an image description | Stable name for image input; no longer evicts the coding pair. |
 | `hermes` | Hermes 4.3 36B Q4_K_M | 0+1 (tensor split) | 64K | ~52 | Hermes Agent's native model. |
 | `hermes-agent` | Hermes Agent on the workstation | n/a | n/a | n/a | Open WebUI only, admins only. Runs tools on the workstation. |
 
-Qwen and Gemma think by default: a small `max_tokens` can return empty content. Give them a larger budget or send `enable_thinking: false`.
+The Qwen models and Muse Glimmer think by default: a small `max_tokens` can return empty content. Give them a larger budget, or send `enable_thinking: false` (Qwen) or a lower `reasoning_effort` (Muse Glimmer: `low`, `medium`, `high`, `xhigh`; its default is `xhigh`).
 
 ## Security posture
 
@@ -158,9 +158,9 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 
 ## Status
 
-As of October 2026 everything above is live:
+As of October 2026 everything above is live (`coder` and `vision` moved to Muse Glimmer 1.5 on 2026-12-20):
 
-- **Serving:** both GPUs on Gen4 x8/x8 since the bifurcation riser; the `coding` pair resident by default; `hermes` and `vision` on tensor split, `big` on layer split.
+- **Serving:** both GPUs on Gen4 x8/x8 since the bifurcation riser; the `coding` pair resident by default; `hermes` on tensor split, `big` on layer split.
 - **Sites:** chat, API, identity, telemetry and the digest site are up behind the edge; offsite backups run nightly.
 - **Agent judge:** live on the workstation in frontier mode (local `coder-fast` for sensitive reviews, claims-only frontier review of sensitive completions), after two digest-site pilots.
 - **Open items** are tracked in [ARCHITECTURE.md, Known issues / follow-ups](ARCHITECTURE.md#known-issues--follow-ups).

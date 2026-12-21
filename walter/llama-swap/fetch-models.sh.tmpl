@@ -15,16 +15,17 @@ LOGDIR=${MODELS_DIR}/logs
 # alias | HF repo[@revision] | file (path in the repo) | dest subdir | expected bytes
 # A file in a repo subfolder is saved under its base name; @revision pins a commit (default main).
 MODELS='
-coder|unsloth/Qwen3.8-27B-GGUF|Qwen3.8-27B-UD-Q4_K_XL.gguf|qwen3.8-27b|17559178144
+coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa|Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf|muse-glimmer-1.5-30b|15686273440
+coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa|mmproj-Muse-Glimmer-1.5-30B-INT4.gguf|muse-glimmer-1.5-30b|1664293760
+coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa|dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf|muse-glimmer-1.5-30b|1883980192
 coder-fast|unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-UD-IQ4_NL_XL.gguf|qwen3.6-35b-a3b|19500506080
 big|unsloth/Qwen3-Coder-Next-GGUF|Qwen3-Coder-Next-UD-IQ4_NL.gguf|qwen3-coder-next|39234725888
-vision|unsloth/gemma-4-31B-it-qat-GGUF|gemma-4-31B-it-qat-UD-Q4_K_XL.gguf|gemma-4-31b-qat|17287670048
-vision|unsloth/gemma-4-31B-it-qat-GGUF|mmproj-BF16.gguf|gemma-4-31b-qat|1200726496
 hermes|NousResearch/Hermes-4.3-36B-GGUF|hermes-4_3_36b-Q4_K_M.gguf|hermes-4.3-36b|21762145216
 flash|ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF@ed59f92082b1e93c0e96d60a8b11aab089b52f09|IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf|qwen3.8-flash-next|54817524224
 flash|ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF@ed59f92082b1e93c0e96d60a8b11aab089b52f09|IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf|qwen3.8-flash-next|28800138432
 flash|unsloth/Qwen3.8-Flash-Next-GGUF@766911a6b7369840a91dbcd95f9f997acaab6cd6|MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf|qwen3.8-flash-next|4137429120
 '
+# vision is served by the coder model (its projector is the mmproj row above): there is no separate vision download.
 # NOTE: the hermes repo is UNVERIFIED. The live file was copied from an earlier manual
 # download whose source was not recorded; check the repo's file list before relying on it.
 

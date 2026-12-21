@@ -95,8 +95,10 @@ def test_small_limit_unchanged(call_type, field):
 def test_large_limit_clamped(call_type, field):
     d = run_hook({"model": "coder", "messages": [], field: 200000}, call_type)
     assert d[field] == 32768
-    d = run_hook({"model": "vision", "messages": [], field: 32000}, call_type)
+    d = run_hook({"model": "hermes", "messages": [], field: 32000}, call_type)
     assert d[field] == 16384
+    d = run_hook({"model": "vision", "messages": [], field: 200000}, call_type)   # the coder model: its cap
+    assert d[field] == 32768
 
 
 def test_claude_code_32000_on_coder_passes():
@@ -124,10 +126,11 @@ def test_both_chat_fields_each_clamped():
 # --- model name resolution -----------------------------------------------------
 
 @pytest.mark.parametrize("model,expected", [
-    ("coder", 32768), ("coder-fast", 32768), ("big", 32768), ("vision", 16384), ("hermes", 16384), ("flash", 32768),
+    ("coder", 32768), ("coder-fast", 32768), ("big", 32768), ("vision", 32768), ("hermes", 16384), ("flash", 32768),
     ("host/qwen4", 32768),
     ("claude-sonnet-4-5-20250929", 32768),          # safety-net route -> coder
-    ("local/qwen3.8-27b", 32768), ("local/gemma-4-31b", 16384), ("local/hermes-4.3-36b", 16384),
+    ("local/muse-glimmer-1.5-30b", 32768), ("local/hermes-4.3-36b", 16384),
+    ("local/qwen3.8-27b", 16384), ("local/gemma-4-31b", 16384),     # retired ids: unknown, the smallest maximum
     ("local/qwen3.8-flash-next", 32768),
     ("local/something-new", 16384), ("unknown", 16384), (None, 16384),
 ])
@@ -186,7 +189,7 @@ def test_presence_penalty_defaults():
     """coder-fast gets a server-side default of 1.5 (a request can still override it); coder and big
     stay at llama-server's 0. Changing this needs a re-measurement, see BENCHMARKS.md."""
     ls = yaml.safe_load((WALTER / "llama-swap" / "config.yaml.tmpl").read_text())
-    want = {"qwen3.8-27b": None, "qwen3.6-35b-a3b": "1.5", "qwen3-coder-next": None}
+    want = {"muse-glimmer-1.5-30b": None, "qwen3.6-35b-a3b": "1.5", "qwen3-coder-next": None}
     for model_id, value in want.items():
         found = re.findall(r"--presence-penalty\s+(\S+)", ls["models"][model_id]["cmd"])
         assert found == ([value] if value else []), model_id

@@ -70,7 +70,8 @@ def test_pilot_routes_are_optional_and_leave_walters_llama_swap():
 
 
 def _served():
-    """alias -> its llama-swap model entry (model id, entry)."""
+    """alias -> its llama-swap model entry (model id, entry). One model may serve several aliases (coder and vision
+    are both muse-glimmer-1.5-30b); an alias is served by exactly one model."""
     out = {}
     for mid, m in LLAMA_SWAP["models"].items():
         for al in m.get("aliases") or []:
@@ -114,8 +115,12 @@ def _hook_constants(*names):
 def test_gateway_output_caps_are_the_contracts():
     max_output, local_id_alias = _hook_constants("MODEL_MAX_OUTPUT", "LOCAL_ID_ALIAS")
     assert max_output == {n: a["max_output_tokens"] for n, a in ALIASES.items()}
-    assert set(local_id_alias.values()) == set(ALIASES)
-    assert local_id_alias == {mid: al for al, (mid, _) in _served().items()}
+    assert set(local_id_alias.values()) <= set(ALIASES)
+    # local/<id> gets the cap of the id's FIRST alias (the ids with several aliases: all of them have one cap)
+    first = {mid: m["aliases"][0] for mid, m in LLAMA_SWAP["models"].items() if m.get("aliases")}
+    assert local_id_alias == first
+    for al, (mid, _) in _served().items():
+        assert max_output[al] == max_output[first[mid]], al
 
 
 def _drift(*key):

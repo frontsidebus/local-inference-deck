@@ -151,3 +151,22 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 
 **Revisit when** a model, quant or llama.cpp image changes. Re-run the shared subsets (`evals/plans/`). Also revisit if Phase 3 (GPU sharing) makes the two-GPU models cheap to keep loaded.
 
+---
+
+## 13. Muse Glimmer 1.5 behind `coder` and `vision`
+
+**Date:** 2026-12-20 · **Status:** accepted; the upgrade gate and the security subsets are still to run
+
+**Context.** `coder` was Qwen3.8 27B with its MTP head (about 74 tok/s). `vision` was Gemma 4 31B on both GPUs, so every image chat evicted the coding pair and failed in game mode. Meta's Muse Glimmer 1.5 30B (Apache-2.0) has tool calling, a vision projector and a DFlash-2 drafter, and fits on one 24 GB card.
+
+**Decision.** `muse-glimmer-1.5-30b` serves both `coder` and `vision` on GPU0, on its own llama.cpp image (`${image-glimmer}`, build 13537). Gemma 4 31B and Qwen3.8 27B are retired. No alias changes name; `coder-fast`, `big`, `hermes` and `flash` are untouched.
+
+**Why.**
+- Measured on 2026-12-20: 92–158 tok/s decode, 21.2–21.3 GiB at 131072 context with drafter and projector resident, 8/8 valid tool calls, correct image description ([benchmarks](../walter/llama-swap/BENCHMARKS.md)).
+- One model for both aliases keeps the coding pair resident during image work, also in game mode.
+
+**Cost.** The contracts change: serving-identity 2.0 (the `coder` model id, image and `--temp`), gateway 1.1 (`coder` gains vision; `vision` gets a 32768 output cap and no longer evicts). The security evidence in [model-guide.md](model-guide.md) describes the previous models.
+
+**Not yet measured.** Prompts beyond a few thousand tokens, VRAM near full context, the sec-evals upgrade gate. Open upstream: llama.cpp issue #35250 (broken `tool_calls` at times), PR #35283, PR #35154.
+
+**Revisit when** the gate fails or tool calls break in the harnesses: the fallback is the previous `qwen3.8-27b` entry (git history), as long as its GGUF is still on disk.

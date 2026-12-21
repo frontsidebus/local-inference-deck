@@ -175,8 +175,8 @@ def test_model_paths_resolve(config, mid):
         assert str(host.relative_to(MODELS_DIR / "gguf")) in have, f"{mid}: {host} is not fetched by fetch-models.sh"
     if mid == "qwen3.8-flash-next":   # the experimental build: main GGUF + MTP head
         assert len(paths) == 2
-    if mid == "gemma-4-31b":          # vision: model + projector
-        assert len(paths) == 2
+    if mid == "muse-glimmer-1.5-30b":  # coder and vision: model + projector + DFlash drafter
+        assert len(paths) == 3
 
 
 @pytest.mark.parametrize("mid", model_ids())

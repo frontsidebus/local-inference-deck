@@ -17,7 +17,7 @@ model_list:
       max_tokens: 32768
       supports_function_calling: true
       supports_tool_choice: true
-      supports_vision: false
+      supports_vision: true
       input_cost_per_token: 0
       output_cost_per_token: 0
   - model_name: coder-fast
@@ -81,6 +81,7 @@ model_list:
       supports_vision: false
       input_cost_per_token: 0
       output_cost_per_token: 0
+  # vision is served by the coder model (Muse Glimmer 1.5 with its projector): same limits, kept as a stable alias
   - model_name: vision
     litellm_params:
       model: openai/vision
@@ -94,8 +95,8 @@ model_list:
       # (keeps thinking blocks + streaming); chat/responses still use the openai/ provider
       supported_endpoints: ["/v1/chat/completions", "/v1/responses", "/v1/messages"]
       max_input_tokens: 131072
-      max_output_tokens: 16384
-      max_tokens: 16384
+      max_output_tokens: 32768
+      max_tokens: 32768
       supports_function_calling: true
       supports_tool_choice: true
       supports_vision: true

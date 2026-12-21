@@ -175,7 +175,7 @@ def test_running_lab_model_guard(E):
     E.run("render", "--apply", check=0)
     (E.etc / "api-key").write_text("sk-test-placeholder\n")
     R.save(E.registry, {"schema": R.SCHEMA, "models": [lab_entry("on", enabled=True)]})
-    srv = Running(["qwen3.8-27b", "lab-on"])
+    srv = Running(["muse-glimmer-1.5-30b", "lab-on"])
     try:
         ex = {"SPARK_MODEL_LLAMA_SWAP_URL": srv.url}
         r = E.run("render", "--apply", check=1, extra_env=ex)
@@ -210,7 +210,7 @@ def test_pull_plan_then_pull(E, hub):
     d, _ = E.json("ls")
     assert [x["id"] for x in d["lab"]] == ["m1"] and d["lab"][0]["disk_bytes"] == d["lab"][0]["bytes"] > 0
     assert d["lab_bytes"] == d["lab"][0]["bytes"] and d["quota_bytes"] == 1500 * 10 ** 9
-    assert {"qwen3.8-27b", "qwen3.6-35b-a3b"} <= {c["id"] for c in d["core"]} and d["orphans"] == []
+    assert {"muse-glimmer-1.5-30b", "qwen3.6-35b-a3b"} <= {c["id"] for c in d["core"]} and d["orphans"] == []
     again = E.run("pull", ORG_REPO, "--id", "m1", "--placement", "gpu1", "--yes", check=1)
     assert "already in the registry" in again.stderr
 
@@ -258,7 +258,7 @@ def test_rm_flow(E):
     for eid in ("a1", "b2", "c3"):
         (E.models / "gguf/lab" / eid).mkdir()
         (E.models / "gguf/lab" / eid / f"{eid}.gguf").write_bytes(b"x" * 100)
-    core = E.models / "gguf/qwen3.8-27b"
+    core = E.models / "gguf/muse-glimmer-1.5-30b"
     core.mkdir()
     (core / "core.gguf").write_bytes(b"core")
     R.save(E.registry, {"schema": R.SCHEMA, "models": [
@@ -270,7 +270,7 @@ def test_rm_flow(E):
     assert d["dry_run"] and (E.models / "gguf/lab/a1").exists()
     r = E.run("rm", "b2", "--yes", check=1)
     assert "is pinned" in r.stderr
-    r = E.run("rm", "qwen3.8-27b", "--yes", check=1)
+    r = E.run("rm", "muse-glimmer-1.5-30b", "--yes", check=1)
     assert "not a lab model" in r.stderr
     (E.models / "gguf/lab").chmod(0o775)
     assert "group/other-writable" in E.run("rm", "a1", "--yes", check=1).stderr

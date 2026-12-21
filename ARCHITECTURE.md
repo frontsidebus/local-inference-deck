@@ -191,26 +191,26 @@ Harnesses name an alias, never a model file. The concrete IDs are also exposed a
 
 | Model ID | Alias | GPU | Split | Context | Output max | Extra |
 |---|---|---|---|---|---|---|
-| `qwen3.8-27b` | `coder` | 0 | `-sm none` | 131072 | 32768 | MTP: `--spec-type draft-mtp --spec-draft-n-max 2` (22.6 GB) |
+| `muse-glimmer-1.5-30b` | `coder`, `vision` | 0 | `-sm none` | 131072 | 32768 | image `${image-glimmer}` (build 13537); `--mmproj` (image input); DFlash drafter: `-md … --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999` (21.2–21.3 GiB) |
 | `qwen3.6-35b-a3b` | `coder-fast` | 1 | `-sm none` | 131072 | 32768 | MoE, about 3B active |
 | `qwen3-coder-next` | `big` | 0+1 | layer, `-sm layer -ts 1,1` | 131072 | 32768 | `ttl` 1800 s, evict cost 5 |
-| `gemma-4-31b` | `vision` | 0+1 | tensor, `-sm tensor` + `${tp}` | 131072 | 16384 | `--mmproj`, `--ctx-checkpoints 8`, `ttl` 1800 s |
 | `hermes-4.3-36b` | `hermes` | 0+1 | tensor, `-sm tensor` + `${tp}` | 65536 | 16384 | `ttl` 1800 s |
 
 Every model runs `--fit off -ngl all -np 1 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics`, so a model that does not fit fails at load instead of silently shrinking its context. Single-GPU models are pinned with `--gpus device=N -sm none`.
 
-**Why the splits differ.** There is no NVLink and no P2P between GeForce cards under vfio. Layer split passes one small activation per token across the link, so it suits the 3B-active MoE `big`, which gains nothing from tensor split. llama.cpp's **experimental** tensor split does an allreduce every layer through host shared memory (NCCL), which on Gen4 x8 gives the dense models `hermes` and `vision` +39 to 67 % decode for 12 to 23 % slower prompt processing on long prompts. The `${tp}` macro adds `--shm-size 2g` to the container, because Docker's default 64 MB `/dev/shm` crashes the first allreduce. Row split does not load on the pinned build. To fall back, drop `${tp}` and put back `-sm layer -ts 1,1`. Measurements: [walter/llama-swap/BENCHMARKS.md](walter/llama-swap/BENCHMARKS.md).
+**`coder` and `vision` are one model** since 2026-12-20: Muse Glimmer 1.5 30B (Meta, Apache-2.0; dense, 52 layers in a [local, local, local, global] attention pattern with a 2048-token sliding window, a ~1.8B ViT-G/14 perception encoder and a ~2.8B DFlash-2 drafter). Its card gives a context above 1M; it is served at 131072. An image request therefore stays on GPU0 and no longer evicts the pair. Video input needs ffmpeg in the image and is untested. It replaced Qwen3.8 27B (`coder`) and the two-GPU Gemma 4 31B (`vision`).
+
+**Why the splits differ.** There is no NVLink and no P2P between GeForce cards under vfio. Layer split passes one small activation per token across the link, so it suits the 3B-active MoE `big`, which gains nothing from tensor split. llama.cpp's **experimental** tensor split does an allreduce every layer through host shared memory (NCCL), which on Gen4 x8 gives the dense model `hermes` +47 to 67 % decode for 12 to 23 % slower prompt processing on long prompts. The `${tp}` macro adds `--shm-size 2g` to the container, because Docker's default 64 MB `/dev/shm` crashes the first allreduce. Row split does not load on the pinned build. To fall back, drop `${tp}` and put back `-sm layer -ts 1,1`. Measurements: [walter/llama-swap/BENCHMARKS.md](walter/llama-swap/BENCHMARKS.md).
 
 **Matrix sets** (which models may be resident together):
 
 | Set | Members | When |
 |---|---|---|
-| `coding` | `coder` + `coder-fast` | Default, one per GPU. Preloaded at startup. |
+| `coding` | `coder` (= `vision`) + `coder-fast` | Default, one per GPU. Preloaded at startup. |
 | `big` | `big` | Evicts the pair; unloads after 30 min idle. |
-| `vision` | `vision` | Evicts the pair; unloads after 30 min idle. |
 | `hermes` | `hermes` | Evicts the pair; unloads after 30 min idle. |
 
-A request for a model outside the resident set evicts the set and loads the model's set. `big` has an eviction cost of 5 because loading it reads about 40 GB (about 20 s from a cold page cache, 7 s warm), so the router prefers not to bounce it. Since the x8/x8 riser, weights upload at 10 to 13 GB/s per GPU and cold loads are limited by the models disk (about 2.8 GB/s): `coder-fast` about 12 s, `hermes` and `vision` 10 to 12 s. After a split model unloads, the next `coder` or `coder-fast` request reloads the pair.
+A request for a model outside the resident set evicts the set and loads the model's set. `big` has an eviction cost of 5 because loading it reads about 40 GB (about 20 s from a cold page cache, 7 s warm), so the router prefers not to bounce it. Since the x8/x8 riser, weights upload at 10 to 13 GB/s per GPU and cold loads are limited by the models disk (about 2.8 GB/s): `coder-fast` about 12 s, `hermes` 10 to 12 s; `coder` about 12 s warm. After a split model unloads, the next `coder` or `coder-fast` request reloads the pair.
 
 Each model runs as a llama.cpp `server-cuda` container pinned by digest. Containers start through `spark-docker-run.sh`, which waits until the previous container of the same name is gone. Without it, a config reload raced the old container's removal and left both models down until the next request. `cmdStop` uses `docker rm -f` because it is synchronous. llama-swap watches its config and reloads itself on change.
 
@@ -220,7 +220,7 @@ Each model runs as a llama.cpp `server-cuda` container pinned by digest. Contain
 
 `spark_hooks.py` is a LiteLLM pre-call hook (shipped under [walter/gateway](walter/README.md)). It covers `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, so it protects every harness and every model behind an alias, not one client config.
 
-- **Output cap.** A request without `max_tokens` (`max_output_tokens` on `/v1/responses`) gets 16384, and a limit above the model's maximum (32768 for `coder`, `coder-fast` and `big`, 16384 for `vision` and `hermes`) is clamped to it. llama-server also runs with `-n` set to the same maximum, but on the pinned build `-n` is only a default that a request can exceed, so the gateway clamp is the real limit. Root cause: a request with no `max_tokens` ran for 21 minutes to the 131K context limit ([walter/README.md](walter/README.md#output-cap-no-unbounded-generations)).
+- **Output cap.** A request without `max_tokens` (`max_output_tokens` on `/v1/responses`) gets 16384, and a limit above the model's maximum (32768 for `coder`, `vision`, `coder-fast` and `big`, 16384 for `hermes`) is clamped to it. llama-server also runs with `-n` set to the same maximum, but on the pinned build `-n` is only a default that a request can exceed, so the gateway clamp is the real limit. Root cause: a request with no `max_tokens` ran for 21 minutes to the 131K context limit ([walter/README.md](walter/README.md#output-cap-no-unbounded-generations)).
 - **Mid-conversation system messages.** Claude Code inserts `system` or `developer` messages mid-conversation (environment updates, tool changes). Qwen's chat template rejects them ("System message must be at the beginning"), llama-server returns HTTP 500, and Claude Code retries for about three minutes. The hook rewrites every system or developer message after the first into a user message wrapped in `<system-reminder>` tags. This replaced an undocumented client variable found in the Claude Code binary, and it also fixed `coder-fast` silently dropping Claude Code's environment information.
 
 ## The agent judge
@@ -375,11 +375,12 @@ What leaves the house for the frontier judge is decided per path (`secret`, `scr
 ## Known quirks and gotchas
 
 **Models and llama.cpp**
-- Qwen and Gemma think by default. A small `max_tokens` returns empty content; clients need a bigger budget or `enable_thinking: false`.
+- The Qwen models and Muse Glimmer think by default. A small `max_tokens` returns empty content; clients need a bigger budget, `enable_thinking: false` (Qwen) or a lower `reasoning_effort` (Muse Glimmer, default `xhigh`).
+- Muse Glimmer 1.5 on llama.cpp, open upstream on 2026-12-20: issue #35250 (it sometimes emits broken `tool_calls`), PR #35283 (token-aware parser), PR #35154 (hybrid SWA KV cache types; not in the pinned build 13537).
 - Output is never unbounded: the gateway sets `max_tokens` 16384 when a request has none and clamps larger values to the model's maximum. A long thinking answer can end with `finish_reason: length`; ask for more explicitly, up to the maximum.
 - The startup preload logs `status 404` for each model, yet both models load and stay warm. Harmless; cause unknown.
-- The 112 GB of models do not fit in Walter's page cache, so cycling through every set keeps loads cold; swapping back to a set just used takes 4 to 7 s.
-- `hermes` and `vision` run llama.cpp's **experimental** tensor split. If either misbehaves after an image bump (crash at the first request, `ncclGroupEnd` errors, wrong output), fall back to layer split as described in [Models and GPU placement](#models-and-gpu-placement).
+- The roughly 100 GB of models do not fit in Walter's page cache, so cycling through every set keeps loads cold; swapping back to a set just used takes 4 to 7 s.
+- `hermes` runs llama.cpp's **experimental** tensor split. If it misbehaves after an image bump (crash at the first request, `ncclGroupEnd` errors, wrong output), fall back to layer split as described in [Models and GPU placement](#models-and-gpu-placement).
 - `nvidia-smi` shows the links at Gen1 when idle; they rise to Gen4 under load (power saving, not a fault).
 
 **LiteLLM**

@@ -111,7 +111,7 @@ def gen_aliases(gw: dict) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ C4 vectors
-LOOKUPS = ("coder", "qwen3.8-27b", "fast", "fast-2", "example-moe", "example-lab", "no-such-alias")
+LOOKUPS = ("coder", "vision", "muse-glimmer-1.5-30b", "fast", "fast-2", "example-moe", "example-lab", "no-such-alias")
 
 
 def gen_vectors(text: str) -> str:
@@ -128,7 +128,7 @@ def gen_vectors(text: str) -> str:
         return None
     return dump_json({
         "contract": "serving-identity",
-        "contract_version": "1.0",
+        "contract_version": "2.0",
         "generated_from": "contracts/serving-identity/llama-swap.contract.yaml "
                           "(python3 contracts/tools/contracts.py vectors --write)",
         "flags": list(swapcmd.FLAGS),
@@ -138,9 +138,11 @@ def gen_vectors(text: str) -> str:
                           "cmd_sha256": e["cmd_sha256"], "server_flags": e["server_flags"]}
                     for mid, e in ents.items()},
         "lookups": {a: lookup(a) for a in LOOKUPS},
-        "coder": {"alias": "coder", "model_id": "qwen3.8-27b",
-                  "image_pinned": "llama.cpp:server-cuda@sha256:", "no_unexpanded": "${image}",
-                  "server_flags": {"--temp": "0.6"}},
+        # 2.0: the coder model changed (id, image, --temp). image_pinned is any digest pin and no_unexpanded any
+        # ${image...} macro, so a per-model image macro (${image-glimmer}) is covered.
+        "coder": {"alias": "coder", "model_id": "muse-glimmer-1.5-30b",
+                  "image_pinned": "@sha256:", "no_unexpanded": "${image",
+                  "server_flags": {"--temp": "1.0"}},
     })
 
 

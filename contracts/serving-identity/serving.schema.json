@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "contracts/serving-identity/serving.schema.json",
   "title": "spark-model-agent serving --json (C4, owner: local-inference-deck)",
-  "description": "What the backend's live llama-swap config serves, as hashes. Read by the eval gate (evals/gate.py live_snapshot). contract_version 1.0: minor = an added optional field; major = a renamed, removed or re-meant field. No cmd text, paths or keys may appear.",
-  "contract_version": "1.0",
+  "description": "What the backend's live llama-swap config serves, as hashes. Read by the eval gate (evals/gate.py live_snapshot). contract_version 2.0 (the schema is unchanged from 1.0; the version follows vectors.json, whose coder fields changed): minor = an added optional field; major = a renamed, removed or re-meant field. No cmd text, paths or keys may appear.",
+  "contract_version": "2.0",
   "type": "object",
   "required": ["ok", "verb", "config", "config_sha256", "models"],
   "properties": {
