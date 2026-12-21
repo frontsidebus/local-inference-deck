@@ -6,10 +6,10 @@
 model:
   # Spark gateway (nginx -> LiteLLM). Key comes from env SPARK_HERMES_API_KEY,
   # exported by ~/.local/bin/hermes-spark from ~/.config/spark/hermes.key.
-  # Switch models: hermes-spark -m coder-fast | -m hermes | -m big
+  # Switch models: hermes-spark -m coder-fast | -m vision
   #   or in-session: /model custom:spark:coder-fast
   # Per-model context_length lives under custom_providers[spark].models (a
-  # model.context_length here would override it for every model, incl. hermes=64K).
+  # model.context_length here would override it for every model).
   default: coder
   provider: custom:spark
   base_url: https://${SPARK_API_HOST}/v1
@@ -25,10 +25,6 @@ custom_providers:
       coder:
         context_length: 131072
       coder-fast:
-        context_length: 131072
-      hermes:
-        context_length: 65536
-      big:
         context_length: 131072
       vision:                 # the same model as coder (Muse Glimmer 1.5 30B); coder accepts images too
         context_length: 131072

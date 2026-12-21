@@ -185,7 +185,7 @@ def lab_reg():
     return reg(
         entry("one-gpu1", "gpu1", enabled=True, sampling={"temp": 0.7, "top_k": 20},
               extra_args=["--ctx-checkpoints", "8", "--swa-full"]),
-        entry("two-gpu0", "gpu0", enabled=True, image="image-next", n_max=4096,
+        entry("two-gpu0", "gpu0", enabled=True, image="image-lab", n_max=4096,
               files=[{"path": "x-00001-of-00002.gguf", "bytes": 5, "sha256": "c" * 64, "role": "model"},
                      {"path": "x-00002-of-00002.gguf", "bytes": 5, "sha256": "d" * 64, "role": "model"}, mm]),
         entry("off-model", "gpu0"),
@@ -249,7 +249,7 @@ def test_lab_entry_commands(base):
     assert "--temp 0.7 --top-k 20" in one["cmd"] and "--ctx-checkpoints 8 --swa-full" in one["cmd"]
     assert one["ttl"] == 900 and one["metadata"] == {"lab": True, "class": "abliterated"}
     assert one["capabilities"] == {"in": ["text"], "out": ["text"], "tools": False, "context": 32768}
-    assert '--gpus "\\"device=0\\"" ${image-next}' in two["cmd"] and "-n 4096 -sm none" in two["cmd"]
+    assert '--gpus "\\"device=0\\"" ${image-lab}' in two["cmd"] and "-n 4096 -sm none" in two["cmd"]
     assert "-m /models/gguf/lab/two-gpu0/x-00001-of-00002.gguf" in two["cmd"]
     assert "--mmproj /models/gguf/lab/two-gpu0/mmproj-F16.gguf" in two["cmd"]
     assert two["capabilities"]["in"] == ["text", "image"]
@@ -287,7 +287,7 @@ def test_real_llama_swap_validates_the_rendered_config(base, tmp_path):
     p.write_text(R.render(base, lab_reg()))
     r = subprocess.run([llama_swap_bin(), "-validate", "-config", str(p)], capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin", "LLAMA_SWAP_API_KEY": "x"}, timeout=60)
-    assert r.returncode == 0 and "config is valid: 10 model(s)" in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 0 and "config is valid: 8 model(s)" in r.stdout, r.stdout + r.stderr
 
 
 # ---- render refusals and the checker ---------------------------------------------------------------------------
@@ -298,11 +298,11 @@ def test_render_refuses_a_base_without_a_matrix(base):
     with pytest.raises(R.RegistryError, match="matrix"):
         R.render(no_matrix, reg(entry(enabled=True)))
     with pytest.raises(R.RegistryError, match="GPU0"):
-        R.render(base.replace("c: muse-glimmer-1.5-30b", "c: qwen3-coder-next"), reg(entry(enabled=True)))
+        R.render(base.replace("c: muse-glimmer-1.5-30b", "c: qwen3.6-35b-a3b"), reg(entry(enabled=True)))
 
 
 def test_render_refuses_set_name_collisions(base):
-    clash = base.replace('          flash: "x"', '          flash: "x"\n          lab-gpu-pairs: "b"')
+    clash = base.replace('          maya: "m"', '          maya: "m"\n          lab-gpu-pairs: "m"')
     with pytest.raises(R.RegistryError, match="lab-gpu-pairs"):
         R.render(clash, reg(entry(enabled=True)))
 
@@ -311,11 +311,11 @@ def test_check_config_finds_problems(base):
     out = R.render(base, lab_reg())
     assert R.check_config(out.replace('"(c | l2) & (f | l1)"', '"(c | l2) & (f | l9)"'))[0] \
         == "matrix set 'lab-gpu-pairs': unknown var or model 'l9'"
-    assert any("in no matrix set" in p for p in R.check_config(out.replace('lab-big-both: "l3"', 'lab-big-both: "b"')))
+    assert any("in no matrix set" in p for p in R.check_config(out.replace('lab-big-both: "l3"', 'lab-big-both: "m"')))
     i = out.index('"lab-one-gpu1"')
     assert any("unknown macro ${nope}" in p for p in R.check_config(out[:i] + out[i:].replace("${run}", "${nope}", 1)))
     assert any("parenthesis" in p for p in R.check_config(out.replace('"(c | l2) & (f | l1)"', '"(c | l2 & f"')))
-    assert any("core models differ" in p for p in R.check_config(out.replace("-c 65536", "-c 1024"), base))
+    assert any("core models differ" in p for p in R.check_config(out.replace("--presence-penalty 1.5", "--presence-penalty 1.1"), base))
     assert any("alias 'coder'" in p for p in R.check_config(out.replace("    unlisted: true\n", "    aliases: [coder]\n    unlisted: true\n", 1)))
 
 

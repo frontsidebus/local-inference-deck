@@ -60,7 +60,7 @@ def test_responses_missing_limit_gets_default(call_type):
 
 def test_default_never_exceeds_model_max(monkeypatch):
     monkeypatch.setattr(H, "DEFAULT_MAX_OUTPUT", 50000)
-    d = run_hook({"model": "hermes", "messages": []}, "acompletion")
+    d = run_hook({"model": "local/something-new", "messages": []}, "acompletion")   # unknown id: the fallback maximum
     assert d["max_tokens"] == 16384
     d = run_hook({"model": "coder", "messages": []}, "acompletion")
     assert d["max_tokens"] == 32768
@@ -95,7 +95,7 @@ def test_small_limit_unchanged(call_type, field):
 def test_large_limit_clamped(call_type, field):
     d = run_hook({"model": "coder", "messages": [], field: 200000}, call_type)
     assert d[field] == 32768
-    d = run_hook({"model": "hermes", "messages": [], field: 32000}, call_type)
+    d = run_hook({"model": "local/something-new", "messages": [], field: 32000}, call_type)
     assert d[field] == 16384
     d = run_hook({"model": "vision", "messages": [], field: 200000}, call_type)   # the coder model: its cap
     assert d[field] == 32768
@@ -118,7 +118,7 @@ def test_max_completion_tokens_only_is_mirrored_into_max_tokens():
 
 
 def test_both_chat_fields_each_clamped():
-    d = run_hook({"model": "big", "messages": [], "max_tokens": 64, "max_completion_tokens": 90000}, "acompletion")
+    d = run_hook({"model": "coder-fast", "messages": [], "max_tokens": 64, "max_completion_tokens": 90000}, "acompletion")
     assert d["max_tokens"] == 64
     assert d["max_completion_tokens"] == 32768
 
@@ -126,12 +126,13 @@ def test_both_chat_fields_each_clamped():
 # --- model name resolution -----------------------------------------------------
 
 @pytest.mark.parametrize("model,expected", [
-    ("coder", 32768), ("coder-fast", 32768), ("big", 32768), ("vision", 32768), ("hermes", 16384), ("flash", 32768),
+    ("coder", 32768), ("coder-fast", 32768), ("vision", 32768),
+    ("big", 16384), ("hermes", 16384), ("flash", 16384),   # retired 2026-12-21: unknown names, the fallback maximum
     ("host/qwen4", 32768),
     ("claude-sonnet-4-5-20250929", 32768),          # safety-net route -> coder
-    ("local/muse-glimmer-1.5-30b", 32768), ("local/hermes-4.3-36b", 16384),
-    ("local/qwen3.8-27b", 16384), ("local/gemma-4-31b", 16384),     # retired ids: unknown, the smallest maximum
-    ("local/qwen3.8-flash-next", 32768),
+    ("local/muse-glimmer-1.5-30b", 32768), ("local/qwen3.6-35b-a3b", 32768),
+    ("local/qwen3.8-27b", 16384), ("local/gemma-4-31b", 16384),     # retired ids: unknown, the fallback maximum
+    ("local/hermes-4.3-36b", 16384), ("local/qwen3.8-flash-next", 16384),
     ("local/something-new", 16384), ("unknown", 16384), (None, 16384),
 ])
 def test_model_max_output(model, expected):
@@ -186,10 +187,10 @@ def test_limits_match_litellm_and_llama_swap():
 # --- presence_penalty defaults (measured 2026-10-05, llama-swap/BENCHMARKS.md) -----
 
 def test_presence_penalty_defaults():
-    """coder-fast gets a server-side default of 1.5 (a request can still override it); coder and big
-    stay at llama-server's 0. Changing this needs a re-measurement, see BENCHMARKS.md."""
+    """coder-fast gets a server-side default of 1.5 (a request can still override it); coder
+    stays at llama-server's 0. Changing this needs a re-measurement, see BENCHMARKS.md."""
     ls = yaml.safe_load((WALTER / "llama-swap" / "config.yaml.tmpl").read_text())
-    want = {"muse-glimmer-1.5-30b": None, "qwen3.6-35b-a3b": "1.5", "qwen3-coder-next": None}
+    want = {"muse-glimmer-1.5-30b": None, "qwen3.6-35b-a3b": "1.5"}
     for model_id, value in want.items():
         found = re.findall(r"--presence-penalty\s+(\S+)", ls["models"][model_id]["cmd"])
         assert found == ([value] if value else []), model_id
@@ -226,8 +227,8 @@ def test_lab_model_allowed_with_lab_metadata(model):
     assert d["model"] == model
 
 
-@pytest.mark.parametrize("model", ["coder", "coder-fast", "big", "flash", "vision", "hermes",
-                                   "local/qwen3.8-flash-next", "claude-sonnet-4-5-20250929",
+@pytest.mark.parametrize("model", ["coder", "coder-fast", "vision",
+                                   "local/qwen3.6-35b-a3b", "claude-sonnet-4-5-20250929",
                                    "local/collab-model", "labrador", "local/my-lab-model", None])
 def test_non_lab_models_pass_for_any_key(model):
     d = asyncio.run(H.proxy_handler_instance.async_pre_call_hook(None, None, {"model": model, "messages": []}, "acompletion"))
@@ -812,8 +813,8 @@ def test_three_responses_without_a_cost_open_the_breaker_for_every_key(caplog):
     warn = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "frontier breaker:" in r.getMessage()]
     assert warn and all("cost tracking is blind" in m for m in warn)
     # a local request is never affected
-    d = hook_as(_Key(0.0), {"model": "flash", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
-    assert d["model"] == "flash"
+    d = hook_as(_Key(0.0), {"model": "coder-fast", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d["model"] == "coder-fast"
     H.frontier_state.reset()                                                # what a process restart does
     assert H.frontier_state.cost_blind_events == 0 and all(_frontier_passes(k) for k in keys)
 

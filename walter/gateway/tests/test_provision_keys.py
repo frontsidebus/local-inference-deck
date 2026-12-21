@@ -201,7 +201,7 @@ def test_stale_key_file_uses_token(tmp_path):
 def test_dry_run_offline_prints_targets(pk, capsys):
     pk.sync_models([("digest", "harness")], None)
     err = capsys.readouterr().err
-    assert "would set digest (digest): models [coder, coder-fast, big, flash, vision, hermes] (live keys not read)" in err
+    assert "would set digest (digest): models [coder, coder-fast, vision] (live keys not read)" in err
 
 
 def test_failed_update_exits_nonzero(pk):
@@ -221,7 +221,7 @@ def litellm_key_allows(model, key_models):
         "*" in p and re.match("^" + p.replace("*", ".*") + "$", model) for p in key_models)
 
 
-@pytest.mark.parametrize("model", ["coder", "flash", "local/qwen3.8-flash-next", "local/muse-glimmer-1.5-30b",
+@pytest.mark.parametrize("model", ["coder", "vision", "local/qwen3.6-35b-a3b", "local/muse-glimmer-1.5-30b",
                                    "claude-sonnet-4-5-20250929", "claude-haiku-4-5"])
 def test_harness_models_still_reachable(pk, model):
     for name in ("claude-code", "hermes", "codex", "opencode"):

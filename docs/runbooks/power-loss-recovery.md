@@ -23,7 +23,6 @@ What happens when the home power fails (the hypervisor and Walter go down hard; 
 | Firewall | ufw and `docker-user-rules.service` (the `WALTER-PUBLISHED` chain) start at boot. |
 | Backups | `spark-backup.timer` has `Persistent=true`: if the 03:30 UTC run was missed, it runs shortly after boot. `spark-offsite.timer` (04:30 UTC, if enabled) is `Persistent=true` too. |
 | Update check | `spark-update-check.timer` is also `Persistent=true`. |
-| Ollama (retired) | Stays off: its drop-in requires `/etc/ollama-enabled`, even if another unit `Wants=` it. |
 
 ## What to check
 

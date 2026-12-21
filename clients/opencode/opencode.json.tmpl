@@ -34,15 +34,6 @@
           "modalities": { "input": ["text"], "output": ["text"] },
           "limit": { "context": 131072, "output": 32768 }
         },
-        "big": {
-          "name": "big (Qwen3-Coder-Next)",
-          "tool_call": true,
-          "reasoning": false,
-          "attachment": false,
-          "temperature": true,
-          "modalities": { "input": ["text"], "output": ["text"] },
-          "limit": { "context": 131072, "output": 32768 }
-        },
         "vision": {
           "name": "vision (same model as coder: Muse Glimmer 1.5 30B)",
           "tool_call": true,
@@ -52,15 +43,6 @@
           "temperature": true,
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "limit": { "context": 131072, "output": 32768 }
-        },
-        "hermes": {
-          "name": "hermes (64K)",
-          "tool_call": true,
-          "reasoning": false,
-          "attachment": false,
-          "temperature": true,
-          "modalities": { "input": ["text"], "output": ["text"] },
-          "limit": { "context": 65536, "output": 16384 }
         }
       }
     }

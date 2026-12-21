@@ -63,7 +63,7 @@ by Pocket-ID at login, or gets 403 from oauth2-proxy (telemetry, digest).
 
 ## 2. Open WebUI account
 
-Nothing to do. The account is created on the user's first OIDC login, with role `user`. They see the models that have public-read access grants (`coder`, `coder-fast`, `big`, `vision`, `hermes`); admin-only models such as `hermes-agent` stay hidden.
+Nothing to do. The account is created on the user's first OIDC login, with role `user`. They see the models that have public-read access grants (`coder`, `coder-fast`, `vision`); admin-only models such as `hermes-agent` stay hidden.
 
 Tell them to pick **Dark** in Settings → General to get the theme; there is no server-side default.
 
@@ -79,7 +79,7 @@ set -a; . ./.env; set +a
 curl -s http://${BACKEND_WG_IP}:4000/key/generate \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H 'Content-Type: application/json' \
   -d '{"key_alias":"alice","rpm_limit":60,"max_parallel_requests":4,
-       "models":["coder","coder-fast","big","flash","vision","hermes","local/*","claude-*"],
+       "models":["coder","coder-fast","vision","local/*","claude-*"],
        "metadata":{"kind":"user","lab":false}}' \
   | jq -r .key | sudo install -m 600 /dev/stdin keys/alice.key
 ```

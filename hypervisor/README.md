@@ -28,7 +28,7 @@ The host that runs Walter is managed outside this repo, by a separate (private) 
 - **Two RTX 3090s, both PCIe Gen4 x8 on CPU root ports**, through an x16 → x8/x8 bifurcation riser (installed 2026-10-04). Before the riser the second GPU sat in a chipset slot at x1.
 - In Walter, `nvidia-smi --query-gpu=index,pcie.link.gen.max,pcie.link.width.current --format=csv` shows `4, 8` for both GPUs. The link drops to Gen1/2 at idle (power saving) and returns to Gen4 under load.
 - Weight uploads run at 10–13 GB/s per GPU, so cold model loads are limited by the models disk (about 2.8 GB/s through virtio), not by PCIe. The second GPU's cold load of `coder-fast` went from 18–22 s on x1 to 12 s.
-- There is no NVLink and no P2P between GeForce cards under vfio. llama.cpp's experimental tensor split therefore goes through host shared memory (NCCL SHM transport). It pays off for the dense split model (`hermes`), not for the MoE `big`. Row split does not load on the pinned llama.cpp build. Numbers: [walter/llama-swap/BENCHMARKS.md](../walter/llama-swap/BENCHMARKS.md).
+- There is no NVLink and no P2P between GeForce cards under vfio. llama.cpp's experimental tensor split therefore goes through host shared memory (NCCL SHM transport). It paid off for the dense split models (retired); the retired 3B-active MoE `big` gained nothing from it. Row split does not load on the pinned llama.cpp build. Numbers: [walter/llama-swap/BENCHMARKS.md](../walter/llama-swap/BENCHMARKS.md).
 - Models are placed one per GPU, layer-split or tensor-split. See [ARCHITECTURE](../ARCHITECTURE.md).
 
 ## Hardware changes (GPUs, risers, slots)
@@ -64,7 +64,7 @@ ssh ${BACKEND_SSH_USER}@${BACKEND_LAN_IP} \
 virsh -c qemu:///system autostart <walter-domain>
 ```
 
-Then run the checks in [power-loss-recovery §2](../docs/runbooks/power-loss-recovery.md#2-walter) and load each split model once (`big`, `hermes`) to exercise both GPUs.
+Then run the checks in [power-loss-recovery §2](../docs/runbooks/power-loss-recovery.md#2-walter) and load `coder` and `coder-fast` once each to exercise both GPUs.
 
 ## Troubleshooting
 

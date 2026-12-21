@@ -22,7 +22,7 @@ C8 = load_yaml(CONTRACTS / "hermes-profile.yaml")
 CLIENTS_EX = C8["blocks"]["clients"]["example"]
 JUDGE_EX = C8["blocks"]["judge"]["example"]
 MARK = C8["blocks"]["judge"]["marker"]
-PERSONAL = {"model": {"default": "big", "personal": "kept"}, "agent": {"max_turns": 90},
+PERSONAL = {"model": {"default": "vision", "personal": "kept"}, "agent": {"max_turns": 90},
             "custom_providers": [{"name": "other", "base_url": "https://other.example.org/v1"}],
             "hooks_auto_accept": False}
 pytestmark = pytest.mark.skipif(shutil.which("envsubst") is None, reason="envsubst (gettext-base) is needed")

@@ -13,7 +13,7 @@ models:
     placement: gpu1                      # gpu0 | gpu1 | both
     ctx: 32768
     n_max: 8192                          # -n output backstop
-    image: image                         # image | image-next (llama-swap macros)
+    image: image                         # image | image-lab (llama-swap macros)
     split: layer                         # both only: layer | tensor
     cpu_experts: null                    # both only: -ot regex of MoE expert tensors kept on the CPU
     sampling: {temp: 0.7, top_p: 0.95}   # temp top_p top_k min_p typical_p presence_penalty frequency_penalty repeat_penalty

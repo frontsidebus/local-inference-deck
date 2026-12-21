@@ -107,7 +107,7 @@ keys:
   - {"name": "INFERENCE_MODELS_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/inference", "sanitize": "check"}
   - {"name": "INTERP_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/interp", "sanitize": "check"}
   - {"name": "JUDGE_MODE", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "frontier", "sanitize": "judge-knob"}
-  - {"name": "JUDGE_LOCAL_MODEL", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "big", "sanitize": "judge-knob"}
+  - {"name": "JUDGE_LOCAL_MODEL", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "coder-fast", "sanitize": "judge-knob"}
   - {"name": "JUDGE_FRONTIER_CMD", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "claude", "sanitize": "judge-knob"}
   - {"name": "JUDGE_FRONTIER_DAILY_MAX", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "20", "sanitize": "judge-knob"}
   - {"name": "JUDGE_FRONTIER_MAX_USD", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "2", "sanitize": "judge-knob"}

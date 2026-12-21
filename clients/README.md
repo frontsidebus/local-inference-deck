@@ -21,12 +21,9 @@ model is swapped on Walter:
 |---|---|---|---|
 | `coder` | Muse Glimmer 1.5 30B dense, reasoning, image input | 131072 | default everywhere |
 | `coder-fast` | Qwen3.6-35B-A3B MoE, reasoning | 131072 | small/background model; shares the GPUs with `coder` |
-| `big` | Qwen3-Coder-Next, no reasoning | 131072 | evicts the `coder` pair |
 | `vision` | the same model as `coder` (Muse Glimmer 1.5 30B) | 131072 | kept as a stable name; does not evict anything |
-| `hermes` | Hermes 4.3 36B | 65536 | evicts the `coder` pair |
 
-Use `big` and `hermes` sparingly when others share the box: loading any of
-them unloads `coder` + `coder-fast` for everyone.
+No alias evicts the `coder` pair any more. (`big`, `hermes` and `flash` were retired 2026-12-21.)
 
 ## Layout
 
@@ -188,7 +185,7 @@ fragment becomes the config and Hermes fills in defaults on first run.
 - Provider `custom:spark` (`api_mode: chat_completions`), default model `coder`,
   `max_tokens: 32768`. Per-model `context_length` lives under
   `custom_providers[spark].models`; don't set `model.context_length`, which would
-  override all of them (including `hermes`, which is 64K).
+  override all of them.
 - Switch models with `hermes-spark -m coder-fast` or in-session `/model custom:spark:coder-fast`.
 - The wrapper sets `HERMES_API_TIMEOUT` and `HERMES_API_CALL_STALE_TIMEOUT` to 900 s
   (cold loads take ~30 s).
@@ -210,15 +207,15 @@ fragment becomes the config and Hermes fills in defaults on first run.
 - `enabled_providers: ["spark"]` hides every other provider; `share: "disabled"`, `autoupdate: false`.
 - `model: spark/coder`; `small_model: spark/coder-fast` (session titles etc.).
 - Reasoning models use `interleaved.field = "reasoning_content"` (LiteLLM's field name).
-  All five aliases are defined; `coder` and `vision` (one model) accept image attachments.
+  All three aliases are defined; `coder` and `vision` (one model) accept image attachments.
 - Install/upgrade: `npm i -g opencode-ai --prefix ~/.local`.
 
 ## Cline (VS Code)
 
 Manual: API Provider **OpenAI Compatible**, Base URL `https://${SPARK_API_HOST}/v1`,
 API key = the contents of a dedicated key (ideally its own, not another harness's),
-Model ID `coder` / `coder-fast` / etc. Set the context window to 131072 (65536 for
-`hermes`) and max output manually in the model config section.
+Model ID `coder` / `coder-fast` / etc. Set the context window to 131072
+and max output manually in the model config section.
 
 ## Smoke tests
 

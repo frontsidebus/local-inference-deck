@@ -170,3 +170,17 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Not yet measured.** Prompts beyond a few thousand tokens, VRAM near full context, the sec-evals upgrade gate. Open upstream: llama.cpp issue #35250 (broken `tool_calls` at times), PR #35283, PR #35154.
 
 **Revisit when** the gate fails or tool calls break in the harnesses: the fallback is the previous `qwen3.8-27b` entry (git history), as long as its GGUF is still on disk.
+
+---
+
+## 14. Retire `big`, `flash` and `hermes` (the model)
+
+**Date:** 2026-12-21 · **Status:** accepted
+
+**Context.** Three two-GPU models were still served next to the coding pair: `big` (Qwen3-Coder-Next), `flash` (Qwen3.8-Flash-Next, experimental) and `hermes` (Hermes 4.3 36B). In the 30 days before the decision they answered 4, 4 and 1 requests. Each of them evicted the coding pair when it loaded, and failed in game and host mode.
+
+**Decision.** The three llama-swap entries and their gateway aliases are removed. The local lineup is `coder` and `vision` (Muse Glimmer 1.5 30B, GPU0) and `coder-fast` (Qwen3.6 35B-A3B, GPU1), plus the lab registry, Project Maya, the host-inference pilot and the opt-in frontier routes, all unchanged. The Hermes agent (the harness) is not affected: only the model alias `hermes` goes.
+
+**Cost.** Removing aliases is a major change of the gateway contract: 1.2 → 2.0. `evicts_coding_pair` stays in the contract (false for every alias), so consumers that read it need no change. agent-judge and sec-evals accept the new major in companion changes ([deck.lock](../deck.lock)). The routing in decision 12 that named `flash` for CVSS triage has no served replacement that was measured ([model-guide.md](model-guide.md)). Unknown model ids keep their 16384 output cap.
+
+**Revisit when** a task needs a model that does not fit one 24 GB card: add it through the lab registry first.

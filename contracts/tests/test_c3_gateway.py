@@ -66,7 +66,7 @@ def test_frontier_routes_are_optional_paid_and_apart_from_every_other_route():
     """The frontier routes sit in one @@if FRONTIER_GATEWAY@@ block (off in the example site), leave Walter (no
     api_base, a provider key of their own) and share no name with an alias, the pilot, local/* or the claude-*
     safety net, which keeps answering plain Claude names with coder."""
-    assert GW["contract_version"] == "1.2" and FRONTIER_PREFIX == "frontier/" and FRONTIER_ROUTES
+    assert GW["contract_version"] == "2.0" and FRONTIER_PREFIX == "frontier/" and FRONTIER_ROUTES
     assert load_json(CONTRACTS / "aliases.json")["frontier_prefix"] == FRONTIER_PREFIX
     text = (REPO / "walter/gateway/litellm.yaml.tmpl").read_text()
     blocks = re.findall(r"@@if ([A-Z_]+)@@(.*?)@@endif@@", text, re.S)
