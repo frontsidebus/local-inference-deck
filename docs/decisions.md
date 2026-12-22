@@ -184,3 +184,23 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Cost.** Removing aliases is a major change of the gateway contract: 1.2 → 2.0. `evicts_coding_pair` stays in the contract (false for every alias), so consumers that read it need no change. agent-judge and sec-evals accept the new major in companion changes ([deck.lock](../deck.lock)). The routing in decision 12 that named `flash` for CVSS triage has no served replacement that was measured ([model-guide.md](model-guide.md)). Unknown model ids keep their 16384 output cap.
 
 **Revisit when** a task needs a model that does not fit one 24 GB card: add it through the lab registry first.
+
+## 15. Trace store: Quickwit with full content, gateway logger, Langfuse later
+
+**Date:** 2026-12-22 · **Status:** accepted
+
+**Context.** There was no way to answer "what did this agent send, to which model, and what came back": Prometheus has counters, LiteLLM's spend log has tokens and cost but no content, and the judge keeps only what it reviews. The owner decided: record full prompts and responses on the backend, keep them 90 days, start with Quickwit and gateway traces, and put the search UI on its own hostname behind Pocket-ID.
+
+**Decision.** An optional stack, off unless `SPARK_TRACES_HOST` is set ([walter/traces/README.md](../walter/traces/README.md)):
+
+- **Store:** single-node Quickwit 0.9.3 on Walter, local files in `${MODELS_DIR}/traces` (0700, own uid), bound to the WireGuard address, retention `TRACES_RETENTION_DAYS` (90).
+- **Gateway traces:** a custom LiteLLM log callback (`spark_traces.py`) that writes one flat document per call to Quickwit's ingest API. LiteLLM's built-in OpenTelemetry export to Quickwit's OTLP endpoint was probed and rejected: about 8 spans per call (database, auth and router spans next to the model call), a fixed span schema with the useful fields in untyped attributes, no frontier-fallback marker, and inline images stored as base64. The callback has only log events, a bounded queue and one thread, and drops instead of blocking.
+- **Agent events:** a Hermes shell hook on the workstation with a local spool, shipped over SSH to Walter. No ingest endpoint on the edge.
+- **Access:** Quickwit's own UI behind a third oauth2-proxy instance and group `${TRACES_GROUP}`; the edge forwards only the UI, read-only metadata and search. Grafana gets a Quickwit data source and one dashboard.
+- **Backups:** the trace data is excluded from local and offsite backups.
+
+**Cost.** The store holds whatever was sent to a model, including secrets pasted into prompts; anyone in `${TRACES_GROUP}` or with a shell on Walter can read all of it. Quickwit has no authentication, so two firewall rules and the nginx allow-list are the whole gate. Traces are best effort (dropped when Quickwit is down or over its ingest rate), not an audit log. One more gateway recreate when it is turned on. Measured size: about 20 MB of index per 1,000 agent calls of 113 KB each. C2 (edge contract) 1.0 → 1.1, additive.
+
+**Not done.** Langfuse (trace trees, scoring, prompt management) is phase 2: it needs four more services and would hold a second copy of the content. Shippers for Claude Code, Codex and OpenCode events. Redaction of secrets in recorded content.
+
+**Revisit when** the store is used for more than search (evaluation, scoring: build Langfuse), or a second person needs access to only their own traces (Quickwit cannot do that; it needs a proxy that adds a key filter).

@@ -24,15 +24,17 @@ Internet ──443──> nginx ──wg0 (EDGE_WG_IP -> BACKEND_WG_IP)──> b
 | `nginx/nginx.conf` | `/etc/nginx/nginx.conf` | Ubuntu stock, except `ssl_protocols TLSv1.2 TLSv1.3` |
 | `nginx/conf.d/phase3-http.conf` | `/etc/nginx/conf.d/` | `server_tokens off`, limit zones, websocket + no-credentials maps |
 | `nginx/snippets/{proxy,tls}-common.conf` | `/etc/nginx/snippets/` | proxy headers; certbot TLS params + HSTS etc. |
-| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,10-apex,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
+| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,10-apex,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set, `70-traces` when `SPARK_TRACES_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
 | `nginx/bootstrap/00-acme-bootstrap.tmpl` | `sites-available/00-acme-bootstrap` | temporary port-80-only site for the first certs |
 | `nginx/bootstrap/60-digest-acme.tmpl` | `sites-available/60-digest-acme` | digest only: ACME-only port-80 stub that `sites-enabled/60-digest` points at until the digest cert exists (removed once the full site is linked) |
+| `nginx/bootstrap/70-traces-acme.tmpl` | `sites-available/70-traces-acme` | traces only: the same ACME-only stub for `sites-enabled/70-traces` |
 | `nginx/snippets/pocketid-setup-lock.conf.in` | `snippets/pocketid-setup-lock.conf` | optional; rendered by `scripts/setup-lock.sh` (one `allow` per admin IP) |
 | `letsencrypt/renewal-hooks/deploy/reload-nginx.sh` | same path under `/etc/letsencrypt` | `nginx -t -q && systemctl reload nginx` |
 | `oauth2-proxy/oauth2-proxy.cfg.tmpl` | `/etc/oauth2-proxy/oauth2-proxy.cfg` (root:oauth2-proxy 0640) | no secrets in it |
 | `oauth2-proxy/oauth2-proxy.service.tmpl` | `/etc/systemd/system/oauth2-proxy.service` | hardened; secrets via `LoadCredential=` |
 | `oauth2-proxy/oauth2-proxy-digest.cfg.tmpl` | `/etc/oauth2-proxy-digest/oauth2-proxy.cfg` (root:oauth2-proxy 0640) | optional second instance (digest gate, 127.0.0.1:4181; only when `SPARK_DIGEST_HOST` is set); no secrets in it |
 | `oauth2-proxy/oauth2-proxy-digest.service.tmpl` | `/etc/systemd/system/oauth2-proxy-digest.service` | optional second instance; secrets via `LoadCredential=` |
+| `oauth2-proxy/oauth2-proxy-traces.{cfg,service}.tmpl` | `/etc/oauth2-proxy-traces/oauth2-proxy.cfg`, `/etc/systemd/system/oauth2-proxy-traces.service` | optional third instance (traces gate, 127.0.0.1:4182; only when `SPARK_TRACES_HOST` is set) |
 | `fail2ban/jail.local.tmpl` | `/etc/fail2ban/jail.local` | sshd, nginx-limit-req, recidive; `banaction = ufw` |
 | `fail2ban/jail.d/sshd-ubuntu.local` | `/etc/fail2ban/jail.d/` | Ubuntu 24.04 unit is `ssh.service`; without this the sshd jail matched nothing |
 | `wireguard/wg0.conf.tmpl` | `/etc/wireguard/wg0.conf` (0600) | private key injected at install from `/etc/wireguard/privatekey` |
@@ -61,7 +63,11 @@ Optional digest site: `SPARK_DIGEST_HOST` switches it on. Then `DIGEST_PORT` (de
 are added to `COVENANT_VARS`. With `SPARK_DIGEST_HOST` empty none of them is needed and the deploy
 is exactly the six-site one, plus a single `digest: off` line.
 
-Both client ids must be the ids Pocket-ID really has, which are not always the client names (see
+Optional traces site: `SPARK_TRACES_HOST` switches it on, with `TRACES_PORT` (default 7280),
+`TRACES_GROUP` (default `traces-viewers`) and `OAUTH2_PROXY_TRACES_CLIENT_ID` (default `traces`), in
+the same way; off, the deploy prints one `traces: off` line.
+
+The client ids must be the ids Pocket-ID really has, which are not always the client names (see
 [Pocket-ID clients and groups](#pocket-id-clients-and-groups)). They are not secrets.
 
 ### The edge's site values: a covenant slice
@@ -101,6 +107,7 @@ which `deploy.sh` calls. Existing files are never overwritten; values are never 
 | oauth2-proxy client secret | `/etc/oauth2-proxy/client-secret` | root:root 0600 | **from Pocket-ID** when the `OAUTH2_PROXY_CLIENT_ID` client is created; store with `deploy.sh --set-client-secret` |
 | oauth2-proxy digest cookie secret | `/etc/oauth2-proxy-digest/cookie-secret` | root:root 0600 | ditto; the digest instance, only when `SPARK_DIGEST_HOST` is set |
 | oauth2-proxy digest client secret | `/etc/oauth2-proxy-digest/client-secret` | root:root 0600 | **from Pocket-ID** for the `OAUTH2_PROXY_DIGEST_CLIENT_ID` client; store with `deploy.sh --set-client-secret --instance digest` |
+| oauth2-proxy traces cookie and client secret | `/etc/oauth2-proxy-traces/{cookie-secret,client-secret}` | root:root 0600 | as for the digest; only when `SPARK_TRACES_HOST` is set; `deploy.sh --set-client-secret --instance traces` |
 | WireGuard private key | `/etc/wireguard/privatekey` (+ inlined into `wg0.conf`, 0600) | root:root 0600 | `wg genkey` |
 | WireGuard public key | `/etc/wireguard/publickey` | 0644 | `wg pubkey`; not secret - give it to the backend |
 | TLS keys | `/etc/letsencrypt/live/<name>/privkey.pem` | certbot | issued by `scripts/certs.sh` |
@@ -108,7 +115,7 @@ which `deploy.sh` calls. Existing files are never overwritten; values are never 
 oauth2-proxy never reads the secret files directly: systemd's `LoadCredential=` hands the
 unprivileged `oauth2-proxy` user a private copy under `%d`.
 
-`--set-client-secret` (with `--instance digest` for the second instance) reads the secret from
+`--set-client-secret` (with `--instance digest` or `--instance traces` for the other instances) reads the secret from
 stdin with no echo, writes it root 0600 without a trailing newline, and restarts the instance. It
 checks the env file like a full run, so pass the same `--env ~/covenant.env` (or run it from the
 checkout that holds the edge's `site.env`). It
@@ -126,6 +133,7 @@ own group**, so access to one site never implies another:
 | `SPARK_CHAT_HOST` | `open-webui` | `CHAT_GROUP` (`chat-users`) | Open WebUI's own OIDC login (client secret on Walter) |
 | `SPARK_TELEMETRY_HOST` | `OAUTH2_PROXY_CLIENT_ID` (`telemetry`) | `TELEMETRY_GROUP` (`telemetry-viewers`) | `oauth2-proxy` on 127.0.0.1:4180 |
 | `SPARK_DIGEST_HOST` (optional) | `OAUTH2_PROXY_DIGEST_CLIENT_ID` (`digest`, or a UUID) | `DIGEST_GROUP` (`digest-viewers`) | `oauth2-proxy-digest` on 127.0.0.1:4181 |
+| `SPARK_TRACES_HOST` (optional) | `OAUTH2_PROXY_TRACES_CLIENT_ID` (`traces`, or a UUID) | `TRACES_GROUP` (`traces-viewers`) | `oauth2-proxy-traces` on 127.0.0.1:4182 |
 
 Every client is set up the same way: confidential (it has a client secret), PKCE on (oauth2-proxy
 sends `code_challenge_method=S256`), callback `https://<site>/oauth2/callback` (Open WebUI:
@@ -283,17 +291,38 @@ Enabling it on a live edge:
    `/etc/oauth2-proxy-digest/client-secret` (root 0600) and restarts `oauth2-proxy-digest`, which
    ends the 500 window.
 
-`--instance` takes `telemetry` (the default) or `digest` and only matters with
+`--instance` takes `telemetry` (the default), `digest` or `traces` and only matters with
 `--set-client-secret`. It needs a value (`--instance` alone exits 2 with a message), and
-`--instance digest` is refused while the digest is off.
+`--instance digest` / `--instance traces` is refused while that site is off.
+
+## Traces (optional; third oauth2-proxy instance)
+
+The trace store on Walter ([walter/traces/README.md](../walter/traces/README.md)) is published by
+`70-traces` and gated by a third oauth2-proxy instance on `127.0.0.1:4182` (config dir
+`/etc/oauth2-proxy-traces`, unit `oauth2-proxy-traces`, its own cookie, client and group). It is
+opt-in through `SPARK_TRACES_HOST` and deploys exactly like the digest above: ACME-only stub
+(`70-traces-acme`) until the cert exists, then the full site, then
+`deploy.sh --set-client-secret --instance traces`. Checklist:
+[docs/runbooks/traces-deploy.md](../docs/runbooks/traces-deploy.md).
+
+Two things differ from the digest:
+
+- **The upstream has no authentication of its own and holds full prompts and responses.** The site
+  is therefore an allow-list, not a pass-through: only `/ui/*`, `/api/v1/<index>/search` (`GET`,
+  `HEAD`, `POST`) and the read-only metadata paths (`/api/v1/indexes`, `/indexes/<id>`,
+  `.../describe`, `.../splits`, `/cluster`, `/config`, `/version`; `GET`, `HEAD`) are proxied, each
+  behind `auth_request`. Any other path answers 404 and any other method 405, so ingest, index
+  changes and deletes cannot be reached through the edge even with a session. Keep it that way when
+  editing the site (`covenant/tests/test_traces_site.py`).
+- Responses carry `Cache-Control: no-store`.
 
 ## Verify
 
 ```
 sudo nginx -t && systemctl is-active nginx wg-quick@wg0 oauth2-proxy fail2ban ufw
-systemctl is-active oauth2-proxy-digest   # only with the digest on
-ss -ltn | grep -E ':418[01] '             # 127.0.0.1:4180 (and 127.0.0.1:4181 with the digest)
-ls -l /etc/nginx/sites-enabled/           # 00-default ... 50-telemetry (+ 60-digest), all -> sites-available
+systemctl is-active oauth2-proxy-digest   # only with the digest on (oauth2-proxy-traces: with traces on)
+ss -ltn | grep -E ':418[012] '            # 127.0.0.1:4180 (and :4181 with the digest, :4182 with traces)
+ls -l /etc/nginx/sites-enabled/           # 00-default ... 50-telemetry (+ 60-digest, 70-traces), all -> sites-available
 sudo wg show wg0 latest-handshakes
 sudo ufw status verbose                   # 22, 80, 443/tcp + WG_PORT/udp; plus any fail2ban REJECT lines
 sudo fail2ban-client status            # jails: nginx-limit-req, recidive, sshd
@@ -322,6 +351,7 @@ webroot, and the installer only reloads nginx afterwards).
   The digest instance is the same: `systemctl disable --now oauth2-proxy-digest` and remove
   `sites-enabled/60-digest` (whether it points at the full site or the `60-digest-acme` stub), then clear `SPARK_DIGEST_HOST` so later deploys skip it. Full removal
   (files, secrets dir, cert): [walter/digest/README.md#rollback](../walter/digest/README.md#rollback).
+  The traces instance likewise: `oauth2-proxy-traces`, `sites-enabled/70-traces`, `SPARK_TRACES_HOST`.
 - WireGuard / fail2ban / ufw: previous files are not kept by deploy.sh; they are small and fully
   described by this directory, so re-render from a known-good commit.
 

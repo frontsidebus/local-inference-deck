@@ -2,14 +2,14 @@
 contracts/edge.yaml agree with the rendered edge (covenant) and backend (walter) files.
 
 The port part of C2 is walter/tests/test_port_invariants.py (it reads the same contract). Everything is rendered
-with scripts/render.sh and site.env.example (digest on, with a fake example host). No site values.
+with scripts/render.sh and site.env.example (digest and traces on, with fake example hosts). No site values.
 Run: python3 -m pytest contracts/tests -q -p no:cacheprovider
 """
 import re
 
 import pytest
 
-from contract_helpers import CONTRACTS, REPO, example_env, example_value, load_yaml, render
+from contract_helpers import CONTRACTS, OPTIONAL_HOSTS, REPO, example_env, example_value, load_yaml, render
 
 EDGE = load_yaml(CONTRACTS / "edge.yaml")
 SITES = REPO / "covenant/nginx/sites-available"
@@ -31,7 +31,7 @@ def out(tmp_path_factory):
 
 def _sub(text):
     """${KEY} -> its site.env.example value (what render.sh does), for contract strings."""
-    return re.sub(r"\$\{(\w+)\}", lambda m: example_value(m.group(1)) or "digest.example.com", text)
+    return re.sub(r"\$\{(\w+)\}", lambda m: example_value(m.group(1)) or OPTIONAL_HOSTS[m.group(1)], text)
 
 
 def test_contract_header():
@@ -55,7 +55,7 @@ def test_every_edge_site_is_in_the_contract():
         assert f"server_name ${{{v['host']}}};" in (SITES / f"{v['edge_site']}.tmpl").read_text(), key
 
 
-@pytest.mark.parametrize("name", ["telemetry", "digest"])
+@pytest.mark.parametrize("name", ["telemetry", "digest", "traces"])
 def test_oauth2_proxy_clients(out, name):
     c = EDGE["oidc"]["clients"][name]
     cfg = out[c["relying_party"].removesuffix(".tmpl")]

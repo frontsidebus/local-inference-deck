@@ -5,10 +5,11 @@
 # Versioning (contracts/README.md): minor = additive; major = a changed port, a removed or renamed key or header,
 # or a changed meaning.
 contract: edge
-contract_version: "1.0"
+contract_version: "1.1"
 
 # Backend ports on BACKEND_WG_IP that edge nginx proxies to. FIXED INVARIANTS: site.env carries them for the
-# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT; compose and firewall use them).
+# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT and TRACES_PORT; compose and firewall
+# use them).
 backend_bind: BACKEND_WG_IP
 ports:
   WEBUI_PORT:     {port: 3000, edge_site: 20-chat,      host: SPARK_CHAT_HOST,      stack: webui,     backend: published}
@@ -17,6 +18,10 @@ ports:
   TELEMETRY_PORT: {port: 3200, edge_site: 50-telemetry, host: SPARK_TELEMETRY_HOST, stack: telemetry, backend: host-network}
   DIGEST_PORT:    {port: 3300, edge_site: 60-digest,    host: SPARK_DIGEST_HOST,    stack: digest,    backend: host-network,
                    optional: "SPARK_DIGEST_HOST empty = off (both deploy.sh skip every digest part)"}
+  # 1.1: the trace store's Quickwit. The edge forwards a READ-ONLY subset (the UI, index metadata, search); see
+  # covenant/nginx/sites-available/70-traces.tmpl. The gateway's docker subnet reaches the same port for ingest.
+  TRACES_PORT:    {port: 7280, edge_site: 70-traces,    host: SPARK_TRACES_HOST,    stack: traces,    backend: host-network,
+                   optional: "SPARK_TRACES_HOST empty = off (both deploy.sh skip every traces part)"}
 
 # The only peer the backend accepts proxied traffic (and X-Forwarded-*) from.
 trusted_proxy:
@@ -50,11 +55,18 @@ oidc:
       relying_party: covenant/oauth2-proxy/oauth2-proxy-digest.cfg.tmpl
       edge_listener: "127.0.0.1:4181"
       optional: SPARK_DIGEST_HOST
+    traces:
+      id_key: OAUTH2_PROXY_TRACES_CLIENT_ID
+      group_key: TRACES_GROUP
+      callback: "https://${SPARK_TRACES_HOST}/oauth2/callback"
+      relying_party: covenant/oauth2-proxy/oauth2-proxy-traces.cfg.tmpl
+      edge_listener: "127.0.0.1:4182"
+      optional: SPARK_TRACES_HOST
 
-# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest). The edge sets them only from
+# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest, 70-traces). The edge sets them only from
 # auth_request_set and blanks the oauth2-proxy originals; the backend apps display them and never authorise on them.
 auth_headers:
-  gated_sites: [50-telemetry, 60-digest]
+  gated_sites: [50-telemetry, 60-digest, 70-traces]
   set: [X-Forwarded-User, X-Forwarded-Email]
   cleared: [X-Auth-Request-User, X-Auth-Request-Email]
   gateway: "Authorization: Bearer <key> is passed through to LiteLLM (40-api); the edge adds no identity header"

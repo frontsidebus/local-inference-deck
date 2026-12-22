@@ -148,6 +148,7 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
 - Telemetry: `/api/v1/stream` (server-sent events every 2 s) is unbuffered in nginx. The app runs fixed server-side Prometheus queries and shares one cached snapshot between all viewers, so viewer count does not drive query load (about 28 MiB of RAM). Endpoints: `/api/v1/telemetry`, `/api/v1/stream`, `/healthz`.
 - Digest: on demand only. `POST /api/runs/<watch>/now` starts one background run per watch (collect, dedupe, LLM curation, Markdown + JSON), with progress over SSE. The only state-changing route also refuses browser cross-site requests. An operator on Walter can trigger the same route with `curl`. Deployed only when `SPARK_DIGEST_HOST` is set; otherwise both deploy scripts skip it ([walter/digest/README.md](walter/digest/README.md), [runbook](docs/runbooks/digest-deploy.md)). It was built by the local Hermes agent under the agent judge (pilot 2, [docs/agent-judge.md](docs/agent-judge.md)).
 - Both apps use host networking, which bypasses Docker's `DOCKER-USER` chain, so ufw on `wg0` is their gate ([firewall model](#network-exposure-and-firewall-layers)).
+- Traces (optional, `SPARK_TRACES_HOST`): a third site of the same shape, `70-traces` → `oauth2-proxy-traces` on `127.0.0.1:4182` (group `${TRACES_GROUP}`) → Quickwit on `${BACKEND_WG_IP}:7280`. Quickwit holds one document per gateway call, with the full prompt and response, written by a LiteLLM log callback (`spark_traces.py`: bounded queue, one background thread, drops instead of blocking), and Hermes agent events shipped from the workstation over SSH. Quickwit's API has no authentication, so the edge forwards only its UI, read-only metadata and search; ingest and index management are reachable from Walter only. The data is in `${MODELS_DIR}/traces` (0700), kept `TRACES_RETENTION_DAYS` days and not backed up ([walter/traces/README.md](walter/traces/README.md)).
 
 ## Ports and bind addresses
 
@@ -161,6 +162,7 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
 | Postgres 17 | gateway docker network only | LiteLLM | not published |
 | telemetry app | `${BACKEND_WG_IP}:3200` (host network) | `${EDGE_WG_IP}` | ufw on `wg0` |
 | digest app (optional) | `${BACKEND_WG_IP}:3300` (host network) | `${EDGE_WG_IP}`, Walter | ufw on `wg0` |
+| Quickwit trace store (optional) | `${BACKEND_WG_IP}:7280` (host network; gRPC 7281 and gossip udp 7280 on the same address, no rule) | `${EDGE_WG_IP}` (the edge forwards the UI and searches only), `${GATEWAY_DOCKER_SUBNET}` (ingest), Walter | ufw; no authentication of its own |
 | llama-swap | `${BACKEND_WG_IP}:8080` | `${GATEWAY_DOCKER_SUBNET}`, Walter | ufw + llama-swap API key |
 | llama-server instances | `127.0.0.1:10001+` | llama-swap | loopback |
 | Prometheus / Grafana | `127.0.0.1:9090` / `127.0.0.1:3001` | SSH tunnel | loopback |
@@ -176,6 +178,7 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
 | SSH | `:22` | internet, fail2ban-protected, root login off |
 | oauth2-proxy (telemetry) | `127.0.0.1:4180` | nginx |
 | oauth2-proxy-digest (optional) | `127.0.0.1:4181` | nginx |
+| oauth2-proxy-traces (optional) | `127.0.0.1:4182` | nginx |
 
 ### Workstation
 
@@ -282,6 +285,7 @@ Rotation: [docs/runbooks/rotate-secrets.md](docs/runbooks/rotate-secrets.md).
 - **Contents.** `pg_dump -Fc` of LiteLLM plus roles; online SQLite `.backup` of Open WebUI and Pocket-ID (integrity-checked); `pocket-id export`; volume tarballs without the live DB files; a config tarball of `/srv/*/`, `/etc/llama-swap`, units, scripts, ufw rules, fstab and the Hermes config; a manifest of versions and digests; `SHA256SUMS`. Local snapshots are root-only (700/600) and **not encrypted**; they contain every secret.
 - **Offsite.** `spark-offsite.timer` (04:30 UTC, after the local backup) copies `${MODELS_DIR}/backups` with restic to a private, versioned S3 bucket, using an IAM user that can touch only that bucket. restic encrypts client-side; the repo password lives only in `/etc/spark-restic/password` (outside the backed-up tree) and in the owner's offline copy. Retention 14 daily, 8 weekly, 6 monthly; a 25 % data check every Sunday. Off when `RESTIC_BUCKET` is empty. Setup, fresh-machine restore and removal: [walter/backup/OFFSITE.md](walter/backup/OFFSITE.md).
 - **Restore.** `spark-backup-restore-test.sh` restores the latest snapshot into throwaway containers and checks it (non-destructive). Per-component restore steps and a whole-VM rebuild are installed as `${MODELS_DIR}/backups/RESTORE.md`. Two traps: a restored Pocket-ID needs `DELETE FROM francis_hosts;` (a stale cluster heartbeat) before it starts, and Pocket-ID's signing keys are encrypted with `ENCRYPTION_KEY`, so the env file must come from the same snapshot.
+- **Not backed up:** the optional trace store's data (`${MODELS_DIR}/traces`, full prompts and responses) is in neither the local nor the offsite backup, on purpose ([walter/traces/README.md](walter/traces/README.md#backups)).
 - Covenant holds no user data and is not in these backups: it is rebuilt with `covenant/deploy.sh` (each live deploy snapshots `/etc/nginx` to `/var/backups/covenant/` first). The workstation's judge review data and Hermes state are outside these backups.
 
 ### Update check

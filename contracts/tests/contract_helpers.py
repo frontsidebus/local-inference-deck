@@ -28,11 +28,16 @@ def example_value(key):
     return m.group(1).strip('"') if m else None
 
 
-def example_env(tmp: Path, digest=True) -> Path:
-    """site.env.example, with the optional digest app turned on (a fake example host) when asked."""
+OPTIONAL_HOSTS = {"SPARK_DIGEST_HOST": "digest.example.com", "SPARK_TRACES_HOST": "traces.example.com"}
+
+
+def example_env(tmp: Path, digest=True, traces=True) -> Path:
+    """site.env.example, with the optional digest app and trace store turned on (fake example hosts) when asked."""
     text = EXAMPLE.read_text()
-    if digest:
-        text = re.sub(r"^SPARK_DIGEST_HOST=.*$", 'SPARK_DIGEST_HOST="digest.example.com"', text, flags=re.M)
+    for key, on in (("SPARK_DIGEST_HOST", digest), ("SPARK_TRACES_HOST", traces)):
+        if on:
+            text, n = re.subn(rf"^{key}=.*$", f'{key}="{OPTIONAL_HOSTS[key]}"', text, flags=re.M)
+            assert n == 1, key
     env = tmp / "site.env"
     env.write_text(text)
     return env

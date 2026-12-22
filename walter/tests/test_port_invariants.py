@@ -2,12 +2,13 @@
 
 Covenant's nginx sites proxy to ${BACKEND_WG_IP}:<port>; Walter publishes/binds those ports on
 BACKEND_WG_IP (compose), lets only the edge reach them (docker-user-rules.sh PORTS, and the ufw
-rules for the host-network apps), and walter/deploy.sh pins DIGEST_PORT to 3300. The ports are
-fixed invariants: WebUI 3000, Pocket-ID 1411, LiteLLM 4000, telemetry 3200, digest 3300, read from the C2 contract
+rules for the host-network apps), and walter/deploy.sh pins DIGEST_PORT to 3300 and TRACES_PORT to 7280. The ports
+are fixed invariants: WebUI 3000, Pocket-ID 1411, LiteLLM 4000, telemetry 3200, digest 3300, traces 7280, read from
+the C2 contract
 contracts/edge.yaml (the trusted proxy, OIDC and header parts of C2 are in contracts/tests/test_c2_edge.py).
 
-Everything is rendered with scripts/render.sh and site.env.example (digest turned on with a fake
-example host, as in test_deploy.env_on). Run:
+Everything is rendered with scripts/render.sh and site.env.example (digest and traces turned on with fake
+example hosts, as in test_deploy.env_on). Run:
     python3 -m pytest walter/tests -q -p no:cacheprovider
 """
 import re
@@ -26,7 +27,7 @@ RENDER = REPO / "scripts" / "render.sh"
 EDGE = yaml.safe_load((REPO / "contracts" / "edge.yaml").read_text())
 INVARIANT = {k: v["port"] for k, v in EDGE["ports"].items()}
 EDGE_PORTS = set(INVARIANT.values())
-# telemetry and digest bind BACKEND_WG_IP themselves (ufw-gated); the others are published by compose
+# telemetry, digest and traces bind BACKEND_WG_IP themselves (ufw-gated); the others are published by compose
 HOST_NETWORK = {v["port"] for v in EDGE["ports"].values() if v["backend"] == "host-network"}
 # covenant site -> the backend port it must proxy to
 SITE_PORT = {v["edge_site"]: v["port"] for v in EDGE["ports"].values()}
@@ -38,8 +39,9 @@ def test_contract_pins_the_known_invariants():
     """A port change is a C2 major version: edge.yaml and this list change together, on purpose."""
     assert EDGE["contract"] == "edge" and EDGE["contract_version"].startswith("1.")
     assert INVARIANT == {"WEBUI_PORT": 3000, "POCKETID_PORT": 1411, "LITELLM_PORT": 4000,
-                         "TELEMETRY_PORT": 3200, "DIGEST_PORT": 3300}
-    assert HOST_NETWORK == {3200, 3300} and EDGE_STACKS == ("webui", "gateway", "telemetry", "digest")
+                         "TELEMETRY_PORT": 3200, "DIGEST_PORT": 3300, "TRACES_PORT": 7280}
+    assert HOST_NETWORK == {3200, 3300, 7280}
+    assert EDGE_STACKS == ("webui", "gateway", "telemetry", "digest", "traces")
 
 
 def _example_value(key):
@@ -56,12 +58,14 @@ def rendered(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("c2")
     text = EXAMPLE.read_text()
     text = re.sub(r"^SPARK_DIGEST_HOST=.*$", 'SPARK_DIGEST_HOST="digest.example.com"', text, flags=re.M)
+    text = re.sub(r"^SPARK_TRACES_HOST=.*$", 'SPARK_TRACES_HOST="traces.example.com"', text, flags=re.M)
     env = tmp / "site.env"
     env.write_text(text)
     out = {}
     srcs = [*(REPO / "covenant/nginx/sites-available").glob("*.tmpl"),
             REPO / "walter/firewall/ufw-rules.sh.tmpl",
             REPO / "walter/firewall/docker-user-rules.sh.tmpl",
+            REPO / "walter/traces/quickwit.yaml.tmpl",
             *(REPO / f"walter/{s}/compose.yaml.tmpl" for s in EDGE_STACKS)]
     for src in srcs:
         rel = src.relative_to(REPO).as_posix()
@@ -86,6 +90,10 @@ def test_deploy_pins_digest_port():
     assert re.search(r"DIGEST_PORT:-3300\} != 3300", (REPO / "walter/deploy.sh").read_text())
 
 
+def test_deploy_pins_traces_port():
+    assert re.search(r"TRACES_PORT:-7280\} != 7280", (REPO / "walter/deploy.sh").read_text())
+
+
 def test_edge_proxies_exactly_the_invariant_ports(rendered):
     sites = {k.rsplit("/", 1)[1]: v for k, v in rendered.items() if "/sites-available/" in k}
     for site, port in SITE_PORT.items():
@@ -102,20 +110,34 @@ def _compose_ports(text):
     return {int(p) for p in pub}, {int(p) for p in bind}
 
 
+def test_quickwit_binds_only_the_tunnel_address(rendered):
+    """Quickwit has no BIND variable: compose pins its one listen address (the image default is 0.0.0.0 and the
+    environment wins over quickwit.yaml), and quickwit.yaml carries the REST port."""
+    compose, conf = rendered["walter/traces/compose.yaml"], rendered["walter/traces/quickwit.yaml"]
+    assert re.search(rf"^\s*QW_LISTEN_ADDRESS: {re.escape(BACKEND_WG_IP)}$", compose, re.M)
+    assert re.search(rf"^listen_address: {re.escape(BACKEND_WG_IP)}$", conf, re.M)
+    assert re.search(r"^rest:\n  listen_port: 7280$", conf, re.M)
+    assert "0.0.0.0" not in re.sub(r"#.*", "", compose) and "0.0.0.0" not in re.sub(r"#.*", "", conf)
+    assert "ports:" not in compose and "network_mode: host" in compose
+
+
 def test_backend_compose_serves_the_invariant_ports(rendered):
     published, bound = set(), set()
     for s in EDGE_STACKS:
         p, b = _compose_ports(rendered[f"walter/{s}/compose.yaml"])
         published |= p
         bound |= b
+    bound.add(7280)   # traces: test_quickwit_binds_only_the_tunnel_address
     assert bound == HOST_NETWORK
     assert published == EDGE_PORTS - HOST_NETWORK
     assert published | bound == EDGE_PORTS
 
 
-def _docker_user_ports(text, digest=True):
-    if not digest:   # walter/deploy.sh drops the digest blocks when SPARK_DIGEST_HOST is empty
-        text = re.sub(r"^# >>> digest.*?^# <<< digest.*?$", "", text, flags=re.M | re.S)
+def _docker_user_ports(text, digest=True, traces=True):
+    # walter/deploy.sh drops the digest / traces blocks when SPARK_DIGEST_HOST / SPARK_TRACES_HOST is empty
+    for name, on in (("digest", digest), ("traces", traces)):
+        if not on:
+            text = re.sub(rf"^# >>> {name}.*?^# <<< {name}.*?$", "", text, flags=re.M | re.S)
     ports = set()
     for m in re.finditer(r'^PORTS="([^"]*)"', text, re.M):
         ports |= {int(p) for p in m.group(1).split() if p.isdigit()}
@@ -126,6 +148,7 @@ def test_docker_user_guards_the_invariant_ports(rendered):
     text = rendered["walter/firewall/docker-user-rules.sh"]
     assert _docker_user_ports(text) == EDGE_PORTS
     assert _docker_user_ports(text, digest=False) == EDGE_PORTS - {3300}
+    assert _docker_user_ports(text, traces=False) == EDGE_PORTS - {7280}
     assert re.search(rf"^EDGE={re.escape(EDGE_WG_IP)}$", text, re.M)
     assert re.search(rf"^SVC_IP={re.escape(BACKEND_WG_IP)}$", text, re.M)
 

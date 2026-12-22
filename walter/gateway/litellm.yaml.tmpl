@@ -272,7 +272,13 @@ model_list:
 litellm_settings:
   # /srv/gateway/hooks/spark_hooks.py (mounted at /app): mid-conversation system/developer
   # messages -> user <system-reminder> text (Qwen templates reject/drop them otherwise)
+  # @@if SPARK_TRACES_HOST@@
+  # spark_traces (traces on only): /srv/gateway/hooks/spark_traces.py ships every call, with its content, to
+  # Quickwit (walter/traces). A logger only: nothing on the request path; a Quickwit that is down loses traces
+  callbacks: ["spark_hooks.proxy_handler_instance", "spark_traces.proxy_handler_instance", "prometheus"]
+  # @@else@@
   callbacks: ["spark_hooks.proxy_handler_instance", "prometheus"]
+  # @@endif@@
   # /metrics unauthenticated (owner-approved 2026-10-01): reachable only from Walter + Covenant (WALTER-PUBLISHED); nginx on api. does not expose it
   require_auth_for_metrics_endpoint: false
   drop_params: true

@@ -4,7 +4,7 @@
 #
 #   sudo covenant/deploy.sh [--env FILE] [--dry-run] [--setup-lock]
 #                           [--allow-bootstrap-downtime] [--staging-certs]
-#   sudo covenant/deploy.sh --set-client-secret [--instance digest] [--force]
+#   sudo covenant/deploy.sh --set-client-secret [--instance digest|traces] [--force]
 #   DESTDIR=/tmp/stage covenant/deploy.sh --env FILE   # stage files locally, run nothing
 #
 #   --env FILE                  site values (default: ../site.env next to covenant/). Usually the covenant
@@ -25,13 +25,16 @@
 #   --staging-certs             use the Let's Encrypt staging CA (rehearsal)
 #   --set-client-secret         read the oauth2-proxy OIDC client secret from stdin (no echo),
 #                               store it root 0600, restart the instance. --force to replace.
-#   --instance telemetry|digest --set-client-secret target: /etc/oauth2-proxy(-digest)
+#   --instance telemetry|digest|traces
+#                               --set-client-secret target: /etc/oauth2-proxy(-digest|-traces)
 #                               + the matching unit (default: telemetry)
 #
 # Optional: the digest site (60-digest, its cert, the oauth2-proxy-digest instance) is opt-in and
 # only deployed when SPARK_DIGEST_HOST is set in site.env (see the Digest section in README.md).
 # Until its cert exists, 60-digest is linked as an ACME-only port-80 stub; the run issues the cert
 # without touching the other sites and links the full site once the cert is there.
+# The traces site (70-traces, its cert, the oauth2-proxy-traces instance on 127.0.0.1:4182) works
+# the same way and is only deployed when SPARK_TRACES_HOST is set (walter/traces/README.md).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,12 +56,12 @@ while (($#)); do
     --set-client-secret) SET_SECRET=1 ;;
     --instance) need_value "$@"; INSTANCE=$2; shift ;;
     --force) FORCE=1 ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
-case $INSTANCE in telemetry|digest) ;; *) echo "unknown --instance: $INSTANCE (telemetry or digest)" >&2; exit 2 ;; esac
+case $INSTANCE in telemetry|digest|traces) ;; *) echo "unknown --instance: $INSTANCE (telemetry, digest or traces)" >&2; exit 2 ;; esac
 export DESTDIR DRY_RUN
 
 # ---------------------------------------------------------------- versions (pinned, = live)
@@ -78,6 +81,8 @@ COVENANT_VARS=(SPARK_DOMAIN SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_T
                WEBUI_PORT POCKETID_PORT LITELLM_PORT TELEMETRY_PORT)
 # added when the digest site is on (SPARK_DIGEST_HOST set); the other three have defaults
 DIGEST_VARS=(SPARK_DIGEST_HOST DIGEST_GROUP OAUTH2_PROXY_DIGEST_CLIENT_ID DIGEST_PORT)
+# added when the traces site is on (SPARK_TRACES_HOST set); the other three have defaults
+TRACES_VARS=(SPARK_TRACES_HOST TRACES_GROUP OAUTH2_PROXY_TRACES_CLIENT_ID TRACES_PORT)
 
 SITES=(00-default 10-apex 20-chat 30-id 40-api 50-telemetry)
 # Optional sites, SITE -> its host name. Their :443 server needs a cert that does not exist
@@ -177,20 +182,36 @@ if [[ -n ${SPARK_DIGEST_HOST:-} ]]; then
   SITES+=(60-digest)
   OPT_SITE_HOST[60-digest]=$SPARK_DIGEST_HOST
 fi
+# Traces site: opt-in, like the digest. Off (SPARK_TRACES_HOST empty) = no 70-traces, no third oauth2-proxy.
+TRACES=0
+if [[ -n ${SPARK_TRACES_HOST:-} ]]; then
+  TRACES=1
+  : "${TRACES_PORT:=7280}" "${TRACES_GROUP:=traces-viewers}" "${OAUTH2_PROXY_TRACES_CLIENT_ID:=traces}"
+  export TRACES_PORT TRACES_GROUP OAUTH2_PROXY_TRACES_CLIENT_ID
+  COVENANT_VARS+=("${TRACES_VARS[@]}")
+  SITES+=(70-traces)
+  OPT_SITE_HOST[70-traces]=$SPARK_TRACES_HOST
+  [[ $SPARK_TRACES_HOST != "${SPARK_DIGEST_HOST:-}" ]] || { echo "SPARK_TRACES_HOST and SPARK_DIGEST_HOST must differ (one cert, cookie and OIDC client per site)" >&2; exit 1; }
+fi
 for v in "${COVENANT_VARS[@]}"; do [[ -n ${!v:-} ]] || die "$v is empty in $ENV_FILE"; done
 if ((SET_SECRET)) && [[ $INSTANCE == digest && $DIGEST == 0 ]]; then
   die "--instance digest: the digest site is off (set SPARK_DIGEST_HOST in $ENV_FILE)"
+fi
+if ((SET_SECRET)) && [[ $INSTANCE == traces && $TRACES == 0 ]]; then
+  die "--instance traces: the traces site is off (set SPARK_TRACES_HOST in $ENV_FILE)"
 fi
 command -v envsubst >/dev/null || die "envsubst missing (apt-get install gettext-base)"
 if live; then [[ $EUID -eq 0 ]] || die "run as root (or use --dry-run / DESTDIR=)"; fi
 
 OAUTH2_DIR=/etc/oauth2-proxy
 OAUTH2_DIGEST_DIR=/etc/oauth2-proxy-digest
+OAUTH2_TRACES_DIR=/etc/oauth2-proxy-traces
 
 # ---------------------------------------------------------------- --set-client-secret
 if ((SET_SECRET)); then
   live || die "--set-client-secret only runs on the edge host"
   if [[ $INSTANCE == digest ]]; then O2P_DIR=$OAUTH2_DIGEST_DIR; O2P_UNIT=oauth2-proxy-digest
+  elif [[ $INSTANCE == traces ]]; then O2P_DIR=$OAUTH2_TRACES_DIR; O2P_UNIT=oauth2-proxy-traces
   else O2P_DIR=$OAUTH2_DIR; O2P_UNIT=oauth2-proxy; fi
   f=$O2P_DIR/client-secret
   [[ -s $f && $FORCE -eq 0 ]] && die "$f exists; pass --force to replace it"
@@ -207,9 +228,11 @@ fi
 BUILD=$(mktemp -d); trap 'rm -rf "$BUILD"' EXIT
 log "Rendering templates into a private build dir"
 ((DIGEST)) || info "digest: off (SPARK_DIGEST_HOST is empty in site.env); skipping 60-digest, its cert and oauth2-proxy-digest"
+((TRACES)) || info "traces: off (SPARK_TRACES_HOST is empty in site.env); skipping 70-traces, its cert and oauth2-proxy-traces"
 while IFS= read -r -d '' t; do
   rel=${t#"$HERE"/}
   [[ $DIGEST == 0 && $rel == *digest* ]] && continue   # 60-digest, oauth2-proxy-digest.{cfg,service}
+  [[ $TRACES == 0 && $rel == *traces* ]] && continue   # 70-traces, oauth2-proxy-traces.{cfg,service}
   render "$t" "$BUILD/${rel%.tmpl}"
 done < <(find "$HERE" -name '*.tmpl' -print0)
 mkdir -p "$BUILD/nginx/snippets"
@@ -233,7 +256,7 @@ if put "$HERE/ssh/sshd_config.d/10-hardening.conf" /etc/ssh/sshd_config.d/10-har
 fi
 run systemctl enable --now unattended-upgrades
 
-# The secrets spec reads SPARK_DIGEST_HOST from the same env file as this run (a full site.env or the
+# The secrets spec reads SPARK_DIGEST_HOST and SPARK_TRACES_HOST from the same env file as this run (a full site.env or the
 # `bin/deck env slice covenant` slice), never from another site.env it might find.
 if live && [[ -x $REPO/scripts/gen-secrets.sh ]]; then
   "$REPO/scripts/gen-secrets.sh" covenant --site-env "$ENV_FILE"
@@ -371,6 +394,9 @@ if unlink_if /etc/nginx/sites-enabled/default; then NGX_CHANGED=1; fi
 if ((DIGEST == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/60-digest || -L $DESTDIR/etc/nginx/sites-enabled/60-digest ]]; then
   warn "digest is off but sites-enabled/60-digest is still linked (left alone; see README Digest > Rollback)"
 fi
+if ((TRACES == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/70-traces || -L $DESTDIR/etc/nginx/sites-enabled/70-traces ]]; then
+  warn "traces is off but sites-enabled/70-traces is still linked (left alone; see walter/traces/README.md Rollback)"
+fi
 if unlink_if /etc/nginx/sites-enabled/00-acme-bootstrap; then NGX_CHANGED=1; fi
 if ((SETUP_LOCK)); then
   if put "$BUILD/nginx/snippets/pocketid-setup-lock.conf" /etc/nginx/snippets/pocketid-setup-lock.conf 0644; then NGX_CHANGED=1; fi
@@ -415,22 +441,25 @@ else
   warn "oauth2-proxy NOT started: $OAUTH2_DIR/client-secret missing (deploy.sh --set-client-secret)"
 fi
 
-# Second instance: the digest gate (same binary, own config/unit/secret dir)
-if ((DIGEST)); then
-  O2P_DIGEST_CHANGED=0
-  mkdir_p "$OAUTH2_DIGEST_DIR" 0750 root:oauth2-proxy
-  if put "$BUILD/oauth2-proxy/oauth2-proxy-digest.cfg" "$OAUTH2_DIGEST_DIR/oauth2-proxy.cfg" 0640 root:oauth2-proxy; then O2P_DIGEST_CHANGED=1; fi
-  if put "$BUILD/oauth2-proxy/oauth2-proxy-digest.service" /etc/systemd/system/oauth2-proxy-digest.service 0644; then
-    O2P_DIGEST_CHANGED=1; run systemctl daemon-reload
+# Further instances: the digest gate and the traces gate (same binary, own config/unit/secret dir each)
+o2p_instance() {   # NAME DIR
+  local name=$1 dir=$2 unit=oauth2-proxy-$1 changed=0
+  mkdir_p "$dir" 0750 root:oauth2-proxy
+  if put "$BUILD/oauth2-proxy/$unit.cfg" "$dir/oauth2-proxy.cfg" 0640 root:oauth2-proxy; then changed=1; fi
+  if put "$BUILD/oauth2-proxy/$unit.service" "/etc/systemd/system/$unit.service" 0644; then
+    changed=1; run systemctl daemon-reload
   fi
-  run systemctl enable oauth2-proxy-digest
-  if [[ -s $DESTDIR$OAUTH2_DIGEST_DIR/client-secret ]]; then
-    if service_active oauth2-proxy-digest; then ((O2P_DIGEST_CHANGED)) && run systemctl restart oauth2-proxy-digest
-    else run systemctl start oauth2-proxy-digest; fi
+  run systemctl enable "$unit"
+  if [[ -s $DESTDIR$dir/client-secret ]]; then
+    if service_active "$unit"; then ((changed)) && run systemctl restart "$unit"
+    else run systemctl start "$unit"; fi
   else
-    warn "oauth2-proxy-digest NOT started: $OAUTH2_DIGEST_DIR/client-secret missing (deploy.sh --set-client-secret --instance digest)"
+    warn "$unit NOT started: $dir/client-secret missing (deploy.sh --set-client-secret --instance $name)"
   fi
-fi
+  return 0
+}
+if ((DIGEST)); then o2p_instance digest "$OAUTH2_DIGEST_DIR"; fi
+if ((TRACES)); then o2p_instance traces "$OAUTH2_TRACES_DIR"; fi
 
 # ================================================================ 7. fail2ban
 log "7/7 fail2ban"

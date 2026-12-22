@@ -13,6 +13,9 @@
 #   /etc/oauth2-proxy-digest/cookie-secret  0600 root:root   ditto; the digest oauth2-proxy instance (opt-in:
 #                                                         only when SPARK_DIGEST_HOST is set)
 #   /etc/oauth2-proxy-digest/client-secret  0600 root:root   NOT generated: from Pocket-ID for the digest OIDC client
+#   /etc/oauth2-proxy-traces/cookie-secret  0600 root:root   ditto; the traces oauth2-proxy instance (opt-in:
+#                                                         only when SPARK_TRACES_HOST is set)
+#   /etc/oauth2-proxy-traces/client-secret  0600 root:root   NOT generated: from Pocket-ID for the traces OIDC client
 #   /etc/wireguard/privatekey            0600 root:root   wg genkey
 #   /etc/wireguard/publickey             0644 root:root   wg pubkey < privatekey (not secret; give it to the backend)
 
@@ -26,6 +29,12 @@ _cov_env=${GS_SITE_ENV:-${REPO:+$REPO/site.env}}
 if [[ -z $_cov_digest && -n $_cov_env && -r $_cov_env ]]; then
   # shellcheck disable=SC1090
   _cov_digest=$(set +u; . "$_cov_env" >/dev/null 2>&1; printf '%s' "${SPARK_DIGEST_HOST:-}")
+fi
+# Traces gate: opt-in, resolved the same way.
+_cov_traces=${SPARK_TRACES_HOST:-}
+if [[ -z $_cov_traces && -n $_cov_env && -r $_cov_env ]]; then
+  # shellcheck disable=SC1090
+  _cov_traces=$(set +u; . "$_cov_env" >/dev/null 2>&1; printf '%s' "${SPARK_TRACES_HOST:-}")
 fi
 
 _cov_note() { printf 'secrets[covenant]: %s\n' "$*" >&2; }
@@ -60,10 +69,12 @@ if [[ $_cov_dry != 1 ]]; then
   install -d -m 0700 "$_cov_root/etc/wireguard"
   install -d -m 0750 "$_cov_root/etc/oauth2-proxy"
   [[ -n $_cov_digest ]] && install -d -m 0750 "$_cov_root/etc/oauth2-proxy-digest"
+  [[ -n $_cov_traces ]] && install -d -m 0750 "$_cov_root/etc/oauth2-proxy-traces"
 fi
 
 _cov_put /etc/oauth2-proxy/cookie-secret 0600 _cov_cookie_secret
 [[ -n $_cov_digest ]] && _cov_put /etc/oauth2-proxy-digest/cookie-secret 0600 _cov_cookie_secret
+[[ -n $_cov_traces ]] && _cov_put /etc/oauth2-proxy-traces/cookie-secret 0600 _cov_cookie_secret
 _cov_put /etc/wireguard/privatekey       0600 _cov_wg_genkey
 _cov_put /etc/wireguard/publickey        0644 _cov_wg_pubkey
 
@@ -84,5 +95,14 @@ else
   _cov_note "        oauth2-proxy-digest stays stopped until it exists."
 fi
 
+if [[ -z $_cov_traces ]]; then :
+elif [[ -s $_cov_root/etc/oauth2-proxy-traces/client-secret ]]; then
+  _cov_note "keep    /etc/oauth2-proxy-traces/client-secret (exists)"
+else
+  _cov_note "MISSING /etc/oauth2-proxy-traces/client-secret - create the traces Pocket-ID OIDC client, then run"
+  _cov_note "        sudo covenant/deploy.sh --set-client-secret --instance traces"
+  _cov_note "        oauth2-proxy-traces stays stopped until it exists."
+fi
+
 unset -f _cov_note _cov_put _cov_cookie_secret _cov_wg_genkey _cov_wg_pubkey
-unset _cov_root _cov_dry _cov_digest _cov_env
+unset _cov_root _cov_dry _cov_digest _cov_traces _cov_env

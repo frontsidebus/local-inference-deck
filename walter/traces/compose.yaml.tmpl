@@ -1,0 +1,55 @@
+# /srv/traces/compose.yaml - Walter trace store: single-node Quickwit (${SPARK_TRACES_HOST} via Covenant)
+#
+# Networking: network_mode: host, like telemetry and digest. Quickwit binds ONE address,
+# ${BACKEND_WG_IP} (REST tcp 7280, gRPC tcp 7281, gossip udp 7280); nothing listens on the LAN
+# address or 0.0.0.0. Its REST API has no authentication, so the firewall is the gate: ufw admits
+# tcp 7280 from ${EDGE_WG_IP} on wg0 (edge nginx, which forwards searches only) and from the
+# gateway's docker subnet (spark_traces.py ingest). Processes on Walter itself (Grafana, the index
+# script, an operator's curl) reach it at http://${BACKEND_WG_IP}:7280. 7281 has no rule at all.
+#
+# Data: ${MODELS_DIR}/traces (0700, uid 10002). It holds full prompts and responses: PRIVATE.
+# It is outside /srv and ${MODELS_DIR}/backups, so neither spark-backup nor the offsite copy has it.
+name: traces
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  quickwit:
+    <<: *hardening
+    # quickwit/quickwit:0.9.3 (pinned 2026-12-22; the tag's multi-arch index digest)
+    image: quickwit/quickwit:0.9.3@sha256:7c3f5061ea7c00921205c295833f152871d057ec1a9e4c9b1d36131dacc420bd
+    user: "10002:10002"
+    command: ["run"]
+    environment:
+      QW_CONFIG: /quickwit/config/quickwit.yaml
+      # The image sets QW_LISTEN_ADDRESS=0.0.0.0 and the variable wins over quickwit.yaml:
+      # without this line Quickwit's unauthenticated API would listen on every interface.
+      QW_LISTEN_ADDRESS: ${BACKEND_WG_IP}
+      QW_DATA_DIR: /quickwit/qwdata
+      QW_DISABLE_TELEMETRY: "1"
+      NO_COLOR: "1"
+    volumes:
+      - ./quickwit.yaml:/quickwit/config/quickwit.yaml:ro
+      - ${MODELS_DIR}/traces:/quickwit/qwdata
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      # the image has no curl or wget
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/${BACKEND_WG_IP}/7280 && printf 'GET /health/readyz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r l <&3 && [[ $$l == *200* ]]"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

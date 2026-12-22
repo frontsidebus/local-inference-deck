@@ -41,6 +41,7 @@ SPARK_API_HOST=api.example.com
 SPARK_ID_HOST=id.example.com
 SPARK_TELEMETRY_HOST=telemetry.example.com
 SPARK_DIGEST_HOST=""                     # optional digest app; empty = off (e.g. digest.example.com)
+SPARK_TRACES_HOST=""                     # optional trace store; empty = off (e.g. traces.example.com)
 LETSENCRYPT_EMAIL=admin@example.com
 ADMIN_EMAIL=admin@example.com            # Open WebUI break-glass local admin
 # --- network
@@ -60,6 +61,7 @@ SPARK_USERS="alice bob"                  # one LiteLLM key + Pocket-ID account e
 HARNESS_KEYS="claude-code codex hermes opencode open-webui"
 TELEMETRY_GROUP=telemetry-viewers
 DIGEST_GROUP=digest-viewers             # only used when SPARK_DIGEST_HOST is set
+TRACES_GROUP=traces-viewers             # only used when SPARK_TRACES_HOST is set
 CHAT_GROUP=chat-users
 ```
 

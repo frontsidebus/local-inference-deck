@@ -899,3 +899,21 @@ def test_remembered_fallback_calls_are_bounded():
         hook_as(_Key(spend=60.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "id-%d" % i, "messages": []},
                 "aresponses")
     assert len(H._fallback_calls) == H._FALLBACK_CALLS_MAX and "id-0" not in H._fallback_calls
+
+
+def test_fallback_stays_readable_for_the_trace_logger_after_the_header_hook():
+    """spark_traces.py (optional) logs the call after the header hook has popped its entry."""
+    H._fallback_calls.clear()
+    H._fallback_log.clear()
+    out = hook_as(_Key(spend=60.0), {"model": "frontier/claude-opus-5-6", "litellm_call_id": "t-1",
+                                     "messages": [{"role": "user", "content": PROMPT}]}, "anthropic_messages")
+    assert _headers(out) == {"x-spark-frontier-fallback": "frontier/claude-opus-5-6"}
+    assert H.fallback_requested("t-1") == "frontier/claude-opus-5-6"     # still there, and reading does not pop
+    assert H.fallback_requested("t-1") == "frontier/claude-opus-5-6"
+    assert H.fallback_requested("other") is None and H.fallback_requested(None) is None
+    hook_as(_Key(spend=1.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "t-2", "messages": []}, "acompletion")
+    assert H.fallback_requested("t-2") is None                           # served by the frontier: no fallback
+    for i in range(H._FALLBACK_CALLS_MAX + 50):
+        hook_as(_Key(spend=60.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "b-%d" % i, "messages": []},
+                "aresponses")
+    assert len(H._fallback_log) == H._FALLBACK_CALLS_MAX and H.fallback_requested("t-1") is None   # bounded

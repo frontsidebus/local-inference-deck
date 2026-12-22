@@ -12,6 +12,7 @@ edge (Covenant) ──wg0──► BACKEND_WG_IP
                            :4000  LiteLLM         (/srv/gateway, docker) ─┘ WALTER-PUBLISHED: only EDGE_WG_IP
                            :3200  telemetry app   (/srv/telemetry, host network; ufw: only EDGE_WG_IP on wg0)
                            :3300  digest app      (/srv/digest, host network; ufw: only EDGE_WG_IP on wg0; optional)
+                           :7280  trace store     (/srv/traces, Quickwit, host network; ufw: EDGE_WG_IP on wg0 + the gateway subnet; optional)
                            :8080  llama-swap      (systemd, user llamaswap; ufw: only GATEWAY_DOCKER_SUBNET)
                            :22    sshd            (all addresses; ufw: hypervisor bridge subnet on BACKEND_LAN_IF, EDGE_WG_IP on wg0)
                                     └─► llama-server containers on 127.0.0.1:<dynamic> (GPU0 / GPU1 / both;
@@ -43,6 +44,7 @@ Request path: Open WebUI → LiteLLM `:4000` (virtual keys, aliases `coder`, `co
 | `monitoring/*` | `/srv/monitoring/` | Prometheus, Grafana, node-exporter, cAdvisor, dcgm-exporter, blackbox, llama-swap SD sidecar ([README](monitoring/README.md.tmpl)) |
 | `telemetry/*` | `/srv/telemetry/` | Starlette dashboard app + backup-status sidecar ([README](telemetry/README.md.tmpl)) |
 | `digest/*` | `/srv/digest/` | **optional** (only when `SPARK_DIGEST_HOST` is set): on-demand intelligence digest app (host network, uid 10001), `secrets/` + `state/` ([README](digest/README.md)) |
+| `traces/*` | `/srv/traces/`, data in `${MODELS_DIR}/traces` (0700, uid 10002) | **optional** (only when `SPARK_TRACES_HOST` is set): Quickwit trace store with full prompts and responses, index configs + `apply.sh`; also installs `gateway/hooks/spark_traces.py` and the Grafana Quickwit plugin, data source and dashboard ([README](traces/README.md)) |
 | `llama-swap/BENCHMARKS.md`, `models.md` | (repo only) | benchmark log and model sources ([BENCHMARKS](llama-swap/BENCHMARKS.md), [models](models.md)) |
 | `backup/*` | `/usr/local/sbin/spark-backup*.sh`, units, `${MODELS_DIR}/backups/RESTORE.md` | nightly local backup + non-destructive restore test ([RESTORE](backup/RESTORE.md.tmpl)) |
 | `backup/spark-offsite*`, `backup/offsite-setup.sh` | `/usr/local/sbin/spark-offsite.sh`, `spark-offsite.{service,timer}`, `/usr/local/bin/restic`, `/etc/spark-restic/` | optional encrypted offsite copy of the backups (restic to S3, bucket-scoped IAM user), when `RESTIC_BUCKET` is set ([OFFSITE](backup/OFFSITE.md)) |
@@ -101,13 +103,13 @@ overwrites; reports drift) → `scripts/gen-secrets.sh walter` → enable units
 (`nvidia-persistenced`, `wg-quick@wg0`, `docker-user-rules`, `docker`, `llama-swap`,
 `spark-backup.timer`, `spark-update-check.timer`) and run `ufw-rules.sh` → offsite backups
 (`backup/offsite-setup.sh`, only when `RESTIC_BUCKET` is set and `/etc/spark-restic/aws.env` exists) → compose stacks in order:
-gateway (`--wait`) → `provision-keys.py` → webui (`--wait`) → monitoring → telemetry (`--build` only when
+traces (Quickwit, then its indexes with `traces/apply.sh`; only when `SPARK_TRACES_HOST` is set; a failure here warns and does not stop the deploy) → gateway (`--wait`) → `provision-keys.py` → webui (`--wait`) → monitoring → telemetry (`--build` only when
 its build inputs changed) → digest (key copy, `--build` likewise; only when `SPARK_DIGEST_HOST` is set).
 A stack is force-recreated only when one of its runtime files changed; docs (`*.md`, `*.example`) are
 installed but never recreate or rebuild anything.
 
 Optional parts are off unless `site.env` turns them on, and each prints one "off" line in the render step:
-the digest app (`SPARK_DIGEST_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
+the digest app (`SPARK_DIGEST_HOST`), the trace store (`SPARK_TRACES_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
 offsite off, the offsite script, units, timer and IAM policy are not rendered, `offsite-setup.sh` does not run,
 and the installed `RESTORE.md` says in section 7 that there is no offsite copy.
 
@@ -336,6 +338,28 @@ documentation: [digest/README.md](digest/README.md); deploy checklist:
 4. **Rollback.** See [digest/README.md#rollback](digest/README.md#rollback). The firewall part
    deletes only the `# >>> digest` … `# <<< digest` block of `docker-user-rules.sh`, so the other
    published ports stay filtered.
+
+## Trace store (optional)
+
+A searchable record of every gateway call, **with the full prompt and response text**, and of Hermes
+agent events: Quickwit on `${BACKEND_WG_IP}:7280`, searched at `https://${SPARK_TRACES_HOST}` through
+Covenant (nginx allow-list + a third oauth2-proxy instance) and in Grafana. Full documentation,
+including what is stored and who can read it: [traces/README.md](traces/README.md); deploy checklist:
+[docs/runbooks/traces-deploy.md](../docs/runbooks/traces-deploy.md).
+
+1. **Off by default.** With `SPARK_TRACES_HOST` empty, `deploy.sh` prints one `traces: off` line:
+   nothing is installed under `/srv/traces`, the firewall scripts lose their `# >>> traces` blocks,
+   and `gateway/litellm.yaml`, `gateway/compose.yaml` and `monitoring/compose.yaml` render
+   byte-identical to a deploy without the feature (no logger, no mount, no plugin).
+2. **Deploy.** Set `SPARK_TRACES_HOST` (and `TRACES_RETENTION_DAYS`, default 90). `deploy.sh` creates
+   `${MODELS_DIR}/traces`, starts Quickwit, applies the two indexes, recreates the gateway with the
+   `spark_traces` logger and monitoring with the Quickwit data source plugin (downloaded once,
+   sha256-pinned in `deploy.sh`), and adds the two 7280 rules to ufw.
+3. **Verify (from Walter).** `curl -fsS http://${BACKEND_WG_IP}:7280/health/readyz` → `true`;
+   `cd /srv/traces && sudo docker compose ps` (healthy); one gateway request, then a search
+   ([runbook step 6](../docs/runbooks/traces-deploy.md#6-verification-probes)).
+4. **Not backed up**, on purpose ([traces/README.md#backups](traces/README.md#backups)).
+5. **Rollback.** [traces/README.md#disable-and-roll-back](traces/README.md#disable-and-roll-back).
 
 ## Frontier routes (optional)
 

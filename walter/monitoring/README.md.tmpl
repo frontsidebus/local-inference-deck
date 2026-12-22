@@ -32,6 +32,12 @@ blackbox/blackbox.yml                probe modules (http_2xx, http_401)
 llamaswap-sd/llamaswap_sd.py         polls llama-swap /running + /v1/models every 15 s
 grafana/provisioning/                datasource + dashboards (json/)
 grafana/build_spark_overview.py      generator for spark-overview.json (edit + re-run; Grafana reloads in 60 s)
+grafana/build_spark_traces.py        trace store only (SPARK_TRACES_HOST): generator for the "Spark traces" dashboard;
+                                     with it come provisioning/datasources/quickwit.yaml (two Quickwit data sources,
+                                     one per index) and the plugin quickwit-quickwit-datasource 0.6.3 in
+                                     /var/lib/spark-grafana-plugins (read-only mount; installed by deploy.sh from a
+                                     sha256-pinned zip, unmodified so its signature stays valid). The data behind it
+                                     is full prompt and response text: walter/traces/README.md
 grafana-admin-password               root 600 (canonical)
 secrets/  (root 700)                 container copies: grafana-admin-password (uid 472, 0400),
                                      llama-swap-api-key (uid 65534, 0400)

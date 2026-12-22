@@ -18,6 +18,9 @@
 # Optional components (off unless site.env turns them on):
 #   digest             walter/digest: on when SPARK_DIGEST_HOST is set. Off: no /srv/digest, no 3300
 #                      firewall rules, no stack; deploy prints one "digest: off" line.
+#   traces             walter/traces (Quickwit trace store + gateway tracing + Grafana data source): on when
+#                      SPARK_TRACES_HOST is set. Off: no /srv/traces, no 7280 firewall rules, no spark_traces
+#                      hook in the gateway, no Grafana plugin; deploy prints one "traces: off" line.
 #   offsite backups    walter/backup/OFFSITE.md: on when RESTIC_BUCKET is set (not empty, not CHANGEME).
 #                      Off: the offsite script, units, timer and IAM policy are not rendered, offsite-setup
 #                      is not run, RESTORE.md says offsite is not configured; one "offsite: off" line.
@@ -29,9 +32,9 @@
 #
 # Order: render -> packages -> users -> /models mount -> llama-swap binary -> files (llama-swap config last,
 #        after the model containers' egress rule and llama-net) ->
-#        env files -> gen-secrets -> systemd units + firewall -> (offsite backups) -> gateway -> keys -> webui ->
-#        monitoring -> telemetry -> (digest: key copy + stack) -> (hermes). Never deletes anything; never
-#        overwrites a secret.
+#        env files -> gen-secrets -> systemd units + firewall -> (offsite backups) -> (traces: Quickwit + indexes) ->
+#        gateway -> keys -> webui -> monitoring -> telemetry -> (digest: key copy + stack) -> (hermes). Never
+#        deletes anything; never overwrites a secret.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,6 +46,16 @@ LLAMA_SWAP_URL="https://github.com/mostlygeek/llama-swap/releases/download/v${LL
 LLAMA_SWAP_SHA256=1392a6cdb3fec96845d091254b43ed42768082ed9c511e5708ed4a1d1ba95101   # the extracted binary
 NVIDIA_DRIVER_PKG=nvidia-driver-580             # live: 580.178.04-0ubuntu0.24.04.1 (Ubuntu archive, DKMS)
 NVIDIA_CTK_VERSION=1.20.1-1                     # nvidia-container-toolkit (NVIDIA apt repo)
+# Grafana data source plugin for the trace store (traces on only): the release zip, sha256 of the zip as
+# downloaded. Installed UNMODIFIED: Grafana 13 checks every file against the plugin's signed MANIFEST.txt and
+# refuses a plugin with a file removed ("modified signature"), so the other platforms' binaries stay.
+# plugin.json grafanaDependency: >=12.2.5 (monitoring runs grafana 13.2.3).
+QW_PLUGIN_ID=quickwit-quickwit-datasource
+QW_PLUGIN_VERSION=0.6.3
+QW_PLUGIN_URL="https://github.com/quickwit-oss/quickwit-datasource/releases/download/v${QW_PLUGIN_VERSION}/${QW_PLUGIN_ID}-${QW_PLUGIN_VERSION}.zip"
+QW_PLUGIN_SHA256=0d5b7ef8298e7b421613dda3d84185fde80a595ba3ff75d0d22e9dcb17bdd18f
+GRAFANA_PLUGINS_DIR=/var/lib/spark-grafana-plugins
+TRACES_UID=10002                               # the quickwit container's user (walter/traces/compose.yaml)
 APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables)
 
 # ---- options -------------------------------------------------------------------------
@@ -58,7 +71,7 @@ while [[ $# -gt 0 ]]; do
     --no-start) NO_START=1 ;;
     --with-hermes) WITH_HERMES=1 ;;
     --rebuild) REBUILD=1 ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -102,6 +115,18 @@ if [[ $DIGEST == 1 ]]; then
     *" digest "*) ;;
     *) warn "digest is on but 'digest' is not in HARNESS_KEYS: provision-keys.py will not create its LiteLLM key" ;;
   esac
+fi
+
+# Optional trace store (walter/traces): opt-in, on only when SPARK_TRACES_HOST is set. With it off, nothing
+# traces-related is rendered, installed, opened in the firewall or started, and the gateway and monitoring
+# files render exactly as they did before the feature existed.
+TRACES=0; [[ -n ${SPARK_TRACES_HOST:-} ]] && TRACES=1
+if [[ $TRACES == 1 && ${TRACES_PORT:-7280} != 7280 ]]; then
+  die "TRACES_PORT must be 7280 (walter/traces/compose.yaml, the gateway and the firewall templates use 7280)"
+fi
+: "${TRACES_RETENTION_DAYS:=90}"
+if [[ $TRACES == 1 && ! $TRACES_RETENTION_DAYS =~ ^[1-9][0-9]{0,3}$ ]]; then
+  die "TRACES_RETENTION_DAYS must be a number of days (1-9999) in $SITE_ENV_FILE"
 fi
 
 # Optional offsite backups (walter/backup/OFFSITE.md): on only when RESTIC_BUCKET is set. CHANGEME counts
@@ -165,6 +190,7 @@ trap 'rm -rf "$STAGE"' EXIT
 COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telemetry backup update-check firewall hermes)
 [[ $DIGEST == 1 ]] && COMPONENTS+=(digest)
 [[ $SANDBOXKEY == 1 ]] && COMPONENTS+=(sandbox-key)
+[[ $TRACES == 1 ]] && COMPONENTS+=(traces)
 for d in "${COMPONENTS[@]}"; do
   rx=()   # offsite off: skip its files (the IAM policy template needs RESTIC_BUCKET)
   [[ $d == backup && $OFFSITE == 0 ]] && rx=(-x 'spark-offsite*' -x 'offsite-*')
@@ -177,6 +203,19 @@ if [[ $DIGEST == 0 ]]; then
   # drop those blocks so the installed scripts are exactly what they were before the digest app.
   sed -i '/^# >>> digest/,/^# <<< digest/d' "$STAGE"/firewall/*.sh
   say "  digest: off (SPARK_DIGEST_HOST is empty in site.env); skipping walter/digest, its firewall rules and its stack"
+fi
+if [[ $TRACES == 0 ]]; then
+  # Same for the traces rules, and the Grafana data source and dashboard that need the trace store.
+  sed -i '/^# >>> traces/,/^# <<< traces/d' "$STAGE"/firewall/*.sh
+  rm -f "$STAGE/monitoring/grafana/provisioning/datasources/quickwit.yaml" \
+        "$STAGE/monitoring/grafana/provisioning/dashboards/json/spark-traces.json"
+  say "  traces: off (SPARK_TRACES_HOST is empty in site.env); skipping walter/traces, its firewall rules, the gateway trace hook and the Grafana data source"
+else
+  # The index configs carry "period: 90 days"; the retention is site-tunable (TRACES_RETENTION_DAYS).
+  for f in "$STAGE"/traces/indexes/*.yaml; do
+    sed -i -E "s/^(  period: )90 days\$/\\1${TRACES_RETENTION_DAYS} days/" "$f"
+    grep -qx "  period: ${TRACES_RETENTION_DAYS} days" "$f" || die "${f##*/}: no 'period: 90 days' line to apply TRACES_RETENTION_DAYS to"
+  done
 fi
 if [[ $OFFSITE == 0 ]]; then
   say "  offsite: off (RESTIC_BUCKET is empty or CHANGEME in site.env); skipping the offsite script, units, timer, IAM policy and credentials; RESTORE.md says offsite is not configured"
@@ -291,6 +330,36 @@ render_llama_config() {
     out=$("${agent[@]}" render --apply) || die "spark-model-agent render --apply failed (see above); config.yaml left alone"
     [[ -z $out ]] || say "${out//$T\//\/}"
   fi
+}
+
+# install_grafana_plugin: the Quickwit data source plugin for the monitoring Grafana, into GRAFANA_PLUGINS_DIR
+# (mounted read-only; Grafana downloads nothing at runtime). Pinned zip, sha256-verified, unpacked unmodified.
+# The marker with the installed sha256 sits NEXT TO the plugin dir: a file added inside it would break the
+# plugin's signature check.
+install_grafana_plugin() {
+  local dir=$GRAFANA_PLUGINS_DIR marker=$GRAFANA_PLUGINS_DIR/.$QW_PLUGIN_ID.sha256
+  mkdir_p "$dir" 0755 root root
+  if [[ $(cat "$T$marker" 2>/dev/null) == "$QW_PLUGIN_SHA256" && -f $T$dir/$QW_PLUGIN_ID/plugin.json ]]; then
+    say "  grafana plugin $QW_PLUGIN_ID $QW_PLUGIN_VERSION present"; return 0
+  fi
+  if [[ $LIVE == 0 ]]; then
+    say "  would download $QW_PLUGIN_URL, verify sha256 $QW_PLUGIN_SHA256 and unpack it into $dir"; return 0
+  fi
+  local tmp; tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/plugin.zip" "$QW_PLUGIN_URL" || { rm -rf "$tmp"; die "could not download $QW_PLUGIN_URL"; }
+  echo "$QW_PLUGIN_SHA256  $tmp/plugin.zip" | sha256sum -c --quiet || { rm -rf "$tmp"; die "grafana plugin sha256 mismatch"; }
+  mkdir "$tmp/x"; python3 -I -m zipfile -e "$tmp/plugin.zip" "$tmp/x"
+  [[ -f $tmp/x/$QW_PLUGIN_ID/plugin.json ]] || { rm -rf "$tmp"; die "grafana plugin zip: unexpected layout"; }
+  find "$tmp/x" -type d -exec chmod 0755 {} +
+  find "$tmp/x" -type f -exec chmod 0644 {} +
+  chmod 0755 "$tmp/x/$QW_PLUGIN_ID"/gpx_*              # zipfile drops the mode bits
+  rm -rf "${dir:?}/$QW_PLUGIN_ID"
+  cp -r "$tmp/x/$QW_PLUGIN_ID" "$dir/$QW_PLUGIN_ID"
+  chown -R root:root "$dir/$QW_PLUGIN_ID"
+  printf '%s\n' "$QW_PLUGIN_SHA256" >"$marker"
+  rm -rf "$tmp"
+  CHANGED[monitoring]+=" $dir/$QW_PLUGIN_ID"
+  say "  installed grafana plugin $QW_PLUGIN_ID $QW_PLUGIN_VERSION into $dir"
 }
 
 # env_from_example DIR NAME : DIR/NAME.example -> DIR/NAME (0600) only if NAME is absent;
@@ -417,6 +486,13 @@ if [[ $DIGEST == 1 ]]; then
   mkdir_p /srv/digest/secrets 0700 root root
   mkdir_p /srv/digest/state 0750 10001 10001
 fi
+if [[ $TRACES == 1 ]]; then
+  mkdir_p /srv/traces 0755 root root
+  mkdir_p /var/lib/spark-traces 0755 root root              # apply.sh state: the last applied index configs
+  # The trace data: full prompts and responses. Only the quickwit container's uid may enter it. It is outside
+  # /srv and $MODELS_DIR/backups on purpose: neither spark-backup nor the offsite copy includes it.
+  mkdir_p "$MODELS_DIR/traces" 0700 "$TRACES_UID" "$TRACES_UID"
+fi
 
 install_file "$S/base/nvidia-persistenced.service.d/override.conf" /etc/systemd/system/nvidia-persistenced.service.d/override.conf 0644 root root persistenced
 # wg0.conf holds the private key once gen-secrets has filled it: compare with the key masked.
@@ -452,6 +528,9 @@ done
 install_file "$S/gateway/compose.yaml"          /srv/gateway/compose.yaml                 0644 root root gateway
 install_file "$S/gateway/litellm.yaml"          /srv/gateway/litellm.yaml                 0644 root root gateway
 install_file "$S/gateway/hooks/spark_hooks.py"  /srv/gateway/hooks/spark_hooks.py         0644 root root gateway
+if [[ $TRACES == 1 ]]; then
+  install_file "$S/gateway/hooks/spark_traces.py" /srv/gateway/hooks/spark_traces.py      0644 root root gateway
+fi
 install_file "$S/gateway/.env.example"          /srv/gateway/.env.example                 0644 root root
 install_file "$S/gateway/provision-keys.py"     /srv/gateway/provision-keys.py            0700 root root
 
@@ -477,6 +556,18 @@ if [[ $DIGEST == 1 ]]; then
   install_file "$S/digest/compose.yaml"         /srv/digest/compose.yaml                  0644 root root digest
   install_file "$S/digest/README.md"            /srv/digest/README.md                     0644 root root digest
   install_tree "$S/digest/build"                /srv/digest/build                         0644 root root digest
+fi
+
+if [[ $TRACES == 1 ]]; then
+  install_file "$S/traces/compose.yaml"         /srv/traces/compose.yaml                  0644 root root traces
+  install_file "$S/traces/quickwit.yaml"        /srv/traces/quickwit.yaml                 0644 root root traces
+  install_file "$S/traces/README.md"            /srv/traces/README.md                     0644 root root traces
+  install_file "$S/traces/apply.sh"             /srv/traces/apply.sh                      0755 root root
+  # not mounted into the container: apply.sh sends them to Quickwit's API (no tag, no recreate)
+  install_tree "$S/traces/indexes"              /srv/traces/indexes                       0644 root root ""
+  # The dashboard generator is not mounted into any container: no tag.
+  install_file "$S/monitoring/grafana/build_spark_traces.py" /srv/monitoring/grafana/build_spark_traces.py 0644 root root
+  install_grafana_plugin
 fi
 
 install_file "$S/backup/spark-backup.sh"        /usr/local/sbin/spark-backup.sh           0750 root root
@@ -649,6 +740,25 @@ compose_build_up() {
 }
 if [[ $NO_START == 1 ]]; then step "compose stacks: skipped (--no-start)"
 else
+  if [[ $TRACES == 1 ]]; then
+    # Before the gateway, so its trace hook finds Quickwit. Never fatal: a trace store that does not come up
+    # must not stop the gateway, the UI or anything else from deploying (the hook drops traces meanwhile).
+    step "traces (Quickwit)"; EXTRA_UP=()
+    if ! compose_up /srv/traces traces; then warn "traces stack failed to start (docker compose -f /srv/traces/compose.yaml logs)"; fi
+    step "trace indexes (retention $TRACES_RETENTION_DAYS days)"
+    if [[ $LIVE == 1 ]]; then
+      rc=0
+      out=$(/srv/traces/apply.sh --configs /srv/traces --state /var/lib/spark-traces --url "http://$BACKEND_WG_IP:7280") || rc=$?
+      [[ -z $out ]] || say "$out"
+      if [[ $rc != 0 ]]; then warn "trace indexes not applied (rc $rc): run /srv/traces/apply.sh by hand once Quickwit is up (walter/traces/README.md)"
+      elif [[ $out == *restart-needed* ]]; then
+        # Quickwit validates incoming documents with the old mapping until it restarts
+        docker compose -f /srv/traces/compose.yaml restart quickwit || warn "could not restart quickwit after the index update"
+      fi
+    else say "  would apply /srv/traces/indexes/*.yaml with /srv/traces/apply.sh (create, or update when changed)"; fi
+  elif [[ -e $T/srv/traces/compose.yaml ]]; then
+    say "  traces: off, but /srv/traces/compose.yaml exists (left alone; walter/traces/README.md, Rollback)"
+  fi
   step "gateway (Postgres + LiteLLM)";   EXTRA_UP=(--wait); compose_up /srv/gateway gateway
   step "LiteLLM keys (HARNESS_KEYS, SPARK_USERS)"
   if [[ $LIVE == 1 ]]; then

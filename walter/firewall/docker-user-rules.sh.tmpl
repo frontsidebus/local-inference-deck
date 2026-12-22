@@ -34,6 +34,9 @@ LLAMA_IF=br-llama     # walter/deploy.sh creates llama-net with com.docker.netwo
 # >>> digest (opt-in: walter/deploy.sh drops this block unless SPARK_DIGEST_HOST is set)
 PORTS="$PORTS 3300"   # 3300: digest (host-network, like telemetry)
 # <<< digest
+# >>> traces (opt-in: walter/deploy.sh drops this block unless SPARK_TRACES_HOST is set)
+PORTS="$PORTS 7280"   # 7280: traces, Quickwit (host-network, like telemetry)
+# <<< traces
 
 $IPT -w -N DOCKER-USER 2>/dev/null || true
 $IPT -w -N "$CHAIN" 2>/dev/null || true

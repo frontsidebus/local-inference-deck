@@ -398,6 +398,9 @@ FRONTIER_FALLBACK_HEADER = "x-spark-frontier-fallback"
 # carry the tag (/v1/messages, /v1/responses). Bounded: the oldest entries go first.
 _FALLBACK_CALLS_MAX = 2048
 _fallback_calls = {}
+# The same pairs for the trace logger (spark_traces.py, optional), which runs after the header hook has popped
+# its entry: never popped, bounded the same way.
+_fallback_log = {}
 # Completed frontier/ responses with tokens but no cost (per process, not necessarily in a row) after which
 # every frontier/ request of every key goes local until the process restarts.
 COST_BLIND_LIMIT = 3
@@ -477,10 +480,18 @@ def frontier_fallback(data, call_type, user_api_key_dict, reason):
             while len(_fallback_calls) >= _FALLBACK_CALLS_MAX:
                 _fallback_calls.pop(next(iter(_fallback_calls)))
             _fallback_calls[call_id] = requested
+            while len(_fallback_log) >= _FALLBACK_CALLS_MAX:
+                _fallback_log.pop(next(iter(_fallback_log)))
+            _fallback_log[call_id] = requested
     except Exception:
         pass
     log.warning("spark_hooks: frontier breaker: %r -> %s, key %r, %s (%s)",
                 requested, FRONTIER_FALLBACK, getattr(user_api_key_dict, "key_alias", None), reason, call_type)
+
+
+def fallback_requested(call_id):
+    """The frontier/ model a call asked for when the breaker answered it locally, else None (for spark_traces)."""
+    return _fallback_log.get(call_id) if isinstance(call_id, str) else None
 
 
 def _get(obj, key):

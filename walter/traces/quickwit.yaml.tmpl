@@ -1,0 +1,36 @@
+# /srv/traces/quickwit.yaml - single-node Quickwit for the trace store (walter/traces/README.md).
+# REST 7280, gRPC 7281 and cluster gossip (udp 7280) all bind listen_address, which compose.yaml
+# sets to ${BACKEND_WG_IP} (QW_LISTEN_ADDRESS; the image's own default is 0.0.0.0 and the variable
+# wins over this file). The REST API has NO authentication: ufw admits only the edge (wg0) and the
+# gateway's docker subnet to tcp 7280, and edge nginx forwards searches only.
+version: 0.7
+cluster_id: spark-traces
+node_id: walter
+listen_address: ${BACKEND_WG_IP}
+advertise_address: ${BACKEND_WG_IP}
+rest:
+  listen_port: 7280
+data_dir: /quickwit/qwdata
+
+# Everything is local files under the data dir (${MODELS_DIR}/traces on the host): no S3, no queue.
+metastore_uri: file:///quickwit/qwdata/metastore
+default_index_root_uri: file:///quickwit/qwdata/indexes
+
+indexer:
+  # traces arrive through the ingest API from spark_traces.py and the agent shipper, not OTLP
+  enable_otlp_endpoint: false
+  split_store_max_num_bytes: 20G
+  split_store_max_num_splits: 1000
+
+ingest_api:
+  max_queue_memory_usage: 512MiB
+  max_queue_disk_usage: 2GiB
+  # one request = a batch of calls with full content (spark_traces.py sends at most 8 MiB)
+  content_length_limit: 32MiB
+
+searcher:
+  fast_field_cache_capacity: 512M
+  split_footer_cache_capacity: 256M
+
+jaeger:
+  enable_endpoint: false
