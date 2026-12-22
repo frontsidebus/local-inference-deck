@@ -70,6 +70,15 @@ its variants) are removed from EVERY request: the router calls a fallback
 without running this hook again, so model=coder with a lab fallback would skip
 the guard and the strip. extra_body is removed from every lab request, sandbox
 key included: LiteLLM merges it into the backend request after this hook.
+
+Frontier routes (litellm.yaml, FRONTIER_GATEWAY): a request whose model is
+frontier/<name> goes to a paid provider, not to llama-server, so none of the
+llama-server jobs apply. After the two checks that hold for every request (the
+client fallback fields are removed, the lab guard runs) it is returned as it
+came: no system-message rewrite, no output default or clamp to a local limit,
+no tool handling. Who may call these routes is the key's allow-list
+(provision-keys.py: the orchestrator key only), not this hook. A frontier/ name
+with a lab segment is no such route and keeps the lab jobs.
 """
 
 import logging
@@ -335,6 +344,16 @@ def cap_output(data, call_type):
     return changes
 
 
+# --- frontier routes ----------------------------------------------------------
+# The paid provider routes of litellm.yaml (opt-in). Matched exactly as LiteLLM matches a model name
+# (case-sensitive, no stripping): any other spelling is not one of those routes and gets the full treatment.
+FRONTIER_PREFIX = "frontier/"
+
+
+def is_frontier_model(model):
+    return isinstance(model, str) and model.startswith(FRONTIER_PREFIX)
+
+
 # --- lab guard -----------------------------------------------------------------
 try:
     from fastapi import HTTPException as _HTTPException
@@ -563,6 +582,8 @@ class SparkHooks(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         strip_client_routing(data, call_type)           # first: the guard below reads data["model"] only
         lab_guard(user_api_key_dict, data, call_type)   # outside the try blocks: never skipped
+        if isinstance(data, dict) and is_frontier_model(data.get("model")) and not is_lab_model(data.get("model")):
+            return data                                  # a provider's model: nothing below applies
         try:
             if call_type in ("anthropic_messages", "completion", "acompletion", "text_completion"):
                 tool_defs = []

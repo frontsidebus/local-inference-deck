@@ -77,7 +77,8 @@ def key_obj(alias, models, key=KEY, metadata=None):
 def test_served_matches_litellm_static_models(pk):
     ll = yaml.safe_load((WALTER / "gateway" / "litellm.yaml.tmpl").read_text())
     static = [m["model_name"] for m in ll["model_list"]
-              if "*" not in m["model_name"] and not m["model_name"].startswith("host/")]   # host/: the pilot route
+              if "*" not in m["model_name"]
+              and not m["model_name"].startswith(("host/", "frontier/"))]   # the pilot route; the paid routes
     wild = {m["model_name"] for m in ll["model_list"] if "*" in m["model_name"]}
     assert sorted(pk.SERVED) == sorted(static)
     for cls, models in pk.KEY_CLASSES.items():

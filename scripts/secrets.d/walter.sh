@@ -27,6 +27,10 @@
 #   /srv/gateway/keys/<name>.key                0600  root:root        gateway/provision-keys.py (LiteLLM /key/generate)
 #   /srv/gateway/.env  HOST_INFERENCE_KEY                        copied by hand from the hypervisor's inference
 #                                                                      container, optional (HOST_INFERENCE)
+#   /srv/gateway/frontier.env                   0600  root:root        written by hand by the operator, optional
+#                      ANTHROPIC_API_KEY                               (FRONTIER_GATEWAY): the provider keys of the
+#                      OPENAI_API_KEY                                  frontier/ routes; deploy.sh only checks that
+#                      GEMINI_API_KEY                                  the names are there
 #   /srv/webui/hermes-gateway.key               0600  root:root        copied by hand from the workstation
 #                                                                      (~/.hermes/.env API_SERVER_KEY), optional
 #   /srv/webui/oidc/<client>.client-secret      0600  root:root        webui/pocketid-bootstrap.py

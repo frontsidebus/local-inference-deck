@@ -518,3 +518,85 @@ def test_sandbox_key_tool_fields_without_tools_are_dropped(caplog):
 def test_normalization_helper_is_not_shadowed():
     """The file has one _tool_name, the one normalization uses for tool announcements."""
     assert HOOK.read_text().count("def _tool_name(") == 1
+
+
+# --- frontier routes: a provider's model gets none of the llama-server treatment ---------------
+
+FRONTIER = ["frontier/claude-fable-5-2", "frontier/claude-opus-5-6", "frontier/claude-haiku-5-5",
+            "frontier/gpt-6.3-astra", "frontier/gpt-6-luna", "frontier/gemini-4-carbon", "frontier/gemini-helium"]
+
+
+def _frontier_request(model, call_type):
+    tools = [{"type": "function", "function": {"name": "run", "parameters": {"type": "object"}}},
+             {"type": "web_search_20250305", "name": "web_search"}]
+    if call_type in ("responses", "aresponses"):
+        return {"model": model, "tools": tools, "reasoning": {"effort": "high"},
+                "input": [{"role": "user", "content": "q"}, {"role": "developer", "content": "late"},
+                          {"role": "user", "content": "again"}]}
+    return {"model": model, "tools": tools, "tool_choice": "auto", "parallel_tool_calls": True,
+            "reasoning_effort": "high", "max_tokens": 100000, "extra_body": {"thinking": {"type": "adaptive"}},
+            "messages": [{"role": "system", "content": "lead"}, {"role": "user", "content": "q"},
+                         {"role": "assistant", "content": "a"}, {"role": "system", "content": "late"},
+                         {"role": "user", "content": "again"}]}
+
+
+@pytest.mark.parametrize("call_type", ["acompletion", "completion", "anthropic_messages", "responses", "aresponses"])
+@pytest.mark.parametrize("model", FRONTIER)
+def test_frontier_requests_pass_through_untouched(model, call_type):
+    """No mid-conversation system rewrite, no clamp to a local output limit, no tool handling."""
+    import copy
+    sent = _frontier_request(model, call_type)
+    got = run_hook(copy.deepcopy(sent), call_type)
+    assert got == sent
+    local = run_hook(dict(copy.deepcopy(sent), model="coder"), call_type)     # the same request to a local alias
+    assert local != dict(sent, model="coder")
+
+
+@pytest.mark.parametrize("call_type,field", [("acompletion", "max_tokens"), ("anthropic_messages", "max_tokens"),
+                                             ("responses", "max_output_tokens")])
+def test_frontier_requests_get_no_output_default_or_clamp(call_type, field):
+    body = {"input": "hi"} if call_type == "responses" else {"messages": [{"role": "user", "content": "hi"}]}
+    d = run_hook(dict(body, model="frontier/claude-opus-5-6"), call_type)
+    assert "max_tokens" not in d and "max_output_tokens" not in d and "max_completion_tokens" not in d
+    d = run_hook(dict(body, model="frontier/gpt-6.3-astra", **{field: 128000}), call_type)
+    assert d[field] == 128000                      # above every local limit, and left alone
+
+
+def test_frontier_names_do_not_break_the_helpers():
+    for m in FRONTIER:
+        assert H.is_frontier_model(m) and not H.is_lab_model(m)
+        assert H.model_max_output(m) == H.FALLBACK_MAX_OUTPUT       # unknown to the local table: no exception
+        assert H.resolve_model(m) == m
+    assert not H.is_frontier_model(None) and not H.is_frontier_model(["frontier/x"])
+    # only the exact prefix LiteLLM would route: other spellings, and the claude-* safety net, stay local
+    for m in ("Frontier/claude-opus-5-6", " frontier/claude-opus-5-6", "local/frontier/x", "frontier",
+              "claude-opus-5-6", "claude-fable-5-2", "coder"):
+        assert not H.is_frontier_model(m), m
+        d = run_hook({"model": m, "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+        assert d["max_tokens"] == 16384, m
+    d = run_hook({"model": "claude-opus-5-6", "max_tokens": 128000,
+                  "messages": [{"role": "user", "content": "hi"}]}, "anthropic_messages")
+    assert d["max_tokens"] == H.MODEL_MAX_OUTPUT["coder"]            # plain Claude name -> coder, clamped as before
+
+
+def test_frontier_requests_still_lose_client_fallbacks():
+    """The one thing removed from a frontier request: a client-named fallback, which the router would call
+    without this hook (so it could name a lab model)."""
+    d = run_hook({"model": "frontier/gemini-helium", "fallbacks": ["lab/x"], "context_window_fallbacks": [{"a": ["b"]}],
+                  "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d == {"model": "frontier/gemini-helium", "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.parametrize("model", ["frontier/lab-x", "frontier/lab/x", "frontier/local/lab-x"])
+def test_a_frontier_prefix_never_gets_around_the_lab_rules(model):
+    class K:
+        metadata = {}
+        key_alias = "alice"
+    req = {"model": model, "tools": [{"type": "function", "function": {"name": "run"}}],
+           "messages": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(Exception) as e:                      # no lab key: refused, as without the prefix
+        asyncio.run(H.proxy_handler_instance.async_pre_call_hook(K(), None, dict(req), "acompletion"))
+    assert e.value.status_code == 403
+    K.metadata = {"lab": True}                               # a lab key: the tool strip still runs
+    d = asyncio.run(H.proxy_handler_instance.async_pre_call_hook(K(), None, dict(req), "acompletion"))
+    assert "tools" not in d and d["max_tokens"] == 16384

@@ -5,7 +5,7 @@
 # Versioning (contracts/README.md): minor = additive (a new alias, a new optional field); major = a rename or
 # removal of an alias or field, or a changed meaning (for example a smaller max_output_tokens).
 contract: gateway
-contract_version: "1.1"
+contract_version: "1.2"
 
 api:
   public_base_url: "https://${SPARK_API_HOST}/v1"     # through the edge (C2: LITELLM_PORT)
@@ -17,6 +17,11 @@ routes:
   local: "local/*"          # local/<llama-swap model id> -> that model id
   frontier_safety_net: "claude-*"   # real Claude model names (Claude Code background tasks) are answered by coder
   lab_prefix: "lab-"        # lab model ids; the gateway refuses them to keys without metadata.lab
+  # 1.2 (2026-12-21): opt-in routes to paid provider models, frontier/<provider model name>. They exist only on a
+  # site that turns FRONTIER_GATEWAY on, only the gateway's `orchestrator` key may call them, and the names follow
+  # the providers' models: NOT a stable alias set. A consumer may rely on the prefix (a frontier/ name is never a
+  # local model, an alias or the claude-* safety net), never on a particular name behind it.
+  frontier_prefix: "frontier/"
 
 # Stable alias -> what a client may rely on. evicts_coding_pair: the alias loads on both GPUs and unloads the
 # default coding pair (coder + coder-fast) while it runs.

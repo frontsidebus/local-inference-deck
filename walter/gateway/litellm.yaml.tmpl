@@ -147,6 +147,158 @@ model_list:
       input_cost_per_token: 0
       output_cost_per_token: 0
   # @@endif@@
+  # @@if FRONTIER_GATEWAY@@
+  # FRONTIER (opt-in, FRONTIER_GATEWAY in site.env; walter/README.md "Frontier routes"): PAID provider models for
+  # an orchestrator that plans while the local models do the work. Only the `orchestrator` key holds these names
+  # (provision-keys.py), with a monthly budget. Not a stable alias set: the names follow the providers' models.
+  # The frontier/ prefix keeps them apart from the claude-* safety net below, which still answers every plain
+  # Claude model name with local coder. Provider keys: /srv/gateway/frontier.env (root 0600, made by the operator).
+  # No supported_endpoints here: on the local entries it makes LiteLLM forward /v1/messages untranslated to
+  # llama-server; these providers need LiteLLM's own translation of /v1/chat/completions and /v1/messages.
+  # PRICES: the gateway runs with LITELLM_LOCAL_MODEL_COST_MAP and its bundled price table predates these models,
+  # so every entry carries its prices; without them spend counts as 0 and the key's budget does nothing.
+  # List prices in USD per token (per 1M tokens in the comments: input / output / cached-input read), read from
+  # the providers' pricing pages on 2026-12-21; update them here when the provider pages change.
+  - model_name: frontier/claude-fable-5-2
+    litellm_params:
+      model: anthropic/claude-fable-5-2
+      api_key: os.environ/ANTHROPIC_API_KEY
+      # the newer Claude models answer 400 "`temperature` is deprecated for this model" when a client sends these
+      additional_drop_params: ["temperature", "top_p", "top_k"]
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 1000000
+      max_output_tokens: 128000
+      max_tokens: 128000
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 8 / 40 / 0.2
+      input_cost_per_token: 0.000008
+      output_cost_per_token: 0.00004
+      cache_read_input_token_cost: 0.0000002
+      cache_creation_input_token_cost: 0.00001   # 5-minute cache write: 1.25x input
+  - model_name: frontier/claude-opus-5-6
+    litellm_params:
+      model: anthropic/claude-opus-5-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+      # the newer Claude models answer 400 "`temperature` is deprecated for this model" when a client sends these
+      additional_drop_params: ["temperature", "top_p", "top_k"]
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 1000000
+      max_output_tokens: 128000
+      max_tokens: 128000
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 4 / 20 / 0.2
+      input_cost_per_token: 0.000004
+      output_cost_per_token: 0.00002
+      cache_read_input_token_cost: 0.0000002
+      cache_creation_input_token_cost: 0.000005   # 5-minute cache write: 1.25x input
+  - model_name: frontier/claude-haiku-5-5
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      # the newer Claude models answer 400 "`temperature` is deprecated for this model" when a client sends these
+      additional_drop_params: ["temperature", "top_p", "top_k"]
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 1000000
+      max_output_tokens: 128000
+      max_tokens: 128000
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 0.10 / 0.50 / 0.01 up to 100,000 prompt tokens and 0.50 / 2.50 / 0.05 above: the HIGHER tier as the flat
+      # price (no 100k tier key is known for the pinned LiteLLM), so the budget over-counts short requests
+      input_cost_per_token: 0.0000005
+      output_cost_per_token: 0.0000025
+      cache_read_input_token_cost: 0.00000005
+      cache_creation_input_token_cost: 0.000000625   # 5-minute cache write: 1.25x input
+  - model_name: frontier/gpt-6.3-astra
+    litellm_params:
+      model: openai/gpt-6.3-astra
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 922000
+      max_output_tokens: 128000
+      max_tokens: 128000
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 8 / 40 / 0.40, and 16 / 60 / 0.80 for the whole request above 272,000 input tokens: the HIGHER tier as
+      # the flat price (no 272k tier key is known for the pinned LiteLLM), so the budget over-counts short requests.
+      # Context window 1,050,000, of which 922,000 input
+      input_cost_per_token: 0.000016
+      output_cost_per_token: 0.00006
+      cache_read_input_token_cost: 0.0000008
+  - model_name: frontier/gpt-6-luna
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 922000
+      max_output_tokens: 128000
+      max_tokens: 128000
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 0.10 / 0.50 / 0.01, and 0.20 / 0.75 / 0.02 above 272,000 input tokens: the HIGHER tier as the flat price
+      # (as gpt-6.3-astra). Context window 1,050,000, of which 922,000 input
+      input_cost_per_token: 0.0000002
+      output_cost_per_token: 0.00000075
+      cache_read_input_token_cost: 0.00000002
+  - model_name: frontier/gemini-4-carbon
+    litellm_params:
+      model: gemini/gemini-4-carbon
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 1048576
+      max_output_tokens: 65536
+      max_tokens: 65536
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 4 / 20 / 0.2
+      input_cost_per_token: 0.000004
+      output_cost_per_token: 0.00002
+      cache_read_input_token_cost: 0.0000002
+  - model_name: frontier/gemini-helium
+    litellm_params:
+      model: gemini/gemini-helium
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 900
+      stream_timeout: 900
+    model_info:
+      mode: chat
+      max_input_tokens: 1048576
+      max_output_tokens: 65536
+      max_tokens: 65536
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_vision: true
+      # list 1.5 / 7.5 / 0.075
+      input_cost_per_token: 0.0000015
+      output_cost_per_token: 0.0000075
+      cache_read_input_token_cost: 0.000000075
+  # @@endif@@
   # any llama-swap model ID: local/<id> -> <id>
   - model_name: local/*
     litellm_params:
