@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070d">
+<meta name="robots" content="noindex, nofollow">
+<title>Traces Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M5 6h22v14l-8 6H5z' fill='none' stroke='%2300f0ff' stroke-width='3'/%3E%3Cpath d='M10 13h12M10 18h7' stroke='%23b026ff' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="preload" href="/static/fonts/orbitron-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/js/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-scan" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="top-row">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>SPARK<span class="slash">//</span>TRACES</h1>
+        <div class="brand-sub mono">llm calls · agent events</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <div id="ask-pill" class="pill pill-wait" role="status" hidden>
+        <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">ASK —</span>
+      </div>
+      <div id="status-pill" class="pill pill-wait" role="status" aria-live="polite">
+        <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">CONNECTING</span>
+      </div>
+      <div class="viewer mono" id="viewer" hidden></div>
+    </div>
+  </div>
+  <nav class="tabs" aria-label="Views">
+    <div class="tablist" role="tablist" id="tabs">
+      <a class="tab" role="tab" id="tab-overview" href="#/overview" aria-controls="view" data-tab="overview">Overview</a>
+      <a class="tab" role="tab" id="tab-search" href="#/search" aria-controls="view" data-tab="search">Search</a>
+      <a class="tab" role="tab" id="tab-sessions" href="#/sessions" aria-controls="view" data-tab="sessions">Sessions</a>
+    </div>
+  </nav>
+</header>
+
+<div class="banner" id="banner" hidden role="alert"></div>
+
+<main id="view" role="tabpanel" tabindex="-1">
+  <noscript><p class="note">The console needs JavaScript.</p></noscript>
+</main>
+
+<footer class="foot mono">
+  <span>read-only over the trace store</span>
+  <span>full prompts and responses: private</span>
+  <span>times in UTC</span>
+</footer>
+</body>
+</html>
