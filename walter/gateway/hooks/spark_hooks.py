@@ -105,7 +105,9 @@ records the requested model as spark_frontier_fallback in LiteLLM's request
 metadata: `metadata` for chat and text completions, the existing
 `litellm_metadata` for /v1/messages and /v1/responses (there `metadata` is the
 client's own field with a fixed schema, so it is never touched). The client
-sees the fallback in the response's `model`, which is not the frontier name.
+sees the fallback in the response header x-spark-frontier-fallback: <requested
+model>. The response's `model` is NOT a sign: LiteLLM echoes the requested name
+there even when coder answered (as it does for the claude-* safety net).
 LiteLLM's hard key budget (2 x the soft budget, provision-keys.py) is the last
 resort if this hook fails: it blocks the key outright.
 """
@@ -394,6 +396,12 @@ FRONTIER_FALLBACK = "coder"
 FRONTIER_BUDGET_META = "frontier_budget_usd"
 # Request metadata field that records the model the client asked for when the breaker answered locally.
 FRONTIER_FALLBACK_TAG = "spark_frontier_fallback"
+# Response header that tells the client the breaker answered: its value is the frontier/ model it asked for.
+FRONTIER_FALLBACK_HEADER = "x-spark-frontier-fallback"
+# litellm_call_id -> requested model, for the response-header hook on the call types where no metadata dict can
+# carry the tag (/v1/messages, /v1/responses). Bounded: the oldest entries go first.
+_FALLBACK_CALLS_MAX = 2048
+_fallback_calls = {}
 # Completed frontier/ responses with tokens but no cost (per process, not necessarily in a row) after which
 # every frontier/ request of every key goes local until the process restarts.
 COST_BLIND_LIMIT = 3
@@ -468,6 +476,11 @@ def frontier_fallback(data, call_type, user_api_key_dict, reason):
             md = data.get("litellm_metadata")
         if isinstance(md, dict):
             md[FRONTIER_FALLBACK_TAG] = requested
+        call_id = data.get("litellm_call_id")
+        if isinstance(call_id, str) and call_id and isinstance(requested, str):
+            while len(_fallback_calls) >= _FALLBACK_CALLS_MAX:
+                _fallback_calls.pop(next(iter(_fallback_calls)))
+            _fallback_calls[call_id] = requested
     except Exception:
         pass
     log.warning("spark_hooks: frontier breaker: %r -> %s, key %r, %s (%s)",
@@ -478,6 +491,28 @@ def _get(obj, key):
     if isinstance(obj, dict):
         return obj.get(key)
     return getattr(obj, key, None)
+
+
+def frontier_fallback_headers(data):
+    """{FRONTIER_FALLBACK_HEADER: requested model} when the breaker answered this request, else None. Reads the
+    tag frontier_fallback() left in the request metadata, or the call id it remembered."""
+    if not isinstance(data, dict):
+        return None
+    requested = None
+    for field in ("metadata", "litellm_metadata"):
+        md = data.get(field)
+        if isinstance(md, dict) and isinstance(md.get(FRONTIER_FALLBACK_TAG), str):
+            requested = md[FRONTIER_FALLBACK_TAG]
+            break
+    call_id = data.get("litellm_call_id")
+    if isinstance(call_id, str):
+        remembered = _fallback_calls.pop(call_id, None)
+        requested = requested or remembered
+    if not (isinstance(requested, str) and is_frontier_model(requested)):
+        return None
+    # a header value: printable ASCII only (the name passed LiteLLM's model matching, but never trust it here)
+    safe = "".join(c for c in requested if 33 <= ord(c) <= 126)[:128]
+    return {FRONTIER_FALLBACK_HEADER: safe} if safe else None
 
 
 def _num(v):
@@ -823,6 +858,16 @@ class SparkHooks(CustomLogger):
             note_frontier_cost(kwargs, response_obj)
         except Exception as e:
             log.warning("spark_hooks: frontier cost check skipped: %r", e)
+
+
+    async def async_post_call_response_headers_hook(self, data, user_api_key_dict, response,
+                                                    request_headers=None, litellm_call_info=None):
+        """Mark a breaker fallback on the response (success or failure). Never raises."""
+        try:
+            return frontier_fallback_headers(data)
+        except Exception as e:
+            log.warning("spark_hooks: fallback header skipped: %r", e)
+            return None
 
 
 proxy_handler_instance = SparkHooks()
