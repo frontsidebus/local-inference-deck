@@ -150,13 +150,14 @@ model_list:
   # @@if FRONTIER_GATEWAY@@
   # FRONTIER (opt-in, FRONTIER_GATEWAY in site.env; walter/README.md "Frontier routes"): PAID provider models for
   # an orchestrator that plans while the local models do the work. Only the `orchestrator` key holds these names
-  # (provision-keys.py), with a monthly budget. Not a stable alias set: the names follow the providers' models.
+  # (provision-keys.py), with a monthly budget (at it, spark_hooks answers with local coder). Not a stable alias set: the names follow the providers' models.
   # The frontier/ prefix keeps them apart from the claude-* safety net below, which still answers every plain
   # Claude model name with local coder. Provider keys: /srv/gateway/frontier.env (root 0600, made by the operator).
   # No supported_endpoints here: on the local entries it makes LiteLLM forward /v1/messages untranslated to
   # llama-server; these providers need LiteLLM's own translation of /v1/chat/completions and /v1/messages.
   # PRICES: the gateway runs with LITELLM_LOCAL_MODEL_COST_MAP and its bundled price table predates these models,
-  # so every entry carries its prices; without them spend counts as 0 and the key's budget does nothing.
+  # so every entry carries its prices; without them spend counts as 0 and the key's budget does nothing
+  # (spark_hooks notices responses without a cost and, after three, sends every frontier/ request to local coder).
   # List prices in USD per token (per 1M tokens in the comments: input / output / cached-input read), read from
   # the providers' pricing pages on 2026-12-21; update them here when the provider pages change.
   - model_name: frontier/claude-fable-5-2
@@ -237,12 +238,14 @@ model_list:
       supports_function_calling: true
       supports_tool_choice: true
       supports_vision: true
-      # list 8 / 40 / 0.40, and 16 / 60 / 0.80 for the whole request above 272,000 input tokens: the HIGHER tier as
-      # the flat price (no 272k tier key is known for the pinned LiteLLM), so the budget over-counts short requests.
-      # Context window 1,050,000, of which 922,000 input
-      input_cost_per_token: 0.000016
-      output_cost_per_token: 0.00006
-      cache_read_input_token_cost: 0.0000008
+      # list 8 / 40 / 0.40, and 16 / 60 / 0.80 for the whole request above 272,000 input tokens (the
+      # *_above_272k_tokens keys of the pinned LiteLLM). Context window 1,050,000, of which 922,000 input
+      input_cost_per_token: 0.000008
+      output_cost_per_token: 0.00004
+      cache_read_input_token_cost: 0.0000004
+      input_cost_per_token_above_272k_tokens: 0.000016
+      output_cost_per_token_above_272k_tokens: 0.00006
+      cache_read_input_token_cost_above_272k_tokens: 0.0000008
   - model_name: frontier/gpt-6-luna
     litellm_params:
       model: openai/gpt-6-luna
@@ -257,11 +260,14 @@ model_list:
       supports_function_calling: true
       supports_tool_choice: true
       supports_vision: true
-      # list 0.10 / 0.50 / 0.01, and 0.20 / 0.75 / 0.02 above 272,000 input tokens: the HIGHER tier as the flat price
-      # (as gpt-6.3-astra). Context window 1,050,000, of which 922,000 input
-      input_cost_per_token: 0.0000002
-      output_cost_per_token: 0.00000075
-      cache_read_input_token_cost: 0.00000002
+      # list 0.10 / 0.50 / 0.01, and 0.20 / 0.75 / 0.02 for the whole request above 272,000 input tokens (as
+      # gpt-6.3-astra). Context window 1,050,000, of which 922,000 input
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
+      input_cost_per_token_above_272k_tokens: 0.0000002
+      output_cost_per_token_above_272k_tokens: 0.00000075
+      cache_read_input_token_cost_above_272k_tokens: 0.00000002
   - model_name: frontier/gemini-4-carbon
     litellm_params:
       model: gemini/gemini-4-carbon

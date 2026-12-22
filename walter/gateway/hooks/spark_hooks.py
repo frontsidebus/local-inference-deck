@@ -74,14 +74,44 @@ key included: LiteLLM merges it into the backend request after this hook.
 Frontier routes (litellm.yaml, FRONTIER_GATEWAY): a request whose model is
 frontier/<name> goes to a paid provider, not to llama-server, so none of the
 llama-server jobs apply. After the two checks that hold for every request (the
-client fallback fields are removed, the lab guard runs) it is returned as it
-came: no system-message rewrite, no output default or clamp to a local limit,
-no tool handling. Who may call these routes is the key's allow-list
-(provision-keys.py: the orchestrator key only), not this hook. A frontier/ name
-with a lab segment is no such route and keeps the lab jobs.
+client fallback fields are removed, the lab guard runs) and while the frontier
+breaker below is closed, it is returned as it came: no system-message rewrite,
+no output default or clamp to a local limit, no tool handling. Who may call
+these routes is the key's allow-list (provision-keys.py: the orchestrator key
+only), not this hook. A frontier/ name with a lab segment is no such route and
+keeps the lab jobs.
+
+Frontier breaker: when paid traffic must stop, a frontier/ request is not
+refused. Its model is rewritten to FRONTIER_FALLBACK (coder, the most capable
+local model) and it then gets the full local treatment above, exactly as if the
+client had asked for coder. The breaker is open for a request when:
+  1. cost tracking is blind (process-wide, every key, the master key included):
+     COST_BLIND_LIMIT completed frontier/ responses in this process used tokens
+     but came back without a cost (async_log_success_event counts them, each
+     logged at ERROR). A budget that counts nothing protects nothing. It stays
+     open until the process restarts; the remedy is to fix the prices of the
+     frontier/ entries in litellm.yaml and restart the gateway.
+  2. the key is governed and over its soft budget: its metadata carries
+     frontier_budget_usd (provision-keys.py writes FRONTIER_MONTHLY_USD there,
+     for the orchestrator key) and the key's spend has reached it. Spend comes
+     from LiteLLM's key cache, so it can lag by a few requests.
+  3. the key is governed and its spend or budget is not a usable number
+     (missing, NaN, negative, not a number): fails closed to local, logged once
+     per process at ERROR.
+A key without frontier_budget_usd (the master key, an unmanaged key) is governed
+by rule 1 only. Every fallback logs one WARNING line, "frontier breaker:
+<requested model> -> coder, key <alias>, <reason>" (never request content), and
+records the requested model as spark_frontier_fallback in LiteLLM's request
+metadata: `metadata` for chat and text completions, the existing
+`litellm_metadata` for /v1/messages and /v1/responses (there `metadata` is the
+client's own field with a fixed schema, so it is never touched). The client
+sees the fallback in the response's `model`, which is not the frontier name.
+LiteLLM's hard key budget (2 x the soft budget, provision-keys.py) is the last
+resort if this hook fails: it blocks the key outright.
 """
 
 import logging
+import math
 import os
 
 from litellm.integrations.custom_logger import CustomLogger
@@ -354,6 +384,167 @@ def is_frontier_model(model):
     return isinstance(model, str) and model.startswith(FRONTIER_PREFIX)
 
 
+# --- frontier breaker ------------------------------------------------------------
+# Where a frontier/ request goes while the breaker is open: the C3 alias `coder` (contracts/gateway.yaml), the
+# most capable local model, and one the orchestrator key holds (provision-keys.py: its allow-list has every
+# agent alias). An alias, not a llama-swap ID, so it follows the lineup when the model behind coder changes.
+FRONTIER_FALLBACK = "coder"
+# Key metadata field with the key's soft budget in USD (provision-keys.py: FRONTIER_MONTHLY_USD). A key that
+# has it is "governed": its frontier/ requests go local once its spend reaches the value.
+FRONTIER_BUDGET_META = "frontier_budget_usd"
+# Request metadata field that records the model the client asked for when the breaker answered locally.
+FRONTIER_FALLBACK_TAG = "spark_frontier_fallback"
+# Completed frontier/ responses with tokens but no cost (per process, not necessarily in a row) after which
+# every frontier/ request of every key goes local until the process restarts.
+COST_BLIND_LIMIT = 3
+# call types whose `metadata` is LiteLLM's own request metadata; elsewhere (/v1/messages, /v1/responses) the
+# proxy keeps its metadata in `litellm_metadata` and `metadata` belongs to the client
+_LITELLM_METADATA_IN_METADATA = ("completion", "acompletion", "text_completion", "atext_completion")
+
+
+class FrontierState:
+    """Process-wide breaker state. Plain ints and bools: one event loop per worker process, and a lost update
+    between threads would only delay the limit by one event."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.cost_blind_events = 0      # frontier responses with tokens and no cost
+        self.cost_blind = False         # True: the breaker is open for every key
+        self.bad_spend_logged = False   # the "spend unreadable" ERROR is logged once
+
+
+frontier_state = FrontierState()
+
+
+def _usd(v):
+    """v as a finite, non-negative float, or None (missing, bool, str, NaN, inf, negative)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) and v >= 0 else None
+
+
+def _fmt_usd(v):
+    return "%.4f" % v
+
+
+def frontier_breaker(user_api_key_dict):
+    """Why this key's frontier/ request must be answered locally (a short text for the log), or None while it
+    may go to the provider. Order: cost-blind (every key), then the governed key's soft budget. Any error in
+    here opens the breaker: a request answered by a local model costs nothing."""
+    try:
+        if frontier_state.cost_blind:
+            return "cost tracking is blind (%d frontier responses without a cost)" % frontier_state.cost_blind_events
+        meta = getattr(user_api_key_dict, "metadata", None)
+        if not isinstance(meta, dict) or FRONTIER_BUDGET_META not in meta:
+            return None                     # not governed: the master key, an unmanaged key
+        budget = _usd(meta[FRONTIER_BUDGET_META])
+        spend = _usd(getattr(user_api_key_dict, "spend", None))
+        if budget is None or spend is None:
+            if not frontier_state.bad_spend_logged:
+                frontier_state.bad_spend_logged = True
+                log.error("spark_hooks: frontier breaker: key alias %r has no usable %s; its frontier requests go to "
+                          "local %s (logged once per process)", getattr(user_api_key_dict, "key_alias", None),
+                          "spend" if budget is not None else FRONTIER_BUDGET_META, FRONTIER_FALLBACK)
+            return "spend unreadable" if budget is not None else "budget unreadable"
+        if spend >= budget:
+            return "spend %s >= budget %s" % (_fmt_usd(spend), _fmt_usd(budget))
+        return None
+    except Exception as e:                  # fail closed to local
+        return "breaker error %s" % type(e).__name__
+
+
+def frontier_fallback(data, call_type, user_api_key_dict, reason):
+    """Turn a frontier/ request into a request for FRONTIER_FALLBACK. Logs the model names, the key alias and
+    the reason, never request content. The caller then runs the local jobs on it."""
+    requested = data.get("model")
+    data["model"] = FRONTIER_FALLBACK
+    try:
+        if call_type in _LITELLM_METADATA_IN_METADATA:
+            md = data.setdefault("metadata", {})
+        else:                               # never create it: an unknown field could reach the backend
+            md = data.get("litellm_metadata")
+        if isinstance(md, dict):
+            md[FRONTIER_FALLBACK_TAG] = requested
+    except Exception:
+        pass
+    log.warning("spark_hooks: frontier breaker: %r -> %s, key %r, %s (%s)",
+                requested, FRONTIER_FALLBACK, getattr(user_api_key_dict, "key_alias", None), reason, call_type)
+
+
+def _get(obj, key):
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _logged_model_group(kwargs):
+    """The model group (the client-facing model name) of a completed request, from LiteLLM's logging kwargs."""
+    params = kwargs.get("litellm_params")
+    if isinstance(params, dict):
+        for field in ("metadata", "litellm_metadata"):
+            md = params.get(field)
+            if isinstance(md, dict) and isinstance(md.get("model_group"), str):
+                return md["model_group"]
+    slo = kwargs.get("standard_logging_object")
+    if isinstance(slo, dict) and isinstance(slo.get("model_group"), str):
+        return slo["model_group"]
+    return None
+
+
+def _logged_tokens(kwargs, response_obj):
+    """Total tokens of a completed request: the response's usage, else LiteLLM's standard logging object."""
+    usage = _get(response_obj, "usage")
+    if usage is not None:
+        total = _num(_get(usage, "total_tokens"))
+        if total:
+            return total
+        for a, b in (("prompt_tokens", "completion_tokens"), ("input_tokens", "output_tokens")):
+            n = (_num(_get(usage, a)) or 0) + (_num(_get(usage, b)) or 0)
+            if n:
+                return n
+    slo = kwargs.get("standard_logging_object")
+    if isinstance(slo, dict):
+        return _num(slo.get("total_tokens")) or 0
+    return 0
+
+
+def note_frontier_cost(kwargs, response_obj):
+    """Count a completed frontier/ response that used tokens but has no cost; at COST_BLIND_LIMIT open the
+    breaker for every key. A response with a cost changes nothing (the counter is never reset by one).
+    Returns True when this response was counted."""
+    if not isinstance(kwargs, dict):
+        return False
+    model = _logged_model_group(kwargs)
+    if not is_frontier_model(model):
+        return False
+    tokens = _logged_tokens(kwargs, response_obj)
+    if not tokens or tokens <= 0:
+        return False
+    cost = kwargs.get("response_cost")
+    if cost is None and isinstance(kwargs.get("standard_logging_object"), dict):
+        cost = kwargs["standard_logging_object"].get("response_cost")
+    cost = _num(cost)
+    if cost is not None and cost > 0:
+        return False
+    frontier_state.cost_blind_events += 1
+    log.error("spark_hooks: frontier cost untracked: %r, tokens %d (event %d, limit %d)",
+              model, tokens, frontier_state.cost_blind_events, COST_BLIND_LIMIT)
+    if frontier_state.cost_blind_events >= COST_BLIND_LIMIT and not frontier_state.cost_blind:
+        frontier_state.cost_blind = True
+        log.error("spark_hooks: frontier breaker OPEN for every key: %d frontier responses came back without a "
+                  "cost, so no budget counts them. Every frontier/ request now goes to local %s until this "
+                  "process restarts. Remedy: fix the prices in litellm.yaml, then restart the gateway",
+                  frontier_state.cost_blind_events, FRONTIER_FALLBACK)
+    return True
+
+
 # --- lab guard -----------------------------------------------------------------
 try:
     from fastapi import HTTPException as _HTTPException
@@ -583,7 +774,11 @@ class SparkHooks(CustomLogger):
         strip_client_routing(data, call_type)           # first: the guard below reads data["model"] only
         lab_guard(user_api_key_dict, data, call_type)   # outside the try blocks: never skipped
         if isinstance(data, dict) and is_frontier_model(data.get("model")) and not is_lab_model(data.get("model")):
-            return data                                  # a provider's model: nothing below applies
+            reason = frontier_breaker(user_api_key_dict)
+            if reason is None:
+                return data                              # a provider's model: nothing below applies
+            # breaker open: from here on this is a request for local coder, with every local job below
+            frontier_fallback(data, call_type, user_api_key_dict, reason)
         try:
             if call_type in ("anthropic_messages", "completion", "acompletion", "text_completion"):
                 tool_defs = []
@@ -621,6 +816,13 @@ class SparkHooks(CustomLogger):
             log.warning("spark_hooks: output cap skipped: %r", e)
         lab_no_tools(data, call_type, user_api_key_dict)   # last and outside the try blocks: never skipped
         return data
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        """Do not fail blind on cost: see note_frontier_cost. Never raises into LiteLLM's logging."""
+        try:
+            note_frontier_cost(kwargs, response_obj)
+        except Exception as e:
+            log.warning("spark_hooks: frontier cost check skipped: %r", e)
 
 
 proxy_handler_instance = SparkHooks()

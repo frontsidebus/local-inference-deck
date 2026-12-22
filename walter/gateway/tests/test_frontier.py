@@ -2,8 +2,8 @@
 
 Covers the rendered litellm.yaml and compose.yaml (off: byte for byte what the templates give without the
 frontier blocks; on: the routes, their explicit prices, the provider key file for LiteLLM only) and
-provision-keys.py (the orchestrator class is the only one with a frontier route; its budget is sent at creation
-and kept in sync). Nothing leaves the process: LiteLLM is a fake `api`.
+provision-keys.py (the orchestrator class is the only one with a frontier route; its soft budget, in the key
+metadata for the hook's breaker, and its hard backstop at twice that are sent at creation and kept in sync). Nothing leaves the process: LiteLLM is a fake `api`.
 
 Run: python3 -m pytest walter/gateway/tests -q -p no:cacheprovider
 """
@@ -20,6 +20,8 @@ ROUTES = ["frontier/claude-fable-5-2", "frontier/claude-opus-5-6", "frontier/cla
           "frontier/gpt-6.3-astra", "frontier/gpt-6-luna", "frontier/gemini-4-carbon", "frontier/gemini-helium"]
 PROVIDER_KEYS = {"anthropic": "os.environ/ANTHROPIC_API_KEY", "openai": "os.environ/OPENAI_API_KEY",
                  "gemini": "os.environ/GEMINI_API_KEY"}
+TIER_272K = ["cache_read_input_token_cost_above_272k_tokens", "input_cost_per_token_above_272k_tokens",
+             "output_cost_per_token_above_272k_tokens"]          # sorted
 FRONTIER_BLOCK = re.compile(r"^[^\n]*@@if FRONTIER_GATEWAY@@[^\n]*\n.*?^[^\n]*@@endif@@[^\n]*\n", re.S | re.M)
 
 
@@ -105,15 +107,24 @@ def test_every_frontier_route_has_explicit_nonzero_prices(tmp_path):
             assert info["cache_creation_input_token_cost"] == pytest.approx(1.25 * info["input_cost_per_token"]), name
         assert info["mode"] == "chat" and info["supports_function_calling"] and info["supports_vision"], name
         assert info["max_tokens"] == info["max_output_tokens"] > 0 and info["max_input_tokens"] > 0, name
-        # tiered prices are written as the flat HIGHER tier: no *_above_* key whose support is unverified
-        assert not [k for k in info if "_above_" in k], name
+        # the only tier keys are the 272k ones of the two GPT models (verified in the pinned LiteLLM)
+        tiers = sorted(k for k in info if "_above_" in k)
+        assert tiers == (TIER_272K if name in ("frontier/gpt-6.3-astra", "frontier/gpt-6-luna") else []), name
+        for k in tiers:
+            base = info[k.replace("_above_272k_tokens", "")]
+            assert isinstance(info[k], float) and base < info[k] <= 2 * base, (name, k)
     assert seen == len(ROUTES)
     prices = {m["model_name"]: m["model_info"] for m in on["model_list"]}
     per_m = lambda n, k: round(prices[n][k] * 1e6, 6)   # noqa: E731
     assert [per_m("frontier/claude-fable-5-2", k) for k in ("input_cost_per_token", "output_cost_per_token")] == [8, 40]
     assert [per_m("frontier/claude-haiku-5-5", k) for k in ("input_cost_per_token", "output_cost_per_token")] == [0.5, 2.5]
-    assert [per_m("frontier/gpt-6.3-astra", k) for k in ("input_cost_per_token", "output_cost_per_token")] == [16, 60]
-    assert [per_m("frontier/gpt-6-luna", k) for k in ("input_cost_per_token", "output_cost_per_token")] == [0.2, 0.75]
+    # Haiku keeps the flat HIGHER tier (no 100k tier key exists); the GPT models carry list price + the 272k tier
+    flat = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost"]
+    assert [per_m("frontier/claude-haiku-5-5", k) for k in flat] == [0.5, 2.5, 0.05]
+    assert [per_m("frontier/gpt-6.3-astra", k) for k in flat] == [8, 40, 0.4]
+    assert [per_m("frontier/gpt-6.3-astra", k) for k in TIER_272K] == [0.8, 16, 60]
+    assert [per_m("frontier/gpt-6-luna", k) for k in flat] == [0.1, 0.5, 0.01]
+    assert [per_m("frontier/gpt-6-luna", k) for k in TIER_272K] == [0.02, 0.2, 0.75]
     assert [per_m("frontier/gemini-helium", k) for k in ("input_cost_per_token", "output_cost_per_token")] == [1.5, 7.5]
 
 
@@ -211,52 +222,78 @@ def test_budget_is_sent_on_create_and_the_secret_goes_to_the_key_dir(tmp_path, c
     mod.main()
     gen = {c[2]["key_alias"]: c[2] for c in calls if c[1] == "/key/generate"}
     orch = gen["orchestrator"]
-    assert orch["max_budget"] == 75.0 and orch["budget_duration"] == "30d"
+    assert orch["max_budget"] == 150.0 and orch["budget_duration"] == "30d"      # the hard backstop: 2x
+    assert orch["metadata"]["frontier_budget_usd"] == 75.0                          # the soft budget, for the hook
     assert orch["models"] == mod.KEY_CLASSES["orchestrator"] and orch["metadata"]["lab"] is False
     assert orch["rpm_limit"] == 60 and orch["max_parallel_requests"] == 4
     for alias, body in gen.items():
         if alias != "orchestrator":
             assert "max_budget" not in body and "budget_duration" not in body, alias
             assert not [m for m in body["models"] if "frontier" in m], alias
+            assert "frontier_budget_usd" not in body["metadata"], alias
     key_file = gw / "keys" / "orchestrator.key"                 # where the operator picks it up: root 0600
     assert key_file.read_text() == KEY + "orchestrator\n" and key_file.stat().st_mode & 0o777 == 0o600
     assert not [c for c in calls if c[1] == "/key/update"]     # created with its budget: nothing left to sync
     err = capsys.readouterr().err
-    assert "orchestrator key: FRONTIER_GATEWAY is ON (paid frontier/ routes; budget $75 / 30d)" in err
+    assert ("orchestrator key: FRONTIER_GATEWAY is ON (paid frontier/ routes; soft budget $75, then local coder; "
+            "hard limit $150 / 30d)") in err
     assert KEY not in err and "sk-master" not in err
 
 
 def test_budget_is_kept_in_sync_on_update(tmp_path, on, capsys):
     full = on.KEY_CLASSES["orchestrator"]
     assert on.monthly_budget() == 50.0                           # the example default
-    live = dict(key_obj("orchestrator", full, metadata={"kind": "harness", "lab": False}),
-                max_budget=50.0, budget_duration="30d")
+    assert on.desired_soft_budget("orchestrator", "harness") == 50.0
+    assert on.desired_budget("orchestrator", "harness") == {"max_budget": 100.0, "budget_duration": "30d"}
+    meta = {"kind": "harness", "lab": False, "note": "kept", "frontier_budget_usd": 50.0}
+    live = dict(key_obj("orchestrator", full, metadata=meta), max_budget=100.0, budget_duration="30d")
     assert on.plan_update("orchestrator", "harness", live) is None
-    assert on.plan_update("orchestrator", "harness", dict(live, max_budget=50)) is None   # 50 == 50.0
-    # FRONTIER_MONTHLY_USD changed in site.env: the next run sends the new budget, and only that
+    assert on.plan_update("orchestrator", "harness", dict(live, max_budget=100)) is None   # 100 == 100.0
+    assert on.plan_update("orchestrator", "harness", dict(live, metadata=dict(meta, frontier_budget_usd=50))) is None
+    # FRONTIER_MONTHLY_USD changed in site.env: the next run sends both budgets, and only them
     raised = load(render(tmp_path, FRONTIER_GATEWAY="1", FRONTIER_MONTHLY_USD="120.5"), tmp_path)
-    assert raised.plan_update("orchestrator", "harness", live) == {"max_budget": 120.5, "budget_duration": "30d"}
-    # a key without a budget, with another reset period, or with a stale allow-list
-    for cur in (dict(live, max_budget=None), dict(live, budget_duration=None), dict(live, budget_duration="1d")):
-        assert on.plan_update("orchestrator", "harness", cur) == {"max_budget": 50.0, "budget_duration": "30d"}
+    assert raised.plan_update("orchestrator", "harness", live) == {
+        "max_budget": 241.0, "budget_duration": "30d", "metadata": dict(meta, frontier_budget_usd=120.5)}
+    # a key without a hard budget, with another reset period, or with a stale allow-list
+    for cur in (dict(live, max_budget=None), dict(live, budget_duration=None), dict(live, budget_duration="1d"),
+                dict(live, max_budget=50.0)):                    # 50: what the first version of this key had
+        assert on.plan_update("orchestrator", "harness", cur) == {"max_budget": 100.0, "budget_duration": "30d"}
     assert on.plan_update("orchestrator", "harness", dict(live, models=["coder"])) == {"models": full}
+    # a soft budget that is missing or not a number is written again; the rest of the metadata is kept
+    for bad in ({}, {"frontier_budget_usd": None}, {"frontier_budget_usd": "50"}, {"frontier_budget_usd": True},
+                {"frontier_budget_usd": 49.99}):
+        cur = dict(live, metadata=dict({"kind": "harness", "lab": False, "note": "kept"}, **bad))
+        assert on.plan_update("orchestrator", "harness", cur) == {"metadata": meta}, bad
     kd = tmp_path / "srv" / "gateway" / "keys"
     kd.mkdir(parents=True)
     (kd / "orchestrator.key").write_text(KEY + "\n")
     calls = []
-    fake_litellm(on, [dict(live, max_budget=None, budget_duration=None, models=[])], calls)
+    old = dict(key_obj("orchestrator", [], metadata={"kind": "harness", "lab": False}),
+               max_budget=None, budget_duration=None)
+    fake_litellm(on, [old], calls)
     on.sync_models([("orchestrator", "harness")], "master")
     (update,) = [c[2] for c in calls if c[1] == "/key/update"]
-    assert update == {"models": full, "max_budget": 50.0, "budget_duration": "30d", "key": KEY}
+    assert update == {"models": full, "max_budget": 100.0, "budget_duration": "30d", "key": KEY,
+                      "metadata": {"kind": "harness", "lab": False, "frontier_budget_usd": 50.0}}
     err = capsys.readouterr().err
-    assert "budget none -> $50 / 30d" in err and KEY not in err
-    # no other key's budget is ever touched, whatever it holds
+    assert "soft budget none -> $50; hard limit none -> $100 / 30d" in err and KEY not in err
+    # no other key's budget or soft budget is ever touched, whatever it holds
     for name, kind in on.managed_names():
         if name != "orchestrator":
-            cur = {"models": on.desired(name, kind)[0], "metadata": {"lab": on.desired(name, kind)[1]},
+            cur = {"models": on.desired(name, kind)[0],
+                   "metadata": {"lab": on.desired(name, kind)[1], "frontier_budget_usd": 3.0},
                    "max_budget": 3.0, "budget_duration": "1d"}
             body = on.plan_update(name, kind, cur) or {}
-            assert "max_budget" not in body and "budget_duration" not in body, name
+            assert "max_budget" not in body and "budget_duration" not in body and "metadata" not in body, name
+            assert on.desired_soft_budget(name, kind) is None, name
+    assert on.desired_soft_budget("orchestrator", "user") is None
+
+
+def test_the_soft_budget_name_is_the_one_the_hook_reads(on):
+    hook = (GATEWAY / "hooks" / "spark_hooks.py").read_text()
+    assert 'FRONTIER_BUDGET_META = "%s"' % on.FRONTIER_BUDGET_META in hook
+    assert on.FRONTIER_BUDGET_META == "frontier_budget_usd" and on.HARD_BUDGET_FACTOR == 2
+    assert 'FRONTIER_FALLBACK = "coder"' in hook and "coder" in on.KEY_CLASSES["orchestrator"]
 
 
 def test_a_foreign_key_under_the_orchestrator_alias_gets_no_frontier_route(on, off, capsys):
@@ -275,11 +312,23 @@ def test_a_foreign_key_under_the_orchestrator_alias_gets_no_frontier_route(on, o
     assert update == {"models": off.KEY_CLASSES["agent"], "key": stray["token"]}
 
 
-def test_switching_off_takes_the_routes_off_the_key_and_leaves_its_budget(off):
-    live = dict(key_obj("orchestrator", ROUTES + off.KEY_CLASSES["agent"], metadata={"kind": "harness", "lab": False}),
-                max_budget=50.0, budget_duration="30d")
-    assert off.plan_update("orchestrator", "harness", live) == {"models": off.KEY_CLASSES["agent"]}
+def test_switching_off_takes_the_routes_and_the_soft_budget_off_the_key_and_leaves_its_budget(off, capsys):
+    meta = {"kind": "harness", "lab": False, "note": "kept", "frontier_budget_usd": 50.0}
+    live = dict(key_obj("orchestrator", ROUTES + off.KEY_CLASSES["agent"], metadata=meta),
+                max_budget=100.0, budget_duration="30d")
+    assert off.plan_update("orchestrator", "harness", live) == {
+        "models": off.KEY_CLASSES["agent"], "metadata": {"kind": "harness", "lab": False, "note": "kept"}}
     assert off.desired_budget("orchestrator", "harness") is None
+    assert off.desired_soft_budget("orchestrator", "harness") is None
+    calls = []
+    fake_litellm(off, [live], calls)
+    off.sync_models([("orchestrator", "harness")], "master")
+    (update,) = [c[2] for c in calls if c[1] == "/key/update"]
+    assert "frontier_budget_usd" not in update["metadata"] and "max_budget" not in update
+    assert "soft budget $50 -> none" in capsys.readouterr().err
+    # already clean: nothing to send
+    clean = dict(live, models=off.KEY_CLASSES["agent"], metadata={"kind": "harness", "lab": False})
+    assert off.plan_update("orchestrator", "harness", clean) is None
 
 
 @pytest.mark.parametrize("bad", ["0", "-5", "lots", "nan", "inf"])
@@ -294,7 +343,8 @@ def test_dry_run_announces_the_key_and_its_budget(tmp_path, capsys):
     mod = load(render(tmp_path, FRONTIER_GATEWAY="1"), tmp_path, dry=True)
     mod.main()
     err = capsys.readouterr().err
-    assert "would create harness key orchestrator" in err and "budget $50 / 30d" in err
+    assert "would create harness key orchestrator" in err
+    assert "soft budget $50, then local coder; hard limit $100 / 30d" in err
     assert "frontier/claude-fable-5-2" in err
     d = tmp_path / "off"
     d.mkdir()

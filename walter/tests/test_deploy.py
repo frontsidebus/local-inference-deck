@@ -527,7 +527,8 @@ def test_frontier_on_checks_the_key_file_and_never_touches_or_prints_it(tmp_path
     assert (f.read_text(), f.stat().st_mtime_ns, f.stat().st_mode) == (text, *before)
     assert "model_name: frontier/claude-opus-5-6" in (root / "srv/gateway/litellm.yaml").read_text()
     assert "- ./frontier.env" in (root / "srv/gateway/compose.yaml").read_text()
-    assert "would create harness key orchestrator" in out and "budget $50 / 30d" in out
+    assert "would create harness key orchestrator" in out
+    assert "soft budget $50, then local coder; hard limit $100 / 30d" in out
     for p in (root / "srv").rglob("*"):                      # the provider keys are copied nowhere
         if p.is_file() and p != f:
             assert secret not in p.read_text(errors="replace"), p

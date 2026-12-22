@@ -52,12 +52,19 @@ marker from a flag in AWS and then runs this script with --sync-only.
 
 Orchestrator key (FRONTIER_GATEWAY="1" in site.env): a key, orchestrator, and the ONLY key whose
 allow-list holds the paid frontier/ routes of litellm.yaml (FRONTIER_ROUTES below), next to
-everything an agent key has. It carries LiteLLM's key budget: max_budget = FRONTIER_MONTHLY_USD
-(USD) with budget_duration "30d", sent at creation and brought back to the site.env value on
-every run, like `models`. LiteLLM refuses the key's requests once its spend in the current
-30-day window reaches the budget. Its secret is written to keys/orchestrator.key like every
-other key. Turning FRONTIER_GATEWAY off takes the frontier/ names off the key on the next run
-(the routes are gone from litellm.yaml too); the key and its budget stay.
+everything an agent key has. It carries two budgets, both sent at creation and brought back to
+the site.env value on every run, like `models`:
+  - the soft budget, metadata.frontier_budget_usd = FRONTIER_MONTHLY_USD (USD). spark_hooks.py
+    reads it: once the key's spend reaches it, the key's frontier/ requests are answered by
+    local coder (the frontier breaker) and nothing is refused.
+  - the hard backstop, LiteLLM's key budget: max_budget = 2 x FRONTIER_MONTHLY_USD with
+    budget_duration "30d" (LiteLLM's reset job zeroes the spend every window). The key's spend
+    only grows through frontier calls, and those stop at the soft budget, so the hard limit is
+    reached only if the hook fails. LiteLLM then refuses EVERY request of the key, local ones
+    included, until the window resets: the intended last resort.
+Its secret is written to keys/orchestrator.key like every other key. Turning FRONTIER_GATEWAY off
+takes the frontier/ names and metadata.frontier_budget_usd off the key on the next run (the
+routes are gone from litellm.yaml too); the key and its LiteLLM budget stay.
 
 Never prints a key. The master key is read from /srv/gateway/.env.
 
@@ -137,6 +144,13 @@ FRONTIER_MODELS = ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5", "g
                    "gemini-4-carbon", "gemini-helium"]
 FRONTIER_ROUTES = [FRONTIER_PREFIX + m for m in FRONTIER_MODELS] if FRONTIER_GATEWAY else []
 BUDGET_DURATION = "30d"        # LiteLLM key field budget_duration: the spend counter resets every 30 days
+# The orchestrator key's soft budget lives in its metadata under this name (spark_hooks.py FRONTIER_BUDGET_META:
+# the tests check the two agree); at that spend the hook answers frontier/ requests with local coder.
+FRONTIER_BUDGET_META = "frontier_budget_usd"
+# LiteLLM's own key budget (max_budget) is the hard backstop at this multiple of the soft budget. Spend only
+# grows through frontier calls, and those stop at the soft budget, so the hard limit is reached only if the hook
+# fails; then LiteLLM blocks the key (every request, local ones too), which is the intended last resort.
+HARD_BUDGET_FACTOR = 2
 KEY_CLASSES = {
     # coding harnesses: claude-code, codex, opencode, hermes (also the judge's and the evals' key)
     "agent": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
@@ -298,12 +312,32 @@ def monthly_budget():
     return usd
 
 
+def desired_soft_budget(name, kind):
+    """metadata.frontier_budget_usd a managed key should have (USD), or None for "the field is absent": only
+    the orchestrator key has it, while FRONTIER_GATEWAY is on."""
+    if kind == "harness" and name == ORCHESTRATOR_ALIAS and FRONTIER_GATEWAY:
+        return monthly_budget()
+    return None
+
+
 def desired_budget(name, kind):
     """{max_budget, budget_duration} a managed key should have, or None when this script does not manage its
-    budget: only the orchestrator key has one, while FRONTIER_GATEWAY is on."""
-    if kind == "harness" and name == ORCHESTRATOR_ALIAS and FRONTIER_GATEWAY:
-        return {"max_budget": monthly_budget(), "budget_duration": BUDGET_DURATION}
+    budget: only the orchestrator key has one, while FRONTIER_GATEWAY is on. max_budget is the hard backstop
+    (HARD_BUDGET_FACTOR x the soft budget), not the monthly budget itself."""
+    soft = desired_soft_budget(name, kind)
+    if soft is not None:
+        return {"max_budget": HARD_BUDGET_FACTOR * soft, "budget_duration": BUDGET_DURATION}
     return None
+
+
+def soft_budget_differs(meta, want):
+    """True when the key's metadata.frontier_budget_usd is not `want` (None: the field must be absent)."""
+    if want is None:
+        return FRONTIER_BUDGET_META in meta
+    cur = meta.get(FRONTIER_BUDGET_META)
+    if isinstance(cur, bool) or not isinstance(cur, (int, float)):
+        return True
+    return float(cur) != want
 
 
 def budget_differs(cur, want):
@@ -314,10 +348,26 @@ def budget_differs(cur, want):
     return not same_usd or cur.get("budget_duration") != want["budget_duration"]
 
 
+def fmt_usd(usd):
+    try:
+        return "$" + ("%f" % float(usd)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "none"
+
+
 def fmt_budget(b):
     if not b or b.get("max_budget") is None:
         return "none"
-    return "$%s / %s" % (("%f" % float(b["max_budget"])).rstrip("0").rstrip("."), b.get("budget_duration") or "never reset")
+    return "%s / %s" % (fmt_usd(b["max_budget"]), b.get("budget_duration") or "never reset")
+
+
+def fmt_budgets(name, kind):
+    """The orchestrator key's two budgets for the log, or "" for every other key."""
+    budget = desired_budget(name, kind)
+    if not budget:
+        return ""
+    return "soft budget %s, then local coder; hard limit %s" % (fmt_usd(desired_soft_budget(name, kind)),
+                                                                fmt_budget(budget))
 
 
 def creatable(name):
@@ -373,7 +423,9 @@ def plan_update(name, kind, cur):
 
     cur is the LiteLLM key object (models, metadata). metadata is sent whole (merged), so
     the update never drops other fields; a lab flag that must go is set to false. The orchestrator
-    key's budget (max_budget, budget_duration) is sent whenever either differs.
+    key's hard budget (max_budget, budget_duration) is sent whenever either differs, and its soft
+    budget (metadata.frontier_budget_usd) is set in that same metadata; with FRONTIER_GATEWAY off
+    the field is left out of the metadata that is sent, which removes it.
     """
     models, lab = desired(name, kind)
     body = {}
@@ -381,11 +433,18 @@ def plan_update(name, kind, cur):
         body["models"] = models
     meta = cur.get("metadata") if isinstance(cur.get("metadata"), dict) else {}
     tools = desired_tools(name, kind)
-    if is_lab(meta) != lab or has_tools(meta) != tools:
+    # the soft budget: only ever on (or taken off) a key under the orchestrator alias
+    soft = desired_soft_budget(name, kind)
+    soft_changes = kind == "harness" and name == ORCHESTRATOR_ALIAS and soft_budget_differs(meta, soft)
+    if is_lab(meta) != lab or has_tools(meta) != tools or soft_changes:
         new_meta = dict(meta)
         new_meta["lab"] = lab
         if tools or "lab_tools" in meta:      # only the sandbox key ever carries the field
             new_meta["lab_tools"] = tools
+        if soft_changes:
+            new_meta.pop(FRONTIER_BUDGET_META, None)
+            if soft is not None:
+                new_meta[FRONTIER_BUDGET_META] = soft
         body["metadata"] = new_meta
     budget = desired_budget(name, kind)
     if budget and budget_differs(cur, budget):
@@ -404,8 +463,12 @@ def describe(name, cur, body):
     tools_new = has_tools(body["metadata"]) if body and "metadata" in body else tools_old
     if tools_old != tools_new:
         lab += "; lab_tools %s -> %s" % (str(tools_old).lower(), str(tools_new).lower())
+    if body and "metadata" in body:
+        soft_old, soft_new = meta.get(FRONTIER_BUDGET_META), body["metadata"].get(FRONTIER_BUDGET_META)
+        if soft_old != soft_new:
+            lab += "; soft budget %s -> %s" % (fmt_usd(soft_old), fmt_usd(soft_new))
     if body and "max_budget" in body:
-        lab += "; budget %s -> %s" % (fmt_budget(cur), fmt_budget(body))
+        lab += "; hard limit %s -> %s" % (fmt_budget(cur), fmt_budget(body))
     return "%s: %s -> %s%s" % (name, fmt_models(old), fmt_models(new), lab)
 
 
@@ -457,11 +520,11 @@ def sync_models(names, master):
     if master is None:
         for n, kind in names:
             models, lab = desired(n, kind)
-            budget = desired_budget(n, kind)
+            budgets = fmt_budgets(n, kind)
             log("would set %s (%s): models %s%s%s%s (live keys not read)"
                 % (n, key_class(n, kind), fmt_models(models), "; lab true" if lab else "",
                    "; lab_tools true" if desired_tools(n, kind) else "",
-                   "; budget " + fmt_budget(budget) if budget else ""))
+                   "; " + budgets if budgets else ""))
         return
     try:
         keys = list_keys(master)
@@ -540,7 +603,7 @@ def main():
         "ON (lab models with function tools)"))
     log("orchestrator key: FRONTIER_GATEWAY is %s" % (
         "off" if not FRONTIER_GATEWAY else
-        "ON (paid frontier/ routes; budget %s)" % fmt_budget(desired_budget(ORCHESTRATOR_ALIAS, "harness"))))
+        "ON (paid frontier/ routes; %s)" % fmt_budgets(ORCHESTRATOR_ALIAS, "harness")))
     if SYNC_ONLY:
         if DRY:
             master = dry_master()
@@ -563,10 +626,10 @@ def main():
     if DRY:
         for n, k in todo:
             models, lab = desired(n, k)
-            budget = desired_budget(n, k)
+            budgets = fmt_budgets(n, k)
             log("would create %s key %s (rpm 60, 4 parallel, models %s%s%s%s) unless the alias exists"
                 % (k, n, fmt_models(models), ", lab" if lab else "", ", lab_tools" if desired_tools(n, k) else "",
-                   ", budget " + fmt_budget(budget) if budget else ""))
+                   ", " + budgets if budgets else ""))
     elif names:
         master = env_get(GW_ENV, "LITELLM_MASTER_KEY")
         if not master or master == "CHANGEME":
@@ -586,8 +649,10 @@ def main():
             meta = {"kind": kind, "created_by": "provision-keys", "lab": lab}
             if desired_tools(n, kind):
                 meta["lab_tools"] = True
+            if desired_soft_budget(n, kind) is not None:     # the orchestrator key: its soft budget, for the hook
+                meta[FRONTIER_BUDGET_META] = desired_soft_budget(n, kind)
             body = dict(LIMITS, key_alias=n, models=models, metadata=meta)
-            body.update(desired_budget(n, kind) or {})       # the orchestrator key: max_budget, budget_duration
+            body.update(desired_budget(n, kind) or {})       # and its hard backstop: max_budget, budget_duration
             res = api("POST", "/key/generate", master, body)
             key = res.get("key", "")
             if not key:

@@ -193,7 +193,7 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
      | digest | `digest` | the aliases |
      | user | `SPARK_USERS` | the aliases, `local/*`, `claude-*`; plus `lab` for names in `LAB_KEY_ALIASES` |
      | open-webui-lab | `open-webui-lab` (created only with `LAB_WEBUI`) | `local/lab-*`, `lab`: lab models only |
-     | orchestrator | `orchestrator` (created only with `FRONTIER_GATEWAY`) | the paid `frontier/<model>` routes, plus everything the agent class has; a monthly budget. The only class with a frontier route ([Frontier routes](#frontier-routes-optional)) |
+     | orchestrator | `orchestrator` (created only with `FRONTIER_GATEWAY`) | the paid `frontier/<model>` routes, plus everything the agent class has; a monthly budget, after which its frontier requests are answered by local `coder`. The only class with a frontier route ([Frontier routes](#frontier-routes-optional)) |
      | lab-sandbox | `lab-sandbox` (created only with `LAB_SANDBOX`) | `local/lab-*`, `lab`: lab models only. The one key whose lab requests keep function tools; for a sandboxed eval harness only |
 
      Each run also brings **existing** managed keys to their list (`POST /key/update`, only where
@@ -383,7 +383,8 @@ default: with `FRONTIER_GATEWAY` empty, `litellm.yaml` and `compose.yaml` render
    the providers' models and are not stable aliases: the gateway contract (`contracts/gateway.yaml`) promises the
    prefix only. They are in no client catalog, and telemetry's model tiles show local models only.
    The gateway hook leaves a `frontier/` request as it came (no system-message rewrite, no local output cap, no
-   tool handling); it still removes client-named fallbacks and still runs the lab guard.
+   tool handling) while the breaker of step 5 is closed; it still removes client-named fallbacks and still runs
+   the lab guard.
 4. **The `orchestrator` key and its budget.** `provision-keys.py` creates one more key while the switch is on,
    alias `orchestrator`, written to `/srv/gateway/keys/orchestrator.key` (root 0600) like every other key: pick
    it up there (`sudo cat /srv/gateway/keys/orchestrator.key`) and give it to the orchestrating harness only.
@@ -393,23 +394,60 @@ default: with `FRONTIER_GATEWAY` empty, `litellm.yaml` and `compose.yaml` render
    which every provision-keys run reports as `[] (ALL models)`. `orchestrator` is a reserved name: `SPARK_USERS` may not
    use it, and it needs no `HARNESS_KEYS` entry. A key that someone else made under that alias (no matching
    `keys/orchestrator.key` on Walter) is never given the routes; provision-keys warns instead.
-   The key has LiteLLM's key budget: `max_budget` = `FRONTIER_MONTHLY_USD` (USD), `budget_duration` `30d`.
-   Once its spend in the running 30-day window reaches the budget, LiteLLM refuses its requests (local ones
-   included, they cost 0 but use the same key) until the window resets. To change the budget, change
-   `FRONTIER_MONTHLY_USD` and deploy, or run `sudo /srv/gateway/provision-keys.py` after a deploy rendered it:
-   every run brings the key back to the site.env value (`budget $50 / 30d -> $80 / 30d` in its output).
-5. **Prices.** The gateway does not download LiteLLM's price table (`LITELLM_LOCAL_MODEL_COST_MAP`), and the
+   **The master key is for provisioning only**: it is not under the monthly budget, so it must never be handed
+   to an agent or a harness.
+5. **The budget: a breaker, not a block.** `FRONTIER_MONTHLY_USD` is the key's **soft budget**. provision-keys
+   writes it into the key's metadata (`frontier_budget_usd`), and the gateway hook (`spark_hooks.py`) reads it on
+   every `frontier/` request:
+   - **Under the budget**: the request goes to the provider.
+   - **At or over it** (the key's spend in the running 30-day window): the request is answered by local `coder`,
+     the most capable local model, with everything the hook does for a local request (output cap included).
+     Nothing is refused, and the key's local requests are never affected.
+   - **Spend not readable** (missing or not a number): treated as over the budget, logged once at ERROR.
+
+   How to see that an answer was a fallback: the response's `model` is not the `frontier/` name you asked for,
+   and the LiteLLM log has one WARNING line per fallback
+   (`sudo docker logs gateway-litellm-1 2>&1 | grep 'frontier breaker'`):
+   `frontier breaker: 'frontier/claude-opus-5-6' -> coder, key 'orchestrator', spend 50.0312 >= budget 50.0000`.
+   The requested name is also kept in LiteLLM's request metadata as `spark_frontier_fallback`. There is no
+   response header for it. A fallback is a different model: a request with provider-only fields (server tools,
+   provider `extra_body`) is passed to `coder` as it is and may fail there. The hook's view of the spend is
+   LiteLLM's key cache, so it can lag by a few requests: expect a small overshoot, not an exact stop.
+
+   **Hard backstop.** The key also has LiteLLM's own key budget at twice the soft budget: `max_budget` =
+   2 x `FRONTIER_MONTHLY_USD`, `budget_duration` `30d` (LiteLLM zeroes the spend every window). Spend only
+   grows through frontier calls and those stop at the soft budget, so this limit is reached only if the hook
+   fails. LiteLLM then refuses every request of the key, local ones included, until the window resets.
+
+   **Cost-blind rule.** A budget only works while LiteLLM computes a cost. The hook checks every completed
+   `frontier/` response: one that used tokens but has no cost is logged at ERROR
+   (`frontier cost untracked: <model>, tokens <n>`). After three of them in one LiteLLM process (not necessarily
+   in a row) the breaker opens for **every** key, the master key included: all `frontier/` requests go to local
+   `coder` until LiteLLM restarts. Remedy: fix the prices of the `frontier/` entries in
+   `gateway/litellm.yaml.tmpl`, deploy, and restart the gateway (`cd /srv/gateway && sudo docker compose restart
+   litellm`). These are log lines only; there is no metric for them. The master key and any unmanaged key are
+   under this rule only, not under the soft budget.
+
+   To change the budget, change `FRONTIER_MONTHLY_USD` and deploy, or run `sudo /srv/gateway/provision-keys.py`
+   after a deploy rendered it: every run brings both values back to the site.env value
+   (`soft budget $50 -> $80; hard limit $100 / 30d -> $160 / 30d` in its output).
+6. **Prices.** The gateway does not download LiteLLM's price table (`LITELLM_LOCAL_MODEL_COST_MAP`), and the
    bundled one predates these models, so each entry carries its prices in `model_info` (USD per token: input,
    output, cached-input read; cache writes for Claude). Without them a request would count as $0 and the budget
-   would never bite. They are the providers' list prices as of the date in the template's comment. **To change
-   a price**, edit the entry in `gateway/litellm.yaml.tmpl` from the provider's pricing page and deploy. Three
-   models have a dearer tier for long prompts (`claude-haiku-5-5` above 100,000 prompt tokens, the two GPT models
-   above 272,000 input tokens); they are written with the dearer tier as one flat price, so the budget
-   over-counts short requests on those three and never under-counts. What the provider actually bills is on the
-   provider's console; the budget is a brake, not an invoice.
-6. **Gemini.** `gemini-4-carbon`, Gemini's top tier, needs billing enabled on the Google project the API key
+   would never bite (the cost-blind rule above is the check on that). They are the providers' list prices as of
+   the date in the template's comment. **To change a price**, edit the entry in `gateway/litellm.yaml.tmpl` from
+   the provider's pricing page and deploy. Three models have a dearer tier for long prompts:
+
+   | Model | List price per 1M tokens (input / output / cached read) | Long-prompt tier | How it is written |
+   |---|---|---|---|
+   | `gpt-6.3-astra` | 8 / 40 / 0.40 | above 272,000 input tokens: 16 / 60 / 0.80 for the whole request | exact: list price plus LiteLLM's `*_above_272k_tokens` keys |
+   | `gpt-6-luna` | 0.10 / 0.50 / 0.01 | above 272,000 input tokens: 0.20 / 0.75 / 0.02 for the whole request | exact, the same way |
+   | `claude-haiku-5-5` | 0.10 / 0.50 / 0.01 | above 100,000 prompt tokens: 0.50 / 2.50 / 0.05 | the dearer tier as one flat price (LiteLLM has no 100k tier key), so the budget over-counts short requests and never under-counts |
+
+   What the provider actually bills is on the provider's console; the budget is a brake, not an invoice.
+7. **Gemini.** `gemini-4-carbon`, Gemini's top tier, needs billing enabled on the Google project the API key
    belongs to; a key from a project without billing is refused by Google for that model.
-7. **Verify (from Walter).**
+8. **Verify (from Walter).**
 
    ```sh
    K=$(sudo cat /srv/gateway/keys/orchestrator.key)
@@ -421,9 +459,9 @@ default: with `FRONTIER_GATEWAY` empty, `litellm.yaml` and `compose.yaml` render
    ```
 
    The second request must not answer 200. A request with the orchestrator key costs money.
-8. **Turn it off.** Empty `FRONTIER_GATEWAY` and deploy: the routes leave `litellm.yaml`, LiteLLM is recreated
-   without the provider keys, and the next provision-keys run takes the `frontier/` names off the
-   `orchestrator` key (the key stays, as an agent key; delete it in LiteLLM and remove `keys/orchestrator.key`
+9. **Turn it off.** Empty `FRONTIER_GATEWAY` and deploy: the routes leave `litellm.yaml`, LiteLLM is recreated
+   without the provider keys, and the next provision-keys run takes the `frontier/` names and the soft
+   budget (`frontier_budget_usd`) off the `orchestrator` key (the key stays, as an agent key with its LiteLLM budget; delete it in LiteLLM and remove `keys/orchestrator.key`
    if you no longer want it). `frontier.env` stays where it is; remove it yourself.
 
 ## Secrets
