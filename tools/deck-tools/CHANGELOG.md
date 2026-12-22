@@ -3,6 +3,13 @@
 Every change to a file under `tools/deck-tools/` bumps `VERSION` (semver) and adds an entry here, in the same
 commit as `deck-tools lock`. `deck-tools verify` requires an entry for the locked version.
 
+## 1.0.1
+
+- `check-sanitized.sh`: `GAMING_VPN_CONF` and `GAMING_VPN_ALLOW_CONF` are generic (skipped), like `MODELS_DIR`.
+  Their values are paths of root-only config files on the host, not site-identifying data, and a site that used
+  the documented paths failed the check on the repo's own docs (the keys are commented out in `site.env.example`,
+  so their defaults are not in the example baseline). The secrets those files hold were never in a site env.
+
 ## 1.0.0
 
 First release, cut from local-inference-deck (repo-split step 1, three-repo variant). Tag: `deck-tools-v1.0.0`.
