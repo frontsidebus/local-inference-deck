@@ -154,6 +154,27 @@ def test_secrets_specs_read_only_their_components_keys(by_name):
             assert assigned(by_name[k], spec.stem), f"{spec.name} reads {k}, which is not assigned to {spec.stem}"
     # the covenant spec reads SPARK_DIGEST_HOST from the env file it is given (a slice must carry it)
     assert "SPARK_DIGEST_HOST" in code_refs(REPO / "scripts/secrets.d/covenant.sh", by_name)
+    assert "SPARK_TRACES_HOST" in code_refs(REPO / "scripts/secrets.d/covenant.sh", by_name)
+
+
+def test_trace_store_keys_are_registered_optional_and_sanitized(reg, by_name):
+    """The five trace-store keys: in the registry, optional, with the owner that reads them, and under a
+    sanitizer policy (the host name is a site value to check; group, port and client id are generic)."""
+    expect = {"SPARK_TRACES_HOST": "check", "TRACES_RETENTION_DAYS": "check", "TRACES_GROUP": "generic",
+              "TRACES_PORT": "generic", "OAUTH2_PROXY_TRACES_CLIENT_ID": "generic"}
+    walter, covenant = set(sk.component_keys(reg, "walter")), set(sk.component_keys(reg, "covenant"))
+    for k in expect:
+        assert k in by_name and not by_name[k]["required"], k
+    assert {"SPARK_TRACES_HOST", "TRACES_PORT", "TRACES_RETENTION_DAYS"} <= walter
+    assert {"SPARK_TRACES_HOST", "TRACES_PORT", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID"} <= covenant
+    assert "TRACES_RETENTION_DAYS" not in covenant
+    import yaml
+    policy = yaml.safe_load((REPO / "contracts/sanitize-policy.yaml").read_text())
+    classes = {r["key"]: r["class"] for r in policy["rules"]}
+    for k, cls in expect.items():
+        assert classes.get(k) == cls, f"{k}: contracts/sanitize-policy.yaml (run tools/site_keys.py policy)"
+    example = (REPO / "site.env.example").read_text()
+    assert re.search(r'^SPARK_TRACES_HOST=""', example, re.M), "the example must ship with the trace store off"
 
 
 def array(text, name):
@@ -165,8 +186,11 @@ def array(text, name):
 def test_covenant_deploy_vars_are_in_the_covenant_slice(reg, by_name):
     text = (REPO / "covenant/deploy.sh").read_text()
     keys = set(sk.component_keys(reg, "covenant"))
-    core, digest = array(text, "COVENANT_VARS"), array(text, "DIGEST_VARS")
-    assert set(core) | set(digest) <= keys
+    core, digest, traces = array(text, "COVENANT_VARS"), array(text, "DIGEST_VARS"), array(text, "TRACES_VARS")
+    assert set(core) | set(digest) | set(traces) <= keys
+    assert set(traces) == {"SPARK_TRACES_HOST", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID", "TRACES_PORT"}
+    for k in traces:      # optional: a deck without the trace store needs none of them
+        assert not by_name[k]["required"], k
     for k in core:
         assert by_name[k]["required"], f"{k}: covenant/deploy.sh refuses to run without it"
     for f in tracked("covenant/scripts/*.sh"):

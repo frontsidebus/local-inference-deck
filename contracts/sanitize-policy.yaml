@@ -17,6 +17,7 @@ rules:
   - {"key": "SPARK_ID_HOST", "action": "check", "class": "check"}
   - {"key": "SPARK_TELEMETRY_HOST", "action": "check", "class": "check"}
   - {"key": "SPARK_DIGEST_HOST", "action": "check", "class": "check"}
+  - {"key": "SPARK_TRACES_HOST", "action": "check", "class": "check"}
   - {"key": "LETSENCRYPT_EMAIL", "action": "check", "class": "check"}
   - {"key": "ADMIN_EMAIL", "action": "check", "class": "check"}
   - {"key": "EDGE_PUBLIC_IP", "action": "check", "class": "check"}
@@ -39,6 +40,7 @@ rules:
   - {"key": "LAB_SANDBOX", "action": "check", "class": "check"}
   - {"key": "TELEMETRY_GROUP", "action": "skip", "class": "generic"}
   - {"key": "DIGEST_GROUP", "action": "skip", "class": "generic"}
+  - {"key": "TRACES_GROUP", "action": "skip", "class": "generic"}
   - {"key": "CHAT_GROUP", "action": "skip", "class": "generic"}
   - {"key": "WG_SUBNET", "action": "check", "class": "check"}
   - {"key": "WG_BACKEND_PUBLIC_KEY", "action": "check", "class": "check"}
@@ -47,8 +49,10 @@ rules:
   - {"key": "LITELLM_PORT", "action": "skip", "class": "generic"}
   - {"key": "TELEMETRY_PORT", "action": "skip", "class": "generic"}
   - {"key": "DIGEST_PORT", "action": "skip", "class": "generic"}
+  - {"key": "TRACES_PORT", "action": "skip", "class": "generic"}
   - {"key": "OAUTH2_PROXY_CLIENT_ID", "action": "skip", "class": "generic"}
   - {"key": "OAUTH2_PROXY_DIGEST_CLIENT_ID", "action": "skip", "class": "generic"}
+  - {"key": "OAUTH2_PROXY_TRACES_CLIENT_ID", "action": "skip", "class": "generic"}
   - {"key": "SPARK_SITE_NAME", "action": "check", "class": "check"}
   - {"key": "TELEMETRY_GPU_EXPECTED_WIDTH", "action": "check", "class": "check"}
   - {"key": "MODELS_FS_UUID", "action": "check", "class": "check"}
@@ -56,6 +60,7 @@ rules:
   - {"key": "WG_EDGE_PUBLIC_KEY", "action": "check", "class": "check"}
   - {"key": "RESTIC_BUCKET", "action": "check", "class": "check"}
   - {"key": "RESTIC_REGION", "action": "check", "class": "check"}
+  - {"key": "TRACES_RETENTION_DAYS", "action": "check", "class": "check"}
   - {"key": "SANDBOX_KEY_SECRET", "action": "check", "class": "check"}
   - {"key": "SANDBOX_KEY_FLAG", "action": "check", "class": "check"}
   - {"key": "SANDBOX_KEY_REGION", "action": "check", "class": "check"}

@@ -1,0 +1,63 @@
+# Quickwit index for agent events: one document per Hermes hook event, written by the workstation
+# shipper (clients/hermes/traces/spark-trace-hook.py). The fields we aggregate on are mapped
+# explicitly; everything else an event carries lands in the dynamic part and stays searchable.
+# PRIVATE CONTENT: tool_input, summary, goal and reason can hold project and user text.
+# walter/deploy.sh rewrites retention.period from TRACES_RETENTION_DAYS; "90 days" is the default.
+version: 0.7
+index_id: spark-agent-events
+
+doc_mapping:
+  mode: dynamic
+  timestamp_field: timestamp
+  tag_fields: [profile]
+  index_field_presence: true
+  field_mappings:
+    - name: timestamp
+      type: datetime
+      input_formats: [rfc3339]
+      output_format: rfc3339
+      fast: true
+      fast_precision: milliseconds
+    - { name: event_id,   type: text, tokenizer: raw }
+    - { name: event,      type: text, tokenizer: raw, fast: true }   # the Hermes hook event name
+    - { name: event_kind, type: text, tokenizer: raw, fast: true }   # session | tool | llm | delegation | kanban | other
+    - { name: agent,      type: text, tokenizer: raw, fast: true }   # hermes
+    - { name: host,       type: text, tokenizer: raw, fast: true }
+    - { name: profile,    type: text, tokenizer: raw, fast: true }
+    - { name: session_id, type: text, tokenizer: raw, fast: true }
+    - { name: parent_session_id, type: text, tokenizer: raw, fast: true }
+    - { name: turn_id,    type: text, tokenizer: raw }
+    - { name: task_id,    type: text, tokenizer: raw, fast: true }
+    - { name: tool_name,  type: text, tokenizer: raw, fast: true }
+    - { name: tool_call_id, type: text, tokenizer: raw }
+    - { name: model,      type: text, tokenizer: raw, fast: true }
+    - { name: platform,   type: text, tokenizer: raw, fast: true }
+    - { name: status,     type: text, tokenizer: raw, fast: true }   # ok | error | blocked | completed | ...
+    - { name: error_type, type: text, tokenizer: raw, fast: true }
+    - { name: duration_ms, type: f64, fast: true }
+    # kanban
+    - { name: board,    type: text, tokenizer: raw, fast: true }
+    - { name: assignee, type: text, tokenizer: raw, fast: true }
+    - { name: run_id,   type: text, tokenizer: raw }
+    # delegation
+    - { name: child_session_id, type: text, tokenizer: raw, fast: true }
+    - { name: child_role,       type: text, tokenizer: raw, fast: true }
+    - { name: cwd, type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+    # free text, tokenized for search
+    - { name: tool_input,    type: text, tokenizer: default, record: position }
+    - { name: error_message, type: text, tokenizer: default, record: position }
+    - { name: summary,       type: text, tokenizer: default, record: position }
+    - { name: goal,          type: text, tokenizer: default, record: position }
+    - { name: reason,        type: text, tokenizer: default, record: position }
+
+indexing_settings:
+  commit_timeout_secs: 15
+  resources:
+    heap_size: 200MB
+
+search_settings:
+  default_search_fields: [tool_input, summary, goal, reason, error_message]
+
+retention:
+  period: 90 days
+  schedule: daily

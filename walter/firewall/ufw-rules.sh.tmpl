@@ -50,4 +50,11 @@ ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3200 c
 ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3300 comment 'covenant -> digest (host-network)'
 
 # <<< digest
+# >>> traces (opt-in: walter/deploy.sh drops this block unless SPARK_TRACES_HOST is set)
+# Quickwit, the trace store (host network; its API has no authentication, so these two rules are its gate):
+# the edge (nginx forwards the UI and searches only) and the LiteLLM gateway containers (spark_traces.py ingest)
+ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 7280 comment 'covenant -> traces (host-network)'
+ufw allow proto tcp from ${GATEWAY_DOCKER_SUBNET} to ${BACKEND_WG_IP} port 7280 comment 'litellm gateway -> traces ingest'
+
+# <<< traces
 ufw --force enable

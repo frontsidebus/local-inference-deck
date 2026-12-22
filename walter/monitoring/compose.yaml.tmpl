@@ -177,10 +177,18 @@ services:
       GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"   # no grafana.com fetches at runtime
+      # @@if SPARK_TRACES_HOST@@
+      # Quickwit data source plugin for the trace store (walter/traces): installed by deploy.sh from a pinned,
+      # sha256-verified zip into a read-only dir. Unmodified, so its signature is valid (no unsigned allow-list)
+      GF_PATHS_PLUGINS: /var/lib/grafana-plugins
+      # @@endif@@
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/json/spark-overview.json
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./secrets/grafana-admin-password:/run/secrets/grafana-admin-password:ro
+      # @@if SPARK_TRACES_HOST@@
+      - /var/lib/spark-grafana-plugins:/var/lib/grafana-plugins:ro
+      # @@endif@@
       - grafana-data:/var/lib/grafana
     mem_limit: 512m
     cpus: 1

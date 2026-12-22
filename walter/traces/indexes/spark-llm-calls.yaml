@@ -1,0 +1,85 @@
+# Quickwit index for LLM calls: one document per LiteLLM call, written by the gateway
+# (walter/gateway/hooks/spark_traces.py build_doc). Every field the UI, Grafana and the README
+# queries filter or aggregate on is mapped explicitly. Mode dynamic, not strict: Quickwit keeps
+# validating with the OLD mapping until it restarts after an index update, and a strict index
+# would reject every document that carries a new field in that window. An unmapped field is kept
+# and searchable; walter/traces/tests checks that build_doc emits declared fields only.
+# PRIVATE CONTENT: request_text, response_text, reasoning_text, request_json and response_json
+# hold full prompts and answers.
+# walter/deploy.sh rewrites retention.period from TRACES_RETENTION_DAYS; "90 days" is the default.
+version: 0.7
+index_id: spark-llm-calls
+
+doc_mapping:
+  mode: dynamic
+  timestamp_field: timestamp
+  tag_fields: [status]
+  index_field_presence: true
+  field_mappings:
+    - name: timestamp
+      type: datetime
+      input_formats: [rfc3339]
+      output_format: rfc3339
+      fast: true
+      fast_precision: milliseconds
+    - { name: call_id,  type: text, tokenizer: raw }
+    - { name: trace_id, type: text, tokenizer: raw }
+    - { name: status,    type: text, tokenizer: raw, fast: true }   # success | failure
+    - { name: call_type, type: text, tokenizer: raw, fast: true }   # acompletion, anthropic_messages, aresponses, ...
+    # model_requested: what the client asked for (the frontier/ name when the breaker answered locally);
+    # model_group: the gateway route that answered; model_served: the deployment's model;
+    # response_model: the model name in the backend's response
+    - { name: model_requested, type: text, tokenizer: raw, fast: true }
+    - { name: model_group,     type: text, tokenizer: raw, fast: true }
+    - { name: model_served,    type: text, tokenizer: raw, fast: true }
+    - { name: response_model,  type: text, tokenizer: raw, fast: true }
+    - { name: provider,        type: text, tokenizer: raw, fast: true }
+    - { name: route_class,     type: text, tokenizer: raw, fast: true }   # local | frontier | lab | host | other
+    - { name: api_base,        type: text, tokenizer: raw, fast: true }
+    # the frontier breaker answered with local coder (x-spark-frontier-fallback on the response)
+    - { name: frontier_fallback,      type: bool, fast: true }
+    - { name: frontier_fallback_from, type: text, tokenizer: raw, fast: true }
+    - { name: key_alias, type: text, tokenizer: raw, fast: true }
+    - { name: key_kind,  type: text, tokenizer: raw, fast: true }   # provision-keys kind, +lab / lab-sandbox / orchestrator
+    - { name: end_user,  type: text, tokenizer: raw, fast: true }
+    - { name: request_route, type: text, tokenizer: raw, fast: true }   # /v1/chat/completions, /v1/messages, ...
+    - { name: user_agent, type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+    - { name: stream,    type: bool, fast: true }
+    - { name: cache_hit, type: bool, fast: true }
+    - { name: prompt_tokens,     type: i64, fast: true }
+    - { name: completion_tokens, type: i64, fast: true }
+    - { name: total_tokens,      type: i64, fast: true }
+    - { name: cached_tokens,     type: i64, fast: true }
+    - { name: reasoning_tokens,  type: i64, fast: true }
+    - { name: cost_usd,     type: f64, fast: true }
+    - { name: duration_ms,  type: f64, fast: true }
+    - { name: ttft_ms,      type: f64, fast: true }
+    - { name: tokens_per_s, type: f64, fast: true }
+    - { name: finish_reason, type: text, tokenizer: raw, fast: true }
+    - { name: error_code,    type: text, tokenizer: raw, fast: true }
+    - { name: error_class,   type: text, tokenizer: raw, fast: true }
+    - { name: error_message, type: text, tokenizer: default, record: position }
+    - { name: message_count, type: i64, fast: true }
+    # tool names offered in the request / called in the response
+    - { name: tools,      type: "array<text>", tokenizer: raw, fast: true }
+    - { name: tool_calls, type: "array<text>", tokenizer: raw, fast: true }
+    - { name: truncated,  type: bool, fast: true }
+    # content: readable text, tokenized for search
+    - { name: request_text,   type: text, tokenizer: default, record: position }
+    - { name: response_text,  type: text, tokenizer: default, record: position }
+    - { name: reasoning_text, type: text, tokenizer: default, record: position }
+    # the exact request and response as JSON strings: stored, not indexed
+    - { name: request_json,  type: text, indexed: false }
+    - { name: response_json, type: text, indexed: false }
+
+indexing_settings:
+  commit_timeout_secs: 15
+  resources:
+    heap_size: 500MB
+
+search_settings:
+  default_search_fields: [request_text, response_text, error_message]
+
+retention:
+  period: 90 days
+  schedule: daily

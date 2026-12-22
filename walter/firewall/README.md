@@ -47,10 +47,11 @@ Run these from the workstation, in a repo checkout that has `site.env`. `W` is
    ssh W 'sudo ufw status numbered; sudo ufw show added'
    ```
 2. **Render and copy.** If the digest is off (`SPARK_DIGEST_HOST` empty), strip its block the way
-   `deploy.sh` does:
+   `deploy.sh` does; the same for the trace store (`SPARK_TRACES_HOST`):
    ```sh
    scripts/render.sh walter/firewall/ufw-rules.sh.tmpl /tmp/ufw-rules.sh
    # digest off only: sed -i '/^# >>> digest/,/^# <<< digest/d' /tmp/ufw-rules.sh
+   # traces off only: sed -i '/^# >>> traces/,/^# <<< traces/d' /tmp/ufw-rules.sh
    scp /tmp/ufw-rules.sh W:/tmp/ufw-rules.sh
    ```
 3. **Arm the rollback timer.** In 10 minutes it re-adds the any-source rule unless you cancel it:

@@ -562,3 +562,176 @@ def test_frontier_live_deploy_stops_while_the_key_file_is_missing():
     text = (REPO / "walter/deploy.sh").read_text()
     block = text[text.index("if [[ -n ${FRONTIER_GATEWAY:-}"):text.index("T=$DESTDIR")]
     assert '[[ $LIVE == 1 ]] && die "$hint"' in block and text.index("T=$DESTDIR") < text.index('step "render templates"')
+
+
+# ---- optional trace store (walter/traces): off unless SPARK_TRACES_HOST is set ------------------------------
+
+TRACES_TEMPLATES = ("walter/gateway/litellm.yaml.tmpl", "walter/gateway/compose.yaml.tmpl",
+                    "walter/monitoring/compose.yaml.tmpl")
+
+
+def traces_env(tmp_path, **over):
+    return write_env(tmp_path, "site-traces.env", SPARK_TRACES_HOST="traces.example.com", **over)
+
+
+def test_traces_off_installs_nothing_and_says_so(tmp_path):
+    root = tmp_path / "root"
+    out = deploy(root, write_env(tmp_path))
+    assert out.count("traces: off (SPARK_TRACES_HOST is empty in site.env)") == 1
+    assert not (root / "srv/traces").exists() and not (root / "models/traces").exists()
+    assert not (root / "srv/gateway/hooks/spark_traces.py").exists()
+    assert not (root / "var/lib/spark-grafana-plugins").exists() and not (root / "var/lib/spark-traces").exists()
+    mon = root / "srv/monitoring/grafana"
+    assert not (mon / "provisioning/datasources/quickwit.yaml").exists()
+    assert not (mon / "provisioning/dashboards/json/spark-traces.json").exists()
+    assert not (mon / "build_spark_traces.py").exists()
+    for f in ("usr/local/sbin/ufw-rules.sh", "usr/local/sbin/docker-user-rules.sh"):
+        text = (root / f).read_text()
+        assert "7280" not in text and "traces" not in text, f
+    for f in ("srv/gateway/litellm.yaml", "srv/gateway/compose.yaml", "srv/monitoring/compose.yaml"):
+        text = (root / f).read_text().lower()
+        assert "traces" not in text and "quickwit" not in text and "@@" not in text, f
+    assert "== traces" not in out and "trace indexes" not in out
+
+
+@pytest.mark.parametrize("tmpl", TRACES_TEMPLATES)
+def test_traces_off_render_is_the_template_without_its_traces_blocks(tmp_path, tmpl):
+    """Off must be byte-identical to a deck that never had the feature: render the template, and render a copy
+    with every SPARK_TRACES_HOST block cut out by hand (keeping an @@else@@ branch); the two must be equal."""
+    src = (REPO / tmpl).read_text()
+    assert "@@if SPARK_TRACES_HOST@@" in src
+
+    def cut(m):
+        return m.group(2) or ""
+    stripped, n = re.subn(r"^[ \t]*# @@if SPARK_TRACES_HOST@@\n(.*?)(?:^[ \t]*# @@else@@\n(.*?))?^[ \t]*# @@endif@@\n",
+                          cut, src, flags=re.M | re.S)
+    assert n >= 1 and "SPARK_TRACES" not in stripped and "spark_traces" not in stripped
+    plain = tmp_path / Path(tmpl).name
+    plain.write_text(stripped)
+    env = write_env(tmp_path)
+    for s, d in ((REPO / tmpl, "real"), (plain, "stripped")):
+        r = render(env, str(s), str(tmp_path / d))
+        assert r.returncode == 0, r.stderr
+    assert (tmp_path / "real").read_bytes() == (tmp_path / "stripped").read_bytes()
+    r = render(traces_env(tmp_path), str(REPO / tmpl), str(tmp_path / "on"))
+    assert r.returncode == 0 and (tmp_path / "on").read_bytes() != (tmp_path / "real").read_bytes()
+
+
+def test_traces_on_installs_the_stack_and_wires_the_gateway(tmp_path):
+    root = tmp_path / "root"
+    out = deploy(root, traces_env(tmp_path))
+    assert "traces: off" not in out
+    for f in ("compose.yaml", "quickwit.yaml", "apply.sh", "README.md", "indexes/spark-llm-calls.yaml",
+              "indexes/spark-agent-events.yaml"):
+        assert (root / "srv/traces" / f).is_file(), f
+    assert (root / "srv/traces/apply.sh").stat().st_mode & 0o111
+    assert (root / "models/traces").is_dir() and (root / "models/traces").stat().st_mode & 0o777 == 0o700
+    assert (root / "srv/gateway/hooks/spark_traces.py").read_bytes() == \
+        (REPO / "walter/gateway/hooks/spark_traces.py").read_bytes()
+    litellm = (root / "srv/gateway/litellm.yaml").read_text()
+    assert 'callbacks: ["spark_hooks.proxy_handler_instance", "spark_traces.proxy_handler_instance", "prometheus"]' \
+        in litellm and litellm.count("\n  callbacks:") == 1
+    compose = (root / "srv/gateway/compose.yaml").read_text()
+    assert "- ./hooks/spark_traces.py:/app/spark_traces.py:ro" in compose
+    assert "SPARK_TRACES_URL: http://10.100.0.2:7280" in compose
+    ufw = (root / "usr/local/sbin/ufw-rules.sh").read_text()
+    assert "ufw allow in on wg0 proto tcp from 10.100.0.1 to 10.100.0.2 port 7280 " in ufw
+    assert "ufw allow proto tcp from 172.30.40.0/24 to 10.100.0.2 port 7280 " in ufw
+    assert len(re.findall(r"^ufw .*\b7280\b", ufw, re.M)) == 2            # the edge and the gateway, nobody else
+    assert 'PORTS="$PORTS 7280"' in (root / "usr/local/sbin/docker-user-rules.sh").read_text()
+    # Quickwit starts, and its indexes are applied, before the gateway is recreated with the logger
+    assert out.index("== traces (Quickwit)") < out.index("== trace indexes (retention 90 days)") \
+        < out.index("== gateway (Postgres + LiteLLM)")
+    assert "skip (destdir): docker compose -f /srv/traces/compose.yaml up -d" in out
+    assert "would apply /srv/traces/indexes/*.yaml" in out
+    for f in sorted(root.rglob("*")):
+        if f.is_file() and "traces" in str(f.relative_to(root)) and f.suffix in (".yaml", ".sh", ".py"):
+            assert "@@" not in f.read_text(), f
+
+
+def test_traces_on_adds_grafana_plugin_datasource_and_dashboard_without_downloading(tmp_path):
+    root = tmp_path / "root"
+    out = deploy(root, traces_env(tmp_path))
+    mon = root / "srv/monitoring"
+    ds = (mon / "grafana/provisioning/datasources/quickwit.yaml").read_text()
+    assert ds.count("type: quickwit-quickwit-datasource") == 2 and ds.count("url: http://10.100.0.2:7280/api/v1") == 2
+    assert "index: spark-llm-calls" in ds and "index: spark-agent-events" in ds and "isDefault" not in ds
+    assert "isDefault: true" in (mon / "grafana/provisioning/datasources/prometheus.yaml").read_text()
+    assert (mon / "grafana/provisioning/dashboards/json/spark-traces.json").is_file()
+    compose = (mon / "compose.yaml").read_text()
+    assert "GF_PATHS_PLUGINS: /var/lib/grafana-plugins" in compose
+    assert "- /var/lib/spark-grafana-plugins:/var/lib/grafana-plugins:ro" in compose
+    assert "ALLOW_LOADING_UNSIGNED" not in compose
+    # --destdir and --dry-run never fetch: the pinned zip is only named
+    assert re.search(r"would download https://github\.com/quickwit-oss/quickwit-datasource/releases/download/v[\d.]+/"
+                     r"quickwit-quickwit-datasource-[\d.]+\.zip, verify sha256 [0-9a-f]{64}", out)
+    assert not list((root / "var/lib/spark-grafana-plugins").iterdir())
+
+
+def test_traces_dashboard_json_is_current():
+    r = subprocess.run(["python3", str(REPO / "walter/monitoring/grafana/build_spark_traces.py"), "--check"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
+def test_traces_retention_is_applied_and_validated(tmp_path):
+    root = tmp_path / "root"
+    out = deploy(root, traces_env(tmp_path, TRACES_RETENTION_DAYS="30"))
+    assert "== trace indexes (retention 30 days)" in out
+    for f in (root / "srv/traces/indexes").glob("*.yaml"):
+        assert re.findall(r"^  period: .*$", f.read_text(), re.M) == ["  period: 30 days"], f
+    for bad in ("0", "abc", "99999", "30 days", "-1"):
+        r = deploy(tmp_path / "bad", traces_env(tmp_path, TRACES_RETENTION_DAYS=bad), check=False)
+        assert "TRACES_RETENTION_DAYS must be a number of days" in r, bad
+    # off: the value is not even looked at
+    assert "traces: off" in deploy(tmp_path / "off", write_env(tmp_path, TRACES_RETENTION_DAYS="abc"))
+
+
+def test_traces_port_is_pinned(tmp_path):
+    r = deploy(tmp_path / "root", traces_env(tmp_path, TRACES_PORT="7281"), check=False)
+    assert "TRACES_PORT must be 7280" in r
+    assert "traces: off" in deploy(tmp_path / "off", write_env(tmp_path, TRACES_PORT="7281"))
+
+
+def test_traces_second_run_recreates_nothing_and_docs_do_not_recreate(tmp_path):
+    repo, root, env = repo_copy(tmp_path), tmp_path / "root", traces_env(tmp_path)
+    first = deploy(root, env, repo=repo)
+    assert "--force-recreate" in compose_lines(first, "traces")[0]
+    second = deploy(root, env, repo=repo)
+    assert changed_lines(second) == []
+    for stack in ("traces", "gateway", "monitoring"):
+        assert "--force-recreate" not in compose_lines(second, stack)[0], stack
+    append(repo / "walter/traces/README.md")
+    out = deploy(root, env, repo=repo)
+    assert changed_lines(out) == ["  new      /srv/traces/README.md"]
+    assert "--force-recreate" not in compose_lines(out, "traces")[0]
+    # an index config is applied through the API: no container recreate either
+    append(repo / "walter/traces/indexes/spark-llm-calls.yaml", "# test change\n")
+    out = deploy(root, env, repo=repo)
+    assert changed_lines(out) == ["  new      /srv/traces/indexes/spark-llm-calls.yaml"]
+    assert "--force-recreate" not in compose_lines(out, "traces")[0]
+    append(repo / "walter/traces/quickwit.yaml.tmpl", "# test change\n")
+    assert "--force-recreate" in compose_lines(deploy(root, env, repo=repo), "traces")[0]
+
+
+def test_traces_hook_change_recreates_the_gateway_only_when_on(tmp_path):
+    repo, root = repo_copy(tmp_path), tmp_path / "root"
+    off, on = write_env(tmp_path), traces_env(tmp_path)
+    deploy(root, off, repo=repo)
+    append(repo / "walter/gateway/hooks/spark_traces.py", "# test change\n")
+    out = deploy(root, off, repo=repo)
+    assert changed_lines(out) == [] and "--force-recreate" not in compose_lines(out, "gateway")[0]
+    out = deploy(root, on, repo=repo)
+    assert "  new      /srv/gateway/hooks/spark_traces.py" in changed_lines(out)
+    assert "--force-recreate" in compose_lines(out, "gateway")[0]
+
+
+def test_traces_off_after_on_deletes_nothing_and_says_what_is_left(tmp_path):
+    root = tmp_path / "root"
+    deploy(root, traces_env(tmp_path))
+    out = deploy(root, write_env(tmp_path))
+    assert "traces: off" in out
+    assert (root / "srv/traces/compose.yaml").is_file() and (root / "models/traces").is_dir()   # never deletes
+    assert "traces: off, but /srv/traces/compose.yaml exists" in out
+    assert "spark_traces" not in (root / "srv/gateway/litellm.yaml").read_text()     # recording stops
+    assert "7280" not in (root / "usr/local/sbin/ufw-rules.sh").read_text()

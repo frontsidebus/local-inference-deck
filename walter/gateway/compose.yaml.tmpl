@@ -46,10 +46,17 @@ services:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"   # don't fetch pricing JSON from GitHub at startup
       LITELLM_DONT_SHOW_FEEDBACK_BOX: "True"
       LITELLM_LOG: "INFO"
+      # @@if SPARK_TRACES_HOST@@
+      SPARK_TRACES_URL: http://${BACKEND_WG_IP}:7280   # spark_traces.py -> Quickwit ingest (walter/traces)
+      # @@endif@@
     volumes:
       - ./litellm.yaml:/app/config.yaml:ro
       # pre-call hook: rewrites mid-conversation system messages (Claude Code) for the Qwen templates
       - ./hooks/spark_hooks.py:/app/spark_hooks.py:ro
+      # @@if SPARK_TRACES_HOST@@
+      # success/failure logger: one document per call to the trace store, full content (walter/traces/README.md)
+      - ./hooks/spark_traces.py:/app/spark_traces.py:ro
+      # @@endif@@
     ports:
       - "${BACKEND_WG_IP}:4000:4000"
     networks: [gw]

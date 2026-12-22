@@ -1,0 +1,24 @@
+# Trace store (walter/traces): installed only when SPARK_TRACES_HOST is set (walter/deploy.sh drops this
+# file otherwise). The Quickwit plugin takes one index per data source. Prometheus stays the default, so
+# Grafana is useful even if the plugin fails to load after an upgrade.
+# The data behind these two sources holds full prompts and responses: PRIVATE (walter/traces/README.md).
+apiVersion: 1
+datasources:
+  - name: Traces LLM calls
+    uid: quickwit-llm-calls
+    type: quickwit-quickwit-datasource
+    access: proxy
+    url: http://${BACKEND_WG_IP}:7280/api/v1
+    editable: false
+    jsonData:
+      index: spark-llm-calls
+      logMessageField: request_text
+  - name: Traces agent events
+    uid: quickwit-agent-events
+    type: quickwit-quickwit-datasource
+    access: proxy
+    url: http://${BACKEND_WG_IP}:7280/api/v1
+    editable: false
+    jsonData:
+      index: spark-agent-events
+      logMessageField: tool_input

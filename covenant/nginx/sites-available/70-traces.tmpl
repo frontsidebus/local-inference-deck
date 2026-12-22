@@ -1,0 +1,146 @@
+# traces. -> Quickwit's built-in UI on Walter (${BACKEND_WG_IP}:${TRACES_PORT}), gated by
+# oauth2-proxy on 127.0.0.1:4182 (Pocket-ID OIDC client "${OAUTH2_PROXY_TRACES_CLIENT_ID}",
+# group "${TRACES_GROUP}"). Everything except /oauth2/ requires a session.
+#
+# The trace store holds full prompts and responses, and Quickwit's REST API has no authentication
+# of its own. This site is therefore a READ-ONLY window: only the paths the UI needs are proxied,
+# with GET/HEAD (and POST on the search endpoint, which changes nothing). Index management,
+# ingest, delete tasks, the Elasticsearch-compatible API, /metrics and the developer API are not
+# proxied at all: they answer 404 here, for every method, with or without a session.
+# proxy_pass sends $uri (the normalized path nginx matched), never the raw request line, so the
+# backend sees exactly the path that passed the location match.
+
+# Per-site limit zones (kept separate from the other sites' buckets)
+limit_req_zone  $binary_remote_addr zone=traces_req:1m  rate=10r/s;
+limit_req_zone  $binary_remote_addr zone=traces_auth:1m rate=10r/m;
+
+# Port 80: ACME http-01 webroot + redirect to https (same as 00-default)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${SPARK_TRACES_HOST};
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${SPARK_TRACES_HOST};
+    ssl_certificate     /etc/letsencrypt/live/${SPARK_TRACES_HOST}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${SPARK_TRACES_HOST}/privkey.pem;
+    include snippets/tls-common.conf;
+
+    client_max_body_size 64k;          # a search request body; nothing is uploaded through this site
+
+    # Trace content must not be kept by browsers or intermediaries
+    add_header Cache-Control "no-store" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    # Identity headers for the upstream come only from auth_request_set; any
+    # client-supplied copies are overwritten in each proxied location.
+    auth_request_set $auth_user  $upstream_http_x_auth_request_user;
+    auth_request_set $auth_email $upstream_http_x_auth_request_email;
+
+    # oauth2-proxy: sign-in, callback, sign-out (not behind auth_request)
+    location /oauth2/ {
+        limit_req zone=traces_auth burst=20 nodelay;
+        include snippets/proxy-common.conf;
+        proxy_pass http://127.0.0.1:4182;
+    }
+    # auth_request target (subrequests only; not reachable from clients)
+    location = /oauth2/auth {
+        internal;
+        include snippets/proxy-common.conf;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_pass http://127.0.0.1:4182;
+    }
+
+    # Browser pages: no session -> /oauth2/start?rd=$request_uri, served in the
+    # same response (one 302 straight to Pocket-ID). The return path goes in
+    # X-Auth-Request-Redirect, which avoids having to URL-encode it in ?rd=.
+    location @oauth2_signin {
+        limit_req zone=traces_auth burst=20 nodelay;
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Auth-Request-Redirect $request_uri;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        rewrite ^ /oauth2/start? break;
+        proxy_pass http://127.0.0.1:4182;
+    }
+    # API calls: no session -> plain 401 (a redirect to the IdP is useless to fetch/XHR)
+    location @api_unauthorized {
+        default_type application/json;
+        return 401 '{"error":"unauthorized"}\n';
+    }
+
+    # Search: the one endpoint that also takes POST (a query in the body; it writes nothing).
+    # The index id pattern admits Quickwit's multi-index forms (a,b and spark-*).
+    location ~ "^/api/v1/[A-Za-z0-9_*,-]+/search$" {
+        if ($request_method !~ ^(GET|HEAD|POST)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=traces_req burst=40 nodelay;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_read_timeout 60s;
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_pass http://${BACKEND_WG_IP}:${TRACES_PORT}$uri$is_args$args;
+    }
+
+    # Read-only metadata the UI shows: index list, one index (mapping, splits, stats), cluster,
+    # node config, version. GET and HEAD only.
+    location ~ "^/api/v1/(version|cluster|config|indexes(/[A-Za-z0-9_-]+(/(describe|splits))?)?)$" {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=traces_req burst=40 nodelay;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_pass http://${BACKEND_WG_IP}:${TRACES_PORT}$uri$is_args$args;
+    }
+
+    # The UI itself (static single-page app). GET and HEAD only.
+    location /ui/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @oauth2_signin;
+        limit_req zone=traces_req burst=40 nodelay;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_pass http://${BACKEND_WG_IP}:${TRACES_PORT}$uri$is_args$args;
+    }
+    location = / {
+        return 302 /ui/search;
+    }
+    location = /ui {
+        return 302 /ui/search;
+    }
+
+    # Everything else is not part of this site: ingest, index create/update/delete, delete tasks,
+    # sources, /api/v1/_elastic, /metrics, /health, /api/developer, /openapi.json.
+    location / {
+        return 404;
+    }
+}
