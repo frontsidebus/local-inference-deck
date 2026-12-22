@@ -63,7 +63,7 @@ Optional digest site: `SPARK_DIGEST_HOST` switches it on. Then `DIGEST_PORT` (de
 are added to `COVENANT_VARS`. With `SPARK_DIGEST_HOST` empty none of them is needed and the deploy
 is exactly the six-site one, plus a single `digest: off` line.
 
-Optional traces site: `SPARK_TRACES_HOST` switches it on, with `TRACES_PORT` (default 7280),
+Optional traces site: `SPARK_TRACES_HOST` switches it on, with `TRACES_CONSOLE_PORT` (default 3400),
 `TRACES_GROUP` (default `traces-viewers`) and `OAUTH2_PROXY_TRACES_CLIENT_ID` (default `traces`), in
 the same way; off, the deploy prints one `traces: off` line.
 
@@ -307,13 +307,18 @@ opt-in through `SPARK_TRACES_HOST` and deploys exactly like the digest above: AC
 
 Two things differ from the digest:
 
-- **The upstream has no authentication of its own and holds full prompts and responses.** The site
-  is therefore an allow-list, not a pass-through: only `/ui/*`, `/api/v1/<index>/search` (`GET`,
-  `HEAD`, `POST`) and the read-only metadata paths (`/api/v1/indexes`, `/indexes/<id>`,
-  `.../describe`, `.../splits`, `/cluster`, `/config`, `/version`; `GET`, `HEAD`) are proxied, each
-  behind `auth_request`. Any other path answers 404 and any other method 405, so ingest, index
-  changes and deletes cannot be reached through the edge even with a session. Keep it that way when
-  editing the site (`covenant/tests/test_traces_site.py`).
+- **The upstream shows full prompts and responses, and the store behind it has no authentication.**
+  The site proxies the traces console (`${BACKEND_WG_IP}:${TRACES_CONSOLE_PORT}`,
+  [walter/traces/README.md](../walter/traces/README.md#the-console)) and nothing else, as an
+  allow-list: `/` and `/static/` (`GET`, `HEAD`), the console's read routes `/api/v1/me`, `/indexes`,
+  `/overview`, `/sessions`, `/sessions/<id>` (`GET`, `HEAD`), its searches `/api/v1/search`, `/facets`,
+  `/doc` (`POST`) and `/api/v1/ask` (`POST`, its own slower rate limit and a 150 s timeout), each behind
+  `auth_request`. Any other path answers 404 and any other method 405. Quickwit itself is not
+  reachable through the edge at all: no location names its port and Walter's firewall does not admit
+  the edge to it. Keep it that way when editing the site (`covenant/tests/test_traces_site.py`).
+- The console is told who is signed in (`X-Forwarded-User`, `X-Forwarded-Email`) from the
+  `auth_request` answer only; a client's own copies are overwritten. It shows the name; access is
+  decided here, by the group.
 - Responses carry `Cache-Control: no-store`.
 
 ## Verify

@@ -2,8 +2,8 @@
 
 A searchable record of every call that goes through the LiteLLM gateway and of what the Hermes agent
 did: a single-node [Quickwit](https://quickwit.io) on Walter, fed by a gateway logger and an agent
-hook, searched through Quickwit's own UI at `https://${SPARK_TRACES_HOST}` behind a passkey gate, and
-through Grafana.
+hook, searched through the deck's own [traces console](#the-console) at `https://${SPARK_TRACES_HOST}`
+behind a passkey gate, and through Grafana.
 
 **Off by default.** Everything here exists only when `SPARK_TRACES_HOST` is set in `site.env`. With it
 empty, `walter/deploy.sh` and `covenant/deploy.sh` each print one `traces: off` line, and the gateway,
@@ -31,12 +31,16 @@ Rules that follow from that, and how they are enforced:
 - **It stays on Walter.** The data directory is `${MODELS_DIR}/traces`, mode `0700`, owned by the
   container's uid (10002). Nothing copies it elsewhere: it is not in `spark-backup` and not in the
   offsite backup (see [Backups](#backups)).
-- **Never reachable without a login.** Quickwit's REST API has no authentication. It listens on
-  `${BACKEND_WG_IP}:7280` only; ufw admits the edge (on `wg0`) and the gateway's docker subnet, nothing
-  else. The edge serves it only behind oauth2-proxy and Pocket-ID group `${TRACES_GROUP}`.
-- **The web side is read-only.** Edge nginx forwards the UI, index metadata and search (`GET`, plus
-  `POST` on `/search`). Ingest, index create/update/delete, delete tasks, the Elasticsearch-compatible
-  API, `/metrics` and the developer API are not forwarded for any method: `404`.
+- **Never reachable without a login, and never directly.** Quickwit's REST API has no authentication.
+  It listens on `${BACKEND_WG_IP}:7280` only, and ufw admits the gateway's docker subnet (ingest) and
+  nothing else: the edge has no firewall rule and no nginx route to it. What the edge serves, behind
+  oauth2-proxy and Pocket-ID group `${TRACES_GROUP}`, is the console on `${BACKEND_WG_IP}:3400`.
+- **The web side is read-only.** The console can only search: its Quickwit client has three calls
+  (readiness, describe an index, search one of the two indexes) and every search is bounded. Edge
+  nginx forwards the console's own routes by name and method; every Quickwit path (its UI, ingest,
+  index create/update/delete, delete tasks, the Elasticsearch-compatible API, `/metrics`) is `404`.
+- **No trace content goes to a model.** The console's "Ask" box has a local model write a query from a
+  question; the model is sent the question and constants, never a document ([below](#questions-in-plain-language)).
 - **Membership of `${TRACES_GROUP}` is read access to everyone's prompts**, not only one's own. Keep
   the group to the operator. Grafana (admin login, SSH tunnel) reads the same data.
 - **Anyone with a shell on Walter can read and write it** (`curl http://${BACKEND_WG_IP}:7280/...`).
@@ -51,14 +55,16 @@ Before turning it on for a multi-user deck, tell the users.
 ```
 any harness --> LiteLLM gateway --(spark_traces.py: bounded queue, 1 thread)--> Quickwit :7280
 Hermes hook --> local spool --(ssh to Walter, curl)-----------------------------^   ${MODELS_DIR}/traces
-browser --> Covenant nginx 70-traces --> oauth2-proxy-traces (Pocket-ID) --wg--> Quickwit UI + search
 Grafana (monitoring, 127.0.0.1:3001) --> Quickwit data source --------------------^
+browser --> Covenant nginx 70-traces --> oauth2-proxy-traces (Pocket-ID) --wg--> console :3400 --> Quickwit (search only)
+                                                                                         \--> LiteLLM gateway (Ask: question -> query, local model)
 ```
 
 - **Quickwit** (`compose.yaml.tmpl`, `quickwit.yaml.tmpl`): `quickwit/quickwit:0.9.3` pinned by digest,
   host network, bound to `${BACKEND_WG_IP}` (REST tcp 7280, gRPC tcp 7281, gossip udp 7280; only 7280
   has firewall rules), read-only root, all capabilities dropped, uid 10002, 4 GiB memory limit, 2 CPUs.
   Storage is local files; no S3, no queue, no OTLP endpoint.
+- **Console** (`console/`, the second service of the same compose file): see [The console](#the-console).
 - **Indexes** (`indexes/*.yaml`, applied by `apply.sh`): created on first deploy, updated when the file
   changed (sha256 kept in `/var/lib/spark-traces`). After an update Quickwit is restarted, because it
   validates incoming documents with the old mapping until then. Both indexes use `mode: dynamic`: a
@@ -99,8 +105,9 @@ Grafana (monitoring, 127.0.0.1:3001) --> Quickwit data source ------------------
 
 ## Searching
 
-UI: `https://${SPARK_TRACES_HOST}` (sign in with a passkey; group `${TRACES_GROUP}`). Pick the index,
-type a query, open a hit for the whole document. The same queries work in Grafana (Explore, data
+UI: `https://${SPARK_TRACES_HOST}` (sign in with a passkey; group `${TRACES_GROUP}`): the
+[console](#the-console). In Search, pick the index, type a query or ask a question, open a hit for the
+whole document. The same queries work in Grafana (Explore, data
 source "Traces LLM calls" or "Traces agent events"; dashboard "Spark traces") and with `curl` on
 Walter. Terms without a field search `request_text`, `response_text` and `error_message`.
 
@@ -137,6 +144,74 @@ curl -s "$Q/spark-llm-calls/search" -H 'content-type: application/json' -d '{"qu
 
 A document is searchable about 15 to 30 seconds after the call ends (commit timeout 15 s).
 
+## The console
+
+`console/` is a small web app (Starlette, plain JavaScript modules, no build step, no external
+resources) that replaces Quickwit's stock UI. It is the only thing a browser talks to; it runs next to
+Quickwit as the `console` service of `/srv/traces/compose.yaml` (image `walter-traces-console:local`,
+built on Walter by the deploy), host network, bound to `${BACKEND_WG_IP}:3400` (`TRACES_CONSOLE_PORT`,
+must stay 3400), uid 10003, read-only root, all capabilities dropped, 768 MiB, 1 CPU, 64 pids. It keeps
+no state: every view's state is in the URL, which can be bookmarked or shared with someone in the group.
+
+| View | What it shows |
+|---|---|
+| **Overview** | For a range (24 h by default): calls, tokens in and out, cost, error rate, p50/p95 latency, frontier fallbacks; calls over time with failures marked (drag to zoom); usage by model requested, by key and by key class; the slowest and the most expensive calls; recent errors; a summary of agent activity (sessions, tool calls, tool failures, delegations, tools, profiles). Every name and number links to the search that produced it. |
+| **Search** | One index at a time. A Quickwit query box (field names complete as you type), the "Ask" box, a time range, a histogram with drag-zoom, facets (model, key, status, error class, event kind, tool, profile and more), and the hits with selectable columns. Opening a hit loads the whole document: its fields, then the request one block per message with its role, the reasoning, the response, tool input and output, as wrapped text with long blocks collapsed. Click `+` / `-` on any value to filter on it or exclude it. Paging, and export of the page as CSV or NDJSON. |
+| **Sessions** | Hermes sessions from `spark-agent-events`: profile, start, duration, events, tool calls, failures, delegations. A session's page is its events in order, each opening to its arguments and text, and below it the LLM calls one key made in the same time window. |
+
+The LLM calls on a session's page are **a time-window correlation, not a join**: the two indexes share
+no session id. They are the calls made with one key alias (chosen in a list; by default the key named
+like the profile, else `hermes`, else the busiest) between the session's first and last event, five
+seconds either side. A second session using the same key at the same time is in there too.
+
+Limits the server enforces, whatever a client sends: the two indexes and no other, at most 100 LLM
+calls or 500 agent events per page, offsets up to 10 000, queries up to 2 000 characters, ranges up to
+92 days, 12 facet fields, request bodies up to 16 KiB, a 96 MiB cap on what it will read from Quickwit
+for one request. Result lists carry clipped text and never the stored JSON; the whole document is
+fetched by id when a row is opened. Responses carry a strict Content-Security-Policy (`script-src
+'self'`, no inline script, `frame-ancestors 'none'`) and `no-store`; the page writes stored text into
+the DOM as text only (`walter/traces/tests/test_console_security.py` bans every markup sink).
+
+### Questions in plain language
+
+"Ask" turns a question ("failed calls from hermes in the last 6 hours") into a Quickwit query. It is
+done on the server, by a **local** model through the gateway:
+
+- **Key.** The console has its own LiteLLM key, like the digest: add `traces-console` to `HARNESS_KEYS`
+  in `site.env`. `provision-keys.py` creates it in its own class (the served local aliases `coder`,
+  `coder-fast`, `vision`; no `frontier/` route, no wildcard; the usual per-key limits), and the deploy
+  copies it once to `/srv/traces/secrets/traces-console-litellm-key` (0440, root and the console's
+  group). The model is `ASK_MODEL` in the compose file, default `coder-fast`. Without the key the
+  console runs and the box is off, with the reason in its tooltip.
+- **What the model is sent, in full:** a fixed system prompt (the query syntax and the rules); the
+  catalogue of both indexes written in `console/app/fields.py` (field names, types, one line each, and
+  example values that are constants of this repository such as `success`/`failure` or `coder`); six
+  worked examples written in `translate.py`; the current UTC time; the index and time range selected
+  on screen; and the question. **Never anything read from the store**: no document, no field value,
+  no facet, no count. `test_console_ask.py` checks that the request is byte-identical for two
+  different stores.
+- **What comes back** is constrained to a JSON schema (`index`, `query`, `period`, `last_amount`,
+  `last_unit`, `sort`, `explanation`) and then checked by the console, because the question is
+  untrusted input and the reply untrusted output: only those keys; one of the two indexes; a query of
+  at most 600 characters that names only catalogued fields of that index and not `timestamp` (the
+  period is separate, from a fixed list); an order from a fixed list. The query is then run once
+  without hits to see that Quickwit parses it. A reply that fails is sent back with the reason once;
+  after a second failure the reason and the query the model proposed are shown, and nothing is run.
+- **What is done with it:** it is put in the query box with the model's one-line explanation and the
+  number of matches, and run as an ordinary search. Read it before relying on what it finds. Nothing
+  the model writes is ever executed, linked or rendered as markup; the only thing the console can do
+  is search.
+- **Limits:** 60 s per model call, two calls per question at most, two questions waiting at once (a
+  third gets "busy"), 12 questions a minute per client at the edge. Gateway or model down: the box
+  says so and the rest of the console works.
+
+The console's own model calls are recorded like every other call, under the key alias
+`traces-console`. **Overview leaves that alias out of every number by default**, with a tick box to
+include it; Search shows everything (filter with `NOT key_alias:traces-console`).
+
+A question that needs arithmetic over the store ("tokens per key") gets a filter and a pointer to the
+facets or the Overview tables, not a computed answer.
+
 ## Retention and size
 
 - **Retention:** `TRACES_RETENTION_DAYS` in `site.env` (default 90). Quickwit deletes whole splits older
@@ -168,7 +243,9 @@ After a whole-VM rebuild, a deploy recreates the empty store, the indexes and th
 ## Operations
 
 ```bash
-cd /srv/traces && sudo docker compose ps                       # quickwit: healthy
+cd /srv/traces && sudo docker compose ps                       # quickwit, console: healthy
+curl -s http://${BACKEND_WG_IP}:3400/api/v1/me                  # {"quickwit_ready":true,"ask":{"enabled":true,...}}
+sudo docker compose -f /srv/traces/compose.yaml logs --tail 50 console
 curl -s http://${BACKEND_WG_IP}:7280/health/readyz              # true
 curl -s http://${BACKEND_WG_IP}:7280/api/v1/indexes | jq -r '.[].index_config.index_id'
 sudo /srv/traces/apply.sh --configs /srv/traces --state /var/lib/spark-traces --url http://${BACKEND_WG_IP}:7280
@@ -190,16 +267,20 @@ docker logs gateway-litellm-1 2>&1 | grep spark_traces | tail   # shipped / drop
 Disable (keeps the data): empty `SPARK_TRACES_HOST` in `site.env`, then run both deploys.
 
 - `walter/deploy.sh` then renders the gateway without the logger (the gateway is recreated once),
-  the firewall without the 7280 rules, and monitoring without the plugin and data source. Like the
+  the firewall without the 7280 and 3400 rules, and monitoring without the plugin and data source. Like the
   digest, it never deletes: stop the leftover stack yourself:
   ```bash
   cd /srv/traces && sudo docker compose down
-  sudo ufw status numbered | grep 7280        # delete the two rules: sudo ufw delete <n>
+  sudo ufw status numbered | grep -E '7280|3400'   # delete the two rules: sudo ufw delete <n>
   sudo rm /srv/gateway/hooks/spark_traces.py /srv/monitoring/grafana/provisioning/datasources/quickwit.yaml \
           /srv/monitoring/grafana/provisioning/dashboards/json/spark-traces.json
   ```
 - `covenant/deploy.sh` warns about the stale site; remove it as it says
   ([covenant/README.md](../../covenant/README.md)).
+
+Only turn "Ask" off: take `traces-console` out of `HARNESS_KEYS`, `sudo rm
+/srv/traces/secrets/traces-console-litellm-key`, `cd /srv/traces && sudo docker compose up -d
+--force-recreate console`, and delete the key in the LiteLLM admin UI.
 
 Only stop recording, keep searching: remove `"spark_traces.proxy_handler_instance", ` from `callbacks`
 in `/srv/gateway/litellm.yaml` and `cd /srv/gateway && sudo docker compose up -d --force-recreate --wait litellm`

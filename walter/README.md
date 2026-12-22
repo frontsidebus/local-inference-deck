@@ -12,7 +12,8 @@ edge (Covenant) ──wg0──► BACKEND_WG_IP
                            :4000  LiteLLM         (/srv/gateway, docker) ─┘ WALTER-PUBLISHED: only EDGE_WG_IP
                            :3200  telemetry app   (/srv/telemetry, host network; ufw: only EDGE_WG_IP on wg0)
                            :3300  digest app      (/srv/digest, host network; ufw: only EDGE_WG_IP on wg0; optional)
-                           :7280  trace store     (/srv/traces, Quickwit, host network; ufw: EDGE_WG_IP on wg0 + the gateway subnet; optional)
+                           :3400  traces console  (/srv/traces, host network; ufw: only EDGE_WG_IP on wg0; optional)
+                           :7280  trace store     (/srv/traces, Quickwit, host network; ufw: only the gateway subnet; optional)
                            :8080  llama-swap      (systemd, user llamaswap; ufw: only GATEWAY_DOCKER_SUBNET)
                            :22    sshd            (all addresses; ufw: hypervisor bridge subnet on BACKEND_LAN_IF, EDGE_WG_IP on wg0)
                                     └─► llama-server containers on 127.0.0.1:<dynamic> (GPU0 / GPU1 / both;
@@ -342,8 +343,9 @@ documentation: [digest/README.md](digest/README.md); deploy checklist:
 ## Trace store (optional)
 
 A searchable record of every gateway call, **with the full prompt and response text**, and of Hermes
-agent events: Quickwit on `${BACKEND_WG_IP}:7280`, searched at `https://${SPARK_TRACES_HOST}` through
-Covenant (nginx allow-list + a third oauth2-proxy instance) and in Grafana. Full documentation,
+agent events: Quickwit on `${BACKEND_WG_IP}:7280`, searched with the traces console
+(`${BACKEND_WG_IP}:3400`) at `https://${SPARK_TRACES_HOST}` through Covenant (nginx allow-list + a third
+oauth2-proxy instance), and in Grafana. Full documentation,
 including what is stored and who can read it: [traces/README.md](traces/README.md); deploy checklist:
 [docs/runbooks/traces-deploy.md](../docs/runbooks/traces-deploy.md).
 
@@ -354,7 +356,9 @@ including what is stored and who can read it: [traces/README.md](traces/README.m
 2. **Deploy.** Set `SPARK_TRACES_HOST` (and `TRACES_RETENTION_DAYS`, default 90). `deploy.sh` creates
    `${MODELS_DIR}/traces`, starts Quickwit, applies the two indexes, recreates the gateway with the
    `spark_traces` logger and monitoring with the Quickwit data source plugin (downloaded once,
-   sha256-pinned in `deploy.sh`), and adds the two 7280 rules to ufw.
+   sha256-pinned in `deploy.sh`), builds and starts the console, and adds two ufw rules (the gateway's
+   subnet to 7280, the edge to 3400). With `traces-console` in `HARNESS_KEYS` the console gets its own
+   local-models-only LiteLLM key for its question box.
 3. **Verify (from Walter).** `curl -fsS http://${BACKEND_WG_IP}:7280/health/readyz` → `true`;
    `cd /srv/traces && sudo docker compose ps` (healthy); one gateway request, then a search
    ([runbook step 6](../docs/runbooks/traces-deploy.md#6-verification-probes)).
