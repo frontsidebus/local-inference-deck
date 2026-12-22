@@ -129,6 +129,16 @@ server {
         proxy_set_header X-Auth-Request-User  "";
         proxy_set_header X-Auth-Request-Email "";
         proxy_set_header X-HTTP-Method-Override "";
+
+        # Dark mode. Quickwit's UI (0.9) is light only, so when the browser asks for a dark
+        # scheme one inline style is added to the UI's HTML page: the page is inverted and the
+        # hue turned back, images are inverted a second time. Nothing else in the response is
+        # touched (sub_filter only handles text/html) and no script is added. The backend must
+        # answer uncompressed for the filter to see the page.
+        proxy_set_header Accept-Encoding "";
+        sub_filter_once on;
+        sub_filter '</head>' '<style>@media (prefers-color-scheme: dark){html{background:#fff;filter:invert(.92) hue-rotate(180deg)}img,video{filter:invert(1) hue-rotate(180deg)}}</style></head>';
+
         proxy_pass http://${BACKEND_WG_IP}:${TRACES_PORT}$uri$is_args$args;
     }
     location = / {

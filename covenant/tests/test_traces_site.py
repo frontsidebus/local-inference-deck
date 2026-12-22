@@ -222,3 +222,15 @@ def test_oauth2_proxy_instance_is_separate_and_group_gated(tmp_path):
     unit = (COV / "oauth2-proxy/oauth2-proxy-traces.service.tmpl").read_text()
     assert "/etc/oauth2-proxy-traces/" in unit and "/etc/oauth2-proxy-digest" not in unit
     assert not re.search(r"^(client_secret|cookie_secret)\s*=", cfg, re.M)        # secrets come from files only
+
+
+def test_dark_mode_is_one_inline_style_on_the_ui_page_only(site):
+    """The dark scheme is CSS added to the UI's HTML, only when the browser prefers dark; no
+    script, no external resource, and only in the /ui/ location."""
+    tls = tls_server(site)
+    assert tls.count("sub_filter '") == 1
+    rule = re.search(r"sub_filter '</head>' '([^']*)';", tls).group(1)
+    assert rule.startswith("<style>@media (prefers-color-scheme: dark){") and rule.endswith("</style></head>")
+    assert "<script" not in rule and "url(" not in rule and "http" not in rule and "$" not in rule
+    ui = next(body for _mod, pattern, body in locations(site) if pattern == "/ui/")
+    assert "sub_filter" in ui and 'proxy_set_header Accept-Encoding "";' in ui
