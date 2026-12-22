@@ -405,12 +405,14 @@ default: with `FRONTIER_GATEWAY` empty, `litellm.yaml` and `compose.yaml` render
      Nothing is refused, and the key's local requests are never affected.
    - **Spend not readable** (missing or not a number): treated as over the budget, logged once at ERROR.
 
-   How to see that an answer was a fallback: the response's `model` is not the `frontier/` name you asked for,
-   and the LiteLLM log has one WARNING line per fallback
+   How to see that an answer was a fallback: the response carries the header
+   `x-spark-frontier-fallback: <the frontier/ model you asked for>` (chat completions, streaming included,
+   `/v1/messages` and `/v1/responses`). The response's `model` is no sign: LiteLLM echoes the requested name there
+   even when `coder` answered. A frontier answer also has LiteLLM's `x-litellm-response-cost` header and a
+   fallback does not. The LiteLLM log has one WARNING line per fallback
    (`sudo docker logs gateway-litellm-1 2>&1 | grep 'frontier breaker'`):
    `frontier breaker: 'frontier/claude-opus-5-6' -> coder, key 'orchestrator', spend 50.0312 >= budget 50.0000`.
-   The requested name is also kept in LiteLLM's request metadata as `spark_frontier_fallback`. There is no
-   response header for it. A fallback is a different model: a request with provider-only fields (server tools,
+   The requested name is also kept in LiteLLM's request metadata as `spark_frontier_fallback`. A fallback is a different model: a request with provider-only fields (server tools,
    provider `extra_body`) is passed to `coder` as it is and may fail there. The hook's view of the spend is
    LiteLLM's key cache, so it can lag by a few requests: expect a small overshoot, not an exact stop.
 

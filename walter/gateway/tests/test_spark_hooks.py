@@ -856,3 +856,45 @@ def test_a_cost_that_is_not_a_number_counts_as_untracked():
 def test_the_fallback_alias_is_a_local_model_the_hook_knows():
     assert H.FRONTIER_FALLBACK in H.MODEL_MAX_OUTPUT and not H.is_frontier_model(H.FRONTIER_FALLBACK)
     assert not H.is_lab_model(H.FRONTIER_FALLBACK)
+
+
+# --- the fallback marker: a response header, because the response's `model` echoes the requested name ----
+
+def _headers(data):
+    return asyncio.run(H.proxy_handler_instance.async_post_call_response_headers_hook(data, None, None))
+
+
+@pytest.mark.parametrize("call_type", ["acompletion", "anthropic_messages", "aresponses"])
+def test_fallback_sets_the_response_header_on_every_call_type(call_type):
+    H._fallback_calls.clear()
+    data = {"model": "frontier/claude-opus-5-6", "litellm_call_id": "call-1",
+            "messages": [{"role": "user", "content": PROMPT}]}
+    out = hook_as(_Key(spend=60.0), data, call_type)
+    assert out["model"] == "coder"
+    assert _headers(out) == {"x-spark-frontier-fallback": "frontier/claude-opus-5-6"}
+    assert "call-1" not in H._fallback_calls                     # read once, then forgotten
+
+
+def test_no_header_without_a_fallback():
+    H._fallback_calls.clear()
+    under = hook_as(_Key(spend=1.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "c2", "messages": []},
+                    "acompletion")
+    assert under["model"] == "frontier/gpt-6-luna" and _headers(under) is None
+    assert _headers({"model": "coder", "litellm_call_id": "c3", "messages": []}) is None
+    assert _headers(None) is None and _headers({"metadata": "not a dict"}) is None
+
+
+def test_header_ignores_a_tag_the_breaker_did_not_write_and_keeps_the_value_printable():
+    H._fallback_calls.clear()
+    # a client-supplied tag that is not a frontier/ name is no fallback
+    assert _headers({"metadata": {"spark_frontier_fallback": "coder"}}) is None
+    got = _headers({"metadata": {"spark_frontier_fallback": "frontier/x\r\nSet-Cookie: a=b"}})
+    assert got == {"x-spark-frontier-fallback": "frontier/xSet-Cookie:a=b"}   # no CR, LF or space: one header only
+
+
+def test_remembered_fallback_calls_are_bounded():
+    H._fallback_calls.clear()
+    for i in range(H._FALLBACK_CALLS_MAX + 50):
+        hook_as(_Key(spend=60.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "id-%d" % i, "messages": []},
+                "aresponses")
+    assert len(H._fallback_calls) == H._FALLBACK_CALLS_MAX and "id-0" not in H._fallback_calls
