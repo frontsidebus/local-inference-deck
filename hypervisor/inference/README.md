@@ -20,7 +20,7 @@ Both cards still boot on `vfio-pci`, and Walter still owns both in AI mode. `hos
 
 `host-mode` runs game mode's first four steps (pause the judge, restart Walter on GPU0 with `WALTER_SPLIT_MEM_GIB`), then starts root's `inference-gpu.service`. That unit moves GPU1's VGA function from `vfio-pci` to `nvidia` and starts the container. `ai-mode` stops the unit (container off, card back on `vfio-pci`) before it gives Walter both cards again.
 
-In host mode `coder` stays up in Walter. `coder-fast`, the two-GPU models (`big`, `hermes`, `flash`, lab) and the judge are off until `ai-mode`, as in game mode.
+In host mode `coder` stays up in Walter. `coder-fast`, the two-GPU models (lab) and the judge are off until `ai-mode`, as in game mode.
 
 | File | What it is |
 |---|---|

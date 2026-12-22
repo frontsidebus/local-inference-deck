@@ -146,11 +146,11 @@ passes the real v260 binary's `-validate` (`LLAMA_SWAP_BIN=<v260 binary> pytest 
 ## Pull
 
 `spark-model pull <org/name>[@rev] --id <id> --placement gpu0|gpu1|both [--file GLOB]... [--ctx N] [--class C]
-[--image image|image-next|image-lab] [--yes]`
+[--image image|image-lab] [--yes]`
 
-`--image` picks the llama.cpp build (a llama-swap macro): `image` (b11277, the core models'), `image-next` (b11459,
-flash's) or `image-lab` (b11749, for architectures the others lack, e.g. Nemotron 3.5 Bolt/Super, whose pruned MoE
-layers have per-layer expert counts: 11277 and 11459 refuse them in `check_tensor_dims`).
+`--image` picks the llama.cpp build (a llama-swap macro): `image` (b11277, the core models') or `image-lab`
+(b11749, for architectures the core build lacks, e.g. Nemotron 3.5 Bolt/Super, whose pruned MoE layers have per-layer
+expert counts: 11277 refuses them in `check_tensor_dims`). The `image-next` macro (b11459) was removed 2026-12-21.
 
 Without `--yes` it prints the plan and writes nothing: files with sizes and sha256, total, quota after, free space,
 licence and flag, chat-template size and flags, fit estimate, warnings and refusals. With `--yes`:
@@ -347,7 +347,7 @@ Units are GiB (2^30 bytes): nvidia-smi MiB / 1024. The serving flags are the rep
   1. one GPU (GPU1 by default);
   2. otherwise both: dense models use `-sm tensor`, MoE uses `-sm layer`;
   3. otherwise MoE with the routed experts of the fewest layers on the CPU, taking each GPU's half from its lowest
-     layer up, as `flash` does;
+     layer up, as the retired `flash` did;
   4. otherwise `none`.
 - **Speed:** active bytes per token (non-expert plus expert × used/total) divided by bandwidth:
   - 0.74 × 936 GB/s for dense models, 0.40 × 936 GB/s for MoE;
@@ -357,6 +357,8 @@ Units are GiB (2^30 bytes): nvidia-smi MiB / 1024. The serving flags are the rep
   Speculative decoding is not modelled.
 
 ### Calibration (2026-10-14; live headers read with `head -c`, measured VRAM after load, GiB)
+
+`hermes`, `flash` and `big` were retired 2026-12-21; their rows stay as calibration data.
 
 | config | estimate GPU0 / GPU1 | measured | residual | decode est / measured |
 |---|---|---|---|---|

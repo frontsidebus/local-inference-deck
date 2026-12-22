@@ -6,7 +6,7 @@ A self-hosted LLM stack: two RTX 3090s at home, a thin edge in the cloud, and on
 
 - **Chat:** Open WebUI at `https://${SPARK_CHAT_HOST}`, signed in with a passkey through Pocket-ID.
 - **API:** LiteLLM at `https://${SPARK_API_HOST}/v1`, with one virtual key per person and per harness. It speaks `/v1/chat/completions`, `/v1/responses` (Codex) and `/v1/messages` (Claude Code).
-- **Harnesses:** Claude Code, Codex, Hermes Agent, OpenCode and Cline all point at the same endpoint and the same stable model aliases (`coder`, `coder-fast`, `big`, `vision`, `hermes`).
+- **Harnesses:** Claude Code, Codex, Hermes Agent, OpenCode and Cline all point at the same endpoint and the same stable model aliases (`coder`, `coder-fast`, `vision`).
 - **Telemetry:** a live GPU and request dashboard at `https://${SPARK_TELEMETRY_HOST}`, behind the same passkey login.
 - **Digest (optional):** on-demand threat-intel and AI digests curated by the local `coder` model at `https://${SPARK_DIGEST_HOST}`, behind its own passkey gate. Off unless `SPARK_DIGEST_HOST` is set.
 
@@ -63,7 +63,7 @@ Every Walter port binds to `BACKEND_WG_IP` (or loopback) and only accepts traffi
 | [walter/](walter/README.md) | Backend VM: llama-swap config, gateway (LiteLLM + Postgres + hooks), webui (Open WebUI + Pocket-ID + theme), monitoring, telemetry app, the optional [digest app](walter/digest/README.md), backups, update-check, systemd units and drop-ins, firewall. |
 | [covenant/](covenant/README.md) | Edge: nginx sites and snippets, oauth2-proxy (plus a second instance for the optional digest), fail2ban, ufw, WireGuard, certbot hooks. |
 | [clients/](clients/README.md) | Workstation wrappers and configs for Claude Code, Codex, Hermes and OpenCode, plus the hermes-gateway service. |
-| [judge/](judge/README.md) | Pointer only: the reviewer for the local agent (Hermes shell hooks gate risky tool calls and queue reviews; a frontier or local judge checks the agent's claims against collected evidence) is its own repo, **agent-judge**, checked out at `~/src/deck/agent-judge` and pinned in [deck.lock](deck.lock). |
+| agent-judge (own repo) | Not in this repo: the reviewer for the local agent (Hermes shell hooks gate risky tool calls and queue reviews; a frontier or local judge checks the agent's claims against collected evidence) is its own repo, **agent-judge**, checked out at `~/src/deck/agent-judge` and pinned in [deck.lock](deck.lock). |
 | [hypervisor/](hypervisor/README.md) | Requirements only. The host layer (VFIO, libvirt domain, disk passthrough) lives in a private infrastructure repo. |
 | [docs/](docs/) | [Decisions](docs/decisions.md), [runbooks](docs/runbooks/) and [history](docs/history/gen2/INDEX.md) (the agent judge's design doc and runbooks moved to agent-judge). See the [docs map](#docs-map). |
 | `scripts/` | `render.sh` (templates), `gen-secrets.sh` (secrets on the target host), `check-sanitized.sh` (pre-commit guard): shims into the shared engines in [tools/deck-tools/](tools/deck-tools/README.md), pinned by `tools/tools.lock`. |
@@ -94,7 +94,7 @@ The order matters; each step assumes the one before works. Deploy steps live in 
 Lessons:
 
 - **Link width matters for loading and for tensor split, not for layer split.** Until the riser went in (October 2026) the second GPU sat in a chipset PCIe x1 slot: fine for inference once loaded, but `coder-fast` took about 20 s to load. An x8/x8 bifurcation riser now puts both GPUs on CPU lanes at Gen4 x8. Weights upload at 10–13 GB/s per GPU, so cold loads are limited by the models disk (about 2.8 GB/s), and `coder-fast` loads in about 12 s.
-- **No NVLink and no P2P, but tensor split still pays for dense models.** llama.cpp's experimental `-sm tensor` does an allreduce every layer through host shared memory (the container needs `--shm-size 2g`). On x8 that gives the dense split model `hermes` +47–67 % decode, at the cost of 12–23 % prompt processing on long prompts. The 3B-active MoE `big` gains nothing and stays on layer split (`-sm layer`), which only passes one small activation per token across the link. Row split does not load on the pinned build.
+- **No NVLink and no P2P, but tensor split still pays for dense models.** llama.cpp's experimental `-sm tensor` does an allreduce every layer through host shared memory (the container needs `--shm-size 2g`). On x8 that gave the dense split model `hermes` (retired) +47–67 % decode, at the cost of 12–23 % prompt processing on long prompts. A 3B-active MoE (the retired `big`) gained nothing over layer split (`-sm layer`), which only passes one small activation per token across the link. Row split does not load on the pinned build. No core model spans both GPUs now; lab models can.
 - **One model per GPU beats one big split.** The default working pair, `coder` on GPU0 and `coder-fast` on GPU1, stays loaded together. Larger models evict that pair on demand ([matrix](ARCHITECTURE.md#models-and-gpu-placement)).
 - **A drafter model is the cheapest speed.** `coder` (Muse Glimmer 1.5 30B) runs with its DFlash-2 drafter, a separate ~2.8B GGUF on the same GPU (`-md dflash-….gguf --spec-type draft-dflash --spec-draft-n-max 15 -ngld 999`). Measured on 2026-12-20: 92–158 tok/s decode (code generation 128 at the default reasoning effort, 158 at `low`), with model, drafter and vision projector using 21.2–21.3 GiB of 24 at the full 128K context. The model it replaced, Qwen3.8-27B with its built-in MTP head, decoded at about 74. Not yet measured: prompts beyond a few thousand tokens and VRAM near full context ([benchmarks](walter/llama-swap/BENCHMARKS.md)).
 - **`--fit off` everywhere.** Each model is sized to fail loudly at load time instead of silently shrinking its context.
@@ -107,12 +107,12 @@ Harnesses use aliases. The concrete IDs are also available as `local/<id>`, and 
 |---|---|---|---|---|---|
 | `coder` | Muse Glimmer 1.5 30B INT4 Q4_K + mmproj + DFlash drafter | 0 | 128K | 92–158 (DFlash drafter) | Default for chat and agents. Accepts images. |
 | `coder-fast` | Qwen3.6-35B-A3B UD-IQ4_NL_XL | 1 | 128K | ~137 | MoE; Claude Code's Haiku tier, titles, subagents. |
-| `big` | Qwen3-Coder-Next 80B-A3B UD-IQ4_NL | 0+1 (layer split) | 128K | ~117 | Evicts the coding pair. Unloads after 30 min idle. |
 | `vision` | the same model as `coder` | 0 | 128K | ~92 on an image description | Stable name for image input; no longer evicts the coding pair. |
-| `hermes` | Hermes 4.3 36B Q4_K_M | 0+1 (tensor split) | 64K | ~52 | Hermes Agent's native model. |
 | `hermes-agent` | Hermes Agent on the workstation | n/a | n/a | n/a | Open WebUI only, admins only. Runs tools on the workstation. |
 
 The Qwen models and Muse Glimmer think by default: a small `max_tokens` can return empty content. Give them a larger budget, or send `enable_thinking: false` (Qwen) or a lower `reasoning_effort` (Muse Glimmer: `low`, `medium`, `high`, `xhigh`; its default is `xhigh`).
+
+`big` (Qwen3-Coder-Next), `hermes` (Hermes 4.3 36B) and the experimental `flash` (Qwen3.8-Flash-Next) were retired 2026-12-21.
 
 ## Security posture
 
@@ -143,9 +143,9 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 | [walter/digest/README.md](walter/digest/README.md) | The optional digest app: pipeline, API, security model, operations. |
 | [covenant/README.md](covenant/README.md) | The edge: layout, secrets, AWS setup, first deploy, digest instance, verify, rollback. |
 | [clients/README.md](clients/README.md) | Harness wrappers and configs, keys, smoke tests, the optional hermes-gateway. |
-| [judge/README.md](judge/README.md) | Where the agent judge went (agent-judge repo: its `judge/README.md`, `judge/CONTRACT.md`, `docs/agent-judge.md`, decisions #10/#11 and the pilot and rejudge runbooks). |
+| agent-judge repo (`~/src/deck/agent-judge`, pinned in [deck.lock](deck.lock)) | The agent judge: its `judge/README.md`, `judge/CONTRACT.md`, `docs/agent-judge.md`, decisions #10/#11 and the pilot and rejudge runbooks. Install from that checkout with `judge/install.sh --apply --with-units --start`; its settings stay in this repo's site env (`# --- judge` in [site.env.example](site.env.example)). |
 | [hypervisor/README.md](hypervisor/README.md) | What the host layer must provide. |
-| [evals/README.md](evals/README.md) | Pointer: the security eval harness and its roadmap moved to the sec-evals repo; run it with `bin/deck evals`, set it up with `bin/deck install evals`. |
+| sec-evals repo (`~/src/deck/sec-evals` or `$SEC_EVALS_DIR`, in [deck.lock](deck.lock)) | The security eval harness, its upgrade gate and roadmap; run it with `bin/deck evals`, set it up with `bin/deck install evals`. |
 | **Runbooks** | |
 | [power-loss-recovery.md](docs/runbooks/power-loss-recovery.md) | Bringing everything back after an outage. |
 | [rotate-secrets.md](docs/runbooks/rotate-secrets.md) | Rotating keys and secrets. |
@@ -160,7 +160,7 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 
 As of October 2026 everything above is live (`coder` and `vision` moved to Muse Glimmer 1.5 on 2026-12-20):
 
-- **Serving:** both GPUs on Gen4 x8/x8 since the bifurcation riser; the `coding` pair resident by default; `hermes` on tensor split, `big` on layer split.
+- **Serving:** both GPUs on Gen4 x8/x8 since the bifurcation riser; the `coding` pair resident by default (`big`, `hermes` and `flash` were retired 2026-12-21).
 - **Sites:** chat, API, identity, telemetry and the digest site are up behind the edge; offsite backups run nightly.
 - **Agent judge:** live on the workstation in frontier mode (local `coder-fast` for sensitive reviews, claims-only frontier review of sensitive completions), after two digest-site pilots.
 - **Open items** are tracked in [ARCHITECTURE.md, Known issues / follow-ups](ARCHITECTURE.md#known-issues--follow-ups).

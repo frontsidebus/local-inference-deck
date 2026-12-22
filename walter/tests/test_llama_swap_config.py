@@ -173,8 +173,6 @@ def test_model_paths_resolve(config, mid):
         assert dst is not None, f"{mid}: {p} is not under a mount ({sorted(map(str, mounts))})"
         host = mounts[dst] / p.relative_to(dst)
         assert str(host.relative_to(MODELS_DIR / "gguf")) in have, f"{mid}: {host} is not fetched by fetch-models.sh"
-    if mid == "qwen3.8-flash-next":   # the experimental build: main GGUF + MTP head
-        assert len(paths) == 2
     if mid == "muse-glimmer-1.5-30b":  # coder and vision: model + projector + DFlash drafter
         assert len(paths) == 3
 
@@ -186,7 +184,7 @@ def test_cpu_offload_models_get_the_large_memory_cap(config, mid):
         any(a in server for a in ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe")) or is_maya(config, mid)
     mem = mem_bytes(values(args, "--memory")[0])
     if cpu:
-        assert mem >= 64 * 2**30, (mid, mem)   # flash: ~47 GB of mapped experts + n-gram pages + prompt cache
+        assert mem >= 64 * 2**30, (mid, mem)   # experts mapped in RAM + prompt cache
     else:
         assert 16 * 2**30 <= mem <= 48 * 2**30, (mid, mem)
     assert mem <= 72 * 2**30, "leave room in the 80 GiB VM for the gateway and the other stacks"

@@ -5,7 +5,7 @@
 # Versioning (contracts/README.md): minor = a new key inside a block; major = a block moves, a marker or owned key
 # is renamed, or the merge rule changes.
 contract: hermes-profile
-contract_version: "1.0"
+contract_version: "1.1"   # 1.1 (2026-12-21): the example lost the retired models hermes and big
 config: "$HERMES_HOME/config.yaml"   # clients/install.sh writes $HOME/.hermes/config.yaml (the default HERMES_HOME)
 
 blocks:
@@ -27,8 +27,6 @@ blocks:
           models:
             coder: {context_length: 131072}
             coder-fast: {context_length: 131072}
-            hermes: {context_length: 65536}
-            big: {context_length: 131072}
             vision: {context_length: 131072}
       security: {redact_secrets: true}
   judge:

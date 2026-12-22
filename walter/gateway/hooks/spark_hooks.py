@@ -278,22 +278,18 @@ DEFAULT_MAX_OUTPUT = int(os.environ.get("SPARK_DEFAULT_MAX_OUTPUT", "16384"))
 MODEL_MAX_OUTPUT = {
     "coder": 32768,
     "coder-fast": 32768,
-    "big": 32768,
     "vision": 32768,
-    "hermes": 16384,
-    "flash": 32768,
 }
 # local/<llama-swap model ID> -> the alias that ID serves (an ID with several aliases: its first, so
 # muse-glimmer-1.5-30b, which serves coder and vision, is listed as coder)
 LOCAL_ID_ALIAS = {
     "muse-glimmer-1.5-30b": "coder",
     "qwen3.6-35b-a3b": "coder-fast",
-    "qwen3-coder-next": "big",
-    "hermes-4.3-36b": "hermes",
-    "qwen3.8-flash-next": "flash",
 }
-# anything else (unknown local/* IDs): the smallest maximum
-FALLBACK_MAX_OUTPUT = min(MODEL_MAX_OUTPUT.values())
+# anything else (unknown names, unknown local/* IDs such as lab models): 16384, never above the smallest alias
+# maximum. It was min(MODEL_MAX_OUTPUT.values()) while an alias with 16384 existed (hermes, retired 2026-12-21);
+# the value is kept so that the limit for unknown IDs did not rise with that retirement.
+FALLBACK_MAX_OUTPUT = min(16384, *MODEL_MAX_OUTPUT.values())
 # Routes outside the alias contract (contracts/gateway.yaml), with their own -n. host/qwen4: the pilot model
 # in the host's inference container (hypervisor/inference/llama-swap.yaml).
 PILOT_MAX_OUTPUT = {"host/qwen4": 32768}

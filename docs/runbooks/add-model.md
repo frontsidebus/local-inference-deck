@@ -5,7 +5,7 @@ The path is: GGUF on disk → llama-swap entry → matrix set → LiteLLM alias 
 ## 0. Will it fit?
 
 - **One GPU (24 GB):** weights + KV cache + compute buffers must fit with about 1–2 GB headroom. With `-ctk q8_0 -ctv q8_0`, KV is about half of f16. Every entry runs `--fit off`, so a model that does not fit fails at load instead of quietly shrinking its context. Both GPUs are on PCIe Gen4 x8 links, so either loads at 10–13 GB/s; cold loads are limited by the models disk, not the link.
-- **Both GPUs (48 GB):** start with `-sm layer -ts 1,1`. For a **dense** model, also benchmark `-sm tensor` (experimental in llama.cpp) with `--shm-size 2g` on the docker side, as `hermes` does: it gave it +47–67 % decode at the cost of 12–23 % prompt processing on long prompts. It does nothing for a 3B-active MoE such as `big`. Without the larger `/dev/shm` the container crashes at the first allreduce. `-sm row` does not load at all on the pinned build ("does not support split buffers").
+- **Both GPUs (48 GB):** start with `-sm layer -ts 1,1`. For a **dense** model, also benchmark `-sm tensor` (experimental in llama.cpp) with `--shm-size 2g` on the docker side: it gave the dense split models (the retired `hermes` and Gemma `vision`) +39–67 % decode at the cost of 12–22 % prompt processing on long prompts. It did nothing for a 3B-active MoE (the retired `big`). Without the larger `/dev/shm` the container crashes at the first allreduce. `-sm row` does not load at all on the pinned build ("does not support split buffers").
 - Ampere has no FP8. Use GGUF quants (Q4_K_M, UD-Q4_K_XL, IQ4_NL and so on).
 - The model's chat template must work with `--jinja` and tool calling, or harnesses will fail. Check the model card for llama.cpp support.
 

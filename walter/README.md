@@ -19,8 +19,8 @@ edge (Covenant) ──wg0──► BACKEND_WG_IP
                     127.0.0.1:3001/9090/...  monitoring (/srv/monitoring, host network, SSH tunnel only)
 ```
 
-Request path: Open WebUI → LiteLLM `:4000` (virtual keys, aliases `coder`, `coder-fast`, `big`,
-`vision`, `hermes`, `local/*`, `claude-*`; every request gets a bounded output limit, see
+Request path: Open WebUI → LiteLLM `:4000` (virtual keys, aliases `coder`, `coder-fast`,
+`vision`, `local/*`, `claude-*`; every request gets a bounded output limit, see
 [Output cap](#output-cap-no-unbounded-generations)) → llama-swap `:8080` → llama.cpp `llama-server`
 (image pinned by digest; each model runs in a hardened container, see
 [Model container hardening](#model-container-hardening)). Models and the GPU matrix are in `llama-swap/config.yaml.tmpl` and
@@ -73,7 +73,7 @@ Templates of installed docs (`*.md.tmpl`) render to the host copy of the doc.
 
 - Fresh Ubuntu 24.04 VM, two NVIDIA GPUs passed through (live: 2x RTX 3090, 16 vCPU, 80 GiB RAM).
   Single-GPU models are pinned by index in `config.yaml.tmpl`. Live, both GPUs are PCIe Gen4 x8 on CPU root
-  ports. If one link is slower, make it GPU1. Tensor split (hermes) needs a reasonably fast link on both GPUs.
+  ports. If one link is slower, make it GPU1. Tensor split (lab models with `split: tensor`) needs a reasonably fast link on both GPUs.
 - A second disk for models and backups (live: a raw NVMe given to the VM as `virtio-models-990pro`).
   Format it once, by stable path, and put its UUID in `site.env`:
   ```bash
@@ -176,7 +176,7 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
 
 1. **WireGuard.** `cat /etc/wireguard/publickey` → `WG_BACKEND_PUBLIC_KEY` in site.env, then deploy
    the edge. Check: `sudo wg show wg0` shows a recent handshake.
-2. **Models.** `sudo -u ${BACKEND_SSH_USER} ${MODELS_DIR}/fetch-models.sh` (about 117 GB). llama-swap
+2. **Models.** `sudo -u ${BACKEND_SSH_USER} ${MODELS_DIR}/fetch-models.sh` (about 38.7 GB). llama-swap
    preloads `coder` and `coder-fast` at start. After the download, run `sudo systemctl restart llama-swap`.
    The startup preload logs a harmless `status 404` even though both models load.
 3. **LiteLLM keys.** `provision-keys.py` already created `/srv/gateway/keys/<name>.key` (root 0600) for
@@ -188,7 +188,7 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
 
      | Class | Keys | `models` |
      |---|---|---|
-     | agent | every harness except the two below (`claude-code`, `codex`, `opencode`, `hermes`; the judge and the evals use the hermes key) | the aliases (`coder`, `coder-fast`, `big`, `flash`, `vision`, `hermes`), `local/*`, `claude-*` |
+     | agent | every harness except the two below (`claude-code`, `codex`, `opencode`, `hermes`; the judge and the evals use the hermes key) | the aliases (`coder`, `coder-fast`, `vision`), `local/*`, `claude-*` |
      | open-webui | `open-webui` | the aliases, `local/*` |
      | digest | `digest` | the aliases |
      | user | `SPARK_USERS` | the aliases, `local/*`, `claude-*`; plus `lab` for names in `LAB_KEY_ALIASES` |
@@ -243,7 +243,7 @@ Remove `$R` afterwards. The next full `deploy.sh` run converges everything else.
 4. **Pocket-ID / OIDC bootstrap** (below).
 5. **Open WebUI break-glass admin** (below).
 6. **Open WebUI model access.** v0.11 hides models that have no access grant from non-admins. In
-   Admin → Models, give `coder`, `coder-fast`, `big`, `vision` and `hermes` public read access. Leave
+   Admin → Models, give `coder`, `coder-fast` and `vision` public read access. Leave
    `hermes-agent` (the workstation Hermes connection) without grants, so only admins see it.
    Optionally hide the `local/*` entries.
 7. **Hermes connection (optional).** Copy the workstation hermes-gateway's `API_SERVER_KEY`
@@ -507,7 +507,7 @@ is full. One such request to `coder` ran for 21 minutes to 131072 tokens. Two la
 
 | layer | where | what it does |
 |---|---|---|
-| gateway (per request) | `gateway/hooks/spark_hooks.py`, `cap_output()` | A request with no output limit (or a non-positive or non-integer one) gets `max_tokens` (chat, text completion, `/v1/messages`) or `max_output_tokens` (`/v1/responses`) = 16384. A limit above the model's maximum is clamped to it; a smaller limit passes unchanged. Maxima: `coder`, `vision`, `coder-fast`, `big` 32768; `hermes` 16384; `claude-*` as `coder`; `local/<id>` as that ID's alias, unknown IDs 16384. The LiteLLM log shows `spark_hooks: output cap ...` for every change. `SPARK_DEFAULT_MAX_OUTPUT` (env of the litellm service) overrides the default. |
+| gateway (per request) | `gateway/hooks/spark_hooks.py`, `cap_output()` | A request with no output limit (or a non-positive or non-integer one) gets `max_tokens` (chat, text completion, `/v1/messages`) or `max_output_tokens` (`/v1/responses`) = 16384. A limit above the model's maximum is clamped to it; a smaller limit passes unchanged. Maxima: `coder`, `vision`, `coder-fast` 32768; `claude-*` as `coder`; `local/<id>` as that ID's alias, unknown IDs 16384. The LiteLLM log shows `spark_hooks: output cap ...` for every change. `SPARK_DEFAULT_MAX_OUTPUT` (env of the litellm service) overrides the default. |
 | llama-server (backstop) | `llama-swap/config.yaml.tmpl`, `-n <N>` in every model's `cmd` | Same maxima as the gateway. Covers anything that reaches llama-swap without a limit (direct calls from Walter, a hook failure). **`-n` is only a default**: on build 11277 a request that asks for more than `-n` still gets more (tested with `-n 8` and `max_tokens 20` → 20 tokens). The clamp therefore has to stay in the gateway. |
 
 The three places that hold the maxima (`model_info.max_tokens` in `litellm.yaml`, `-n` in the llama-swap
@@ -568,10 +568,10 @@ matches the interface name, so it is in place before the bridge exists; `deploy.
 **Memory sizing (to confirm on the host).** The cap counts RAM and the page cache the container faults in.
 Clean model pages are reclaimed at the cap rather than OOM-killed, so the cap mostly bounds anonymous memory.
 GPU-resident models need a few GB of RAM (CPU token embeddings, the prompt cache of up to 8 GiB, buffers); 32g
-also leaves most of `big`'s 39 GB file in the page cache for a warm reload. `flash` keeps about 17 GB of experts
-in RAM (`-ot ...=CPU`) and reads the 28.8 GB n-gram table on demand: 64g, which leaves about 16 GB of the 80 GiB
-VM for the other stacks. Watch `docker stats` during the first `flash` load and a long request; if it sits at the
-cap, raise `mem-moe`.
+also keeps a core model's whole file in the page cache for a warm reload. Models that keep MoE experts in RAM
+(`lab-glm-5.3-flash`, lab registry entries with `cpu_experts`) get `mem-moe`, 64g, which leaves about 16 GB of the
+80 GiB VM for the other stacks. Watch `docker stats` during the first load of such a model and a long request; if
+it sits at the cap, raise `mem-moe`.
 
 **Not covered:** the GPU driver and the NVIDIA container runtime are still shared attack surface; a container
 can still read the other model files (all public weights) and use its GPUs.
@@ -610,7 +610,7 @@ hardened flash command.
 ### Verify after deploy
 
 ```bash
-C=muse-glimmer-1.5-30b                           # coder and vision; repeat for qwen3.6-35b-a3b, and load hermes/flash once
+C=muse-glimmer-1.5-30b                           # coder and vision; repeat for qwen3.6-35b-a3b
 sudo docker exec $C id -u                                                   # 10010, not 0
 sudo docker exec $C sh -c 'ls /models; test -e /models/backups && echo EXPOSED || echo "no backups"'   # gguf / no backups
 sudo docker exec $C sh -c 'touch /x 2>/dev/null && echo WRITABLE || echo read-only'                   # read-only
@@ -622,9 +622,10 @@ curl -s http://${BACKEND_WG_IP}:4000/v1/chat/completions -H "Authorization: Bear
   -d '{"model":"coder","max_tokens":64,"messages":[{"role":"user","content":"Say OK."}]}' | jq -r '.choices[0].message'; unset K
 ```
 
-Also send `vision` an image request (it runs on the coder container: this checks the projector) and load `hermes`
-once: it uses tensor split, and NCCL's shared-memory path is the part most likely to notice the non-root user. Load `flash` and watch `sudo docker stats --no-stream` for its
-memory against the 64g cap. If a model fails to start, `journalctl -u llama-swap -n 100` shows the docker error.
+Also send `vision` an image request (it runs on the coder container: this checks the projector). If a lab model
+uses tensor split, load it once: NCCL's shared-memory path is the part most likely to notice the non-root user. For
+a model on `mem-moe`, watch `sudo docker stats --no-stream` for its memory against the 64g cap. If a model fails to
+start, `journalctl -u llama-swap -n 100` shows the docker error.
 
 ## Verify
 
@@ -655,7 +656,7 @@ cat /var/lib/spark-offsite/LAST_OK; journalctl -u spark-offsite -n 20   # offsit
 | `render: refusing to render .../<file>.tmpl with missing values` | a site variable that file needs is empty: `scripts/render.sh -e site.env --check walter/<component>` lists them |
 | `<VAR> is empty in site.env` / `set <VAR> in site.env` | fill it in `site.env` (`site.env.example` documents each one) |
 | models load CPU-only, or llama-swap fails right after boot | `sudo systemctl restart nvidia-persistenced llama-swap`; check `nvidia-smi` |
-| the tensor-split model (`hermes`) crashes at load with `ncclGroupEnd()` / "unhandled system error" | the container lacks `--shm-size 2g`: the `${tp}` macro must be in its `cmd` ([BENCHMARKS](llama-swap/BENCHMARKS.md)) |
+| a tensor-split model (a lab model with `split: tensor`) crashes at load with `ncclGroupEnd()` / "unhandled system error" | the container lacks `--shm-size 2g`: the `${tp}` macro must be in its `cmd` ([BENCHMARKS](llama-swap/BENCHMARKS.md)) |
 | `nvidia-smi` shows a link narrower than x8 or a GPU is missing | hypervisor side: [hypervisor/README.md](../hypervisor/README.md#troubleshooting) |
 | one stack unhealthy | `sudo docker compose -f /srv/<stack>/compose.yaml ps` and `logs`; the component READMEs have their own tables |
 | no fresh backup / offsite | `journalctl -u spark-backup -u spark-offsite -n 50`, `cat ${MODELS_DIR}/backups/LAST_OK /var/lib/spark-offsite/LAST_OK` |
@@ -680,14 +681,11 @@ cat /var/lib/spark-offsite/LAST_OK; journalctl -u spark-offsite -n 20   # offsit
 
 ## Deliberately not captured
 
-- **Ollama retirement drop-ins** (`ollama.service.d/10-wait-for-gpu.conf`, `20-retired.conf`). They
-  only exist because the old Ollama install is still on live Walter, disabled. A fresh install
-  never installs Ollama, so they are not needed. Ollama-era docs are in `docs/history/`.
 - **The VM-provisioning readiness service/timer and its GPU motd hook.** They belong to the
-  hypervisor/VM provisioning layer (private iac repo; see `hypervisor/`). On live Walter that
-  readiness unit `Wants=ollama.service`, which is why the Ollama `20-retired.conf` drop-in exists.
-- **`/opt/vllm`** (kept on live for a possible future vLLM entry) and leftover experiments in the
-  operator's home.
+  hypervisor/VM provisioning layer (private iac repo; see `hypervisor/`).
+- **Leftover experiments in the operator's home.** The old Ollama install (disabled units, the
+  `ollama.service.d` drop-ins, binaries) and `/opt/vllm` were removed from live Walter 2026-12-20;
+  Ollama-era docs are in `docs/history/`.
 - **Docker daemon.json.** `nvidia-ctk runtime configure --runtime=docker` writes it. Live contains
   only the `nvidia` runtime entry.
 
@@ -697,7 +695,7 @@ cat /var/lib/spark-offsite/LAST_OK; journalctl -u spark-offsite -n 20   # offsit
   `POCKETID_PORT`, `LITELLM_PORT` and `TELEMETRY_PORT` must keep their defaults, or you must edit
   the walter compose files, firewall scripts and probe lists to match.
 - **GPU indices** `device=0` / `device=1` and the matrix in `config.yaml.tmpl` assume two ~24 GB GPUs. Tensor split
-  (`hermes`) assumes both are on fast links (live: Gen4 x8 each) and needs `--shm-size 2g` on the container.
+  (lab models with `split: tensor`) assumes both are on fast links (live: Gen4 x8 each) and needs `--shm-size 2g` on the container.
 - **Docker group IDs.** Grafana runs as uid 472, the llama-swap SD sidecar as 65534, and telemetry
   as 10001. The secret copies are owned accordingly.
 - The interface names `wg0` and `BACKEND_LAN_IF` are used in `docker-user-rules.sh` and in the

@@ -415,7 +415,7 @@ def estimate(headers: list, ctx: int, *, kv_type: str = "q8_0", mmproj_bytes: in
 
 
 def _cpu_experts(build, both: Fit, info: _Arch, ram_budget_gb: float):
-    """Move the experts of the fewest layers to the CPU (per GPU, from the lowest layer up, as flash does)."""
+    """Move the experts of the fewest layers to the CPU (per GPU, from the lowest layer up, as the retired flash did)."""
     exp_layer = both._exp_layer  # type: ignore[attr-defined]
     n_main = info.n_layer - info.n_nextn
     per_gpu = {g: [il for il in sorted(exp_layer) if il < n_main and _layer_gpu(il, info.n_layer, "layer") == g]

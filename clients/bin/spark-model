@@ -3,7 +3,7 @@
 
   spark-model search ...  |  spark-model fit ...       run here (walter/models/lib/cli_fit.py of this checkout)
   spark-model pull REPO[@REV] --id ID --placement gpu0|gpu1|both [--file GLOB]... [--ctx N] [--class C]
-                   [--image image|image-next|image-lab] [--yes]
+                   [--image image|image-lab] [--yes]
   spark-model ls
   spark-model rm ID [--yes] [--force]  |  spark-model rm --suggest
   spark-model review ID

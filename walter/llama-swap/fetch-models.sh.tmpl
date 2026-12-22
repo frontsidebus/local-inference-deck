@@ -2,7 +2,7 @@
 # fetch-models.sh -- download the GGUF files that llama-swap's config.yaml expects.
 # Installed to ${MODELS_DIR}/fetch-models.sh. Run as ${BACKEND_SSH_USER} (owner of ${MODELS_DIR}), not root:
 #   ${MODELS_DIR}/fetch-models.sh            # all models
-#   ${MODELS_DIR}/fetch-models.sh coder big  # only these aliases
+#   ${MODELS_DIR}/fetch-models.sh coder-fast  # only these aliases
 #   ${MODELS_DIR}/fetch-models.sh --list
 # Resumable (curl -C -), retried, and each file's size is checked against the size of
 # the copy that is live on Walter. Uses $HF_TOKEN or ~/.cache/huggingface/token if
@@ -19,15 +19,8 @@ coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da5
 coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa|mmproj-Muse-Glimmer-1.5-30B-INT4.gguf|muse-glimmer-1.5-30b|1664293760
 coder|meta-models/Muse-Glimmer-1.5-30B-GGUF@916bf4e6737f6e99751310a7d4c569f21da516aa|dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf|muse-glimmer-1.5-30b|1883980192
 coder-fast|unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-UD-IQ4_NL_XL.gguf|qwen3.6-35b-a3b|19500506080
-big|unsloth/Qwen3-Coder-Next-GGUF|Qwen3-Coder-Next-UD-IQ4_NL.gguf|qwen3-coder-next|39234725888
-hermes|NousResearch/Hermes-4.3-36B-GGUF|hermes-4_3_36b-Q4_K_M.gguf|hermes-4.3-36b|21762145216
-flash|ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF@ed59f92082b1e93c0e96d60a8b11aab089b52f09|IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf|qwen3.8-flash-next|54817524224
-flash|ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF@ed59f92082b1e93c0e96d60a8b11aab089b52f09|IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf|qwen3.8-flash-next|28800138432
-flash|unsloth/Qwen3.8-Flash-Next-GGUF@766911a6b7369840a91dbcd95f9f997acaab6cd6|MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf|qwen3.8-flash-next|4137429120
 '
 # vision is served by the coder model (its projector is the mmproj row above): there is no separate vision download.
-# NOTE: the hermes repo is UNVERIFIED. The live file was copied from an earlier manual
-# download whose source was not recorded; check the repo's file list before relying on it.
 
 TOK=${HF_TOKEN:-}
 [[ -z $TOK && -r ~/.cache/huggingface/token ]] && TOK=$(cat ~/.cache/huggingface/token)
