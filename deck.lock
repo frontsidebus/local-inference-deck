@@ -13,4 +13,4 @@
 lock_format: 1
 components:
   - {"name": "sec-evals", "repo": "../sec-evals.git", "tag": "v1.2.0", "commit": "7502ce356e630a89eaf5ee7b8efafe4cad2764ad", "mode": "minimum", "path": "~/src/deck/sec-evals", "requires_contracts": {"serving-identity": "2", "eval-liveness": "1", "gate-cli": "1"}}
-  - {"name": "agent-judge", "repo": "../agent-judge.git", "tag": "v1.1.0", "commit": "1aaeac59a44d7496e9810409c0424e8d6077ca3e", "mode": "pinned", "path": "~/src/deck/agent-judge", "requires_contracts": {"site-keys": "1", "gateway": "2", "observability": "1", "hermes-profile": "1"}}
+  - {"name": "agent-judge", "repo": "../agent-judge.git", "tag": "v1.2.0", "commit": "4d8a44d8f5cde597fc343cdadb30222097c3e240", "mode": "pinned", "path": "~/src/deck/agent-judge", "requires_contracts": {"site-keys": "1", "gateway": "2", "observability": "1", "hermes-profile": "1"}}
