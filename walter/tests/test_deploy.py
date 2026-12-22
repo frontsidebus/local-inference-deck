@@ -6,12 +6,14 @@ so these tests never touch the host. Site values come from site.env.example (off
 or a copy with fake example values that turns both on. Run:
     python3 -m pytest walter/tests -q -p no:cacheprovider
 """
+import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "site.env.example"
@@ -567,7 +569,7 @@ def test_frontier_live_deploy_stops_while_the_key_file_is_missing():
 # ---- optional trace store (walter/traces): off unless SPARK_TRACES_HOST is set ------------------------------
 
 TRACES_TEMPLATES = ("walter/gateway/litellm.yaml.tmpl", "walter/gateway/compose.yaml.tmpl",
-                    "walter/monitoring/compose.yaml.tmpl")
+                    "walter/monitoring/compose.yaml.tmpl", "walter/gateway/provision-keys.py.tmpl")
 
 
 def traces_env(tmp_path, **over):
@@ -587,10 +589,11 @@ def test_traces_off_installs_nothing_and_says_so(tmp_path):
     assert not (mon / "build_spark_traces.py").exists()
     for f in ("usr/local/sbin/ufw-rules.sh", "usr/local/sbin/docker-user-rules.sh"):
         text = (root / f).read_text()
-        assert "7280" not in text and "traces" not in text, f
+        assert "7280" not in text and "3400" not in text and "traces" not in text, f
     for f in ("srv/gateway/litellm.yaml", "srv/gateway/compose.yaml", "srv/monitoring/compose.yaml"):
         text = (root / f).read_text().lower()
         assert "traces" not in text and "quickwit" not in text and "@@" not in text, f
+    assert "traces" not in (root / "srv/gateway/provision-keys.py").read_text()
     assert "== traces" not in out and "trace indexes" not in out
 
 
@@ -605,7 +608,7 @@ def test_traces_off_render_is_the_template_without_its_traces_blocks(tmp_path, t
         return m.group(2) or ""
     stripped, n = re.subn(r"^[ \t]*# @@if SPARK_TRACES_HOST@@\n(.*?)(?:^[ \t]*# @@else@@\n(.*?))?^[ \t]*# @@endif@@\n",
                           cut, src, flags=re.M | re.S)
-    assert n >= 1 and "SPARK_TRACES" not in stripped and "spark_traces" not in stripped
+    assert n >= 1 and "SPARK_TRACES" not in stripped and "spark_traces" not in stripped and "traces-console" not in stripped
     plain = tmp_path / Path(tmpl).name
     plain.write_text(stripped)
     env = write_env(tmp_path)
@@ -635,15 +638,26 @@ def test_traces_on_installs_the_stack_and_wires_the_gateway(tmp_path):
     assert "- ./hooks/spark_traces.py:/app/spark_traces.py:ro" in compose
     assert "SPARK_TRACES_URL: http://10.100.0.2:7280" in compose
     ufw = (root / "usr/local/sbin/ufw-rules.sh").read_text()
-    assert "ufw allow in on wg0 proto tcp from 10.100.0.1 to 10.100.0.2 port 7280 " in ufw
-    assert "ufw allow proto tcp from 172.30.40.0/24 to 10.100.0.2 port 7280 " in ufw
-    assert len(re.findall(r"^ufw .*\b7280\b", ufw, re.M)) == 2            # the edge and the gateway, nobody else
-    assert 'PORTS="$PORTS 7280"' in (root / "usr/local/sbin/docker-user-rules.sh").read_text()
+    # Quickwit's port: the gateway's containers and nobody else. The edge reaches the console's port only.
+    assert re.findall(r"^ufw allow .*\b7280\b.*$", ufw, re.M) == [
+        "ufw allow proto tcp from 172.30.40.0/24 to 10.100.0.2 port 7280 comment 'litellm gateway -> traces ingest'"]
+    assert re.findall(r"^ufw allow .*\b3400\b.*$", ufw, re.M) == [
+        "ufw allow in on wg0 proto tcp from 10.100.0.1 to 10.100.0.2 port 3400 comment 'covenant -> traces console (host-network)'"]
+    # the rule that let the edge reach Quickwit (the stock-UI site) is deleted from a host that has it, only then,
+    # and only after the console's rule was added
+    legacy = ("if ufw show added | grep -q '^ufw allow in on wg0 from 10.100.0.1 to 10.100.0.2 port 7280 proto tcp'; then\n"
+              "  ufw --force delete allow in on wg0 proto tcp from 10.100.0.1 to 10.100.0.2 port 7280\nfi\n")
+    assert legacy in ufw and ufw.index("port 3400 ") < ufw.index(legacy) < ufw.index("ufw --force enable")
+    assert 'PORTS="$PORTS 7280 3400"' in (root / "usr/local/sbin/docker-user-rules.sh").read_text()
     # Quickwit starts, and its indexes are applied, before the gateway is recreated with the logger
     assert out.index("== traces (Quickwit)") < out.index("== trace indexes (retention 90 days)") \
         < out.index("== gateway (Postgres + LiteLLM)")
-    assert "skip (destdir): docker compose -f /srv/traces/compose.yaml up -d" in out
     assert "would apply /srv/traces/indexes/*.yaml" in out
+    # two steps on one compose file: Quickwit alone before the gateway, the console alone (built) at the end
+    first, last = compose_lines(out, "traces")
+    assert first.endswith("up -d --force-recreate quickwit") and out.index(first) < out.index("== gateway (Postgres + LiteLLM)")
+    assert last.endswith("up -d --force-recreate --build console") and out.index("== LiteLLM keys") < out.index(last)
+    assert out.index("== traces console key") < out.index("== traces console\n") < out.index(last)
     for f in sorted(root.rglob("*")):
         if f.is_file() and "traces" in str(f.relative_to(root)) and f.suffix in (".yaml", ".sh", ".py"):
             assert "@@" not in f.read_text(), f
@@ -690,7 +704,84 @@ def test_traces_retention_is_applied_and_validated(tmp_path):
 def test_traces_port_is_pinned(tmp_path):
     r = deploy(tmp_path / "root", traces_env(tmp_path, TRACES_PORT="7281"), check=False)
     assert "TRACES_PORT must be 7280" in r
-    assert "traces: off" in deploy(tmp_path / "off", write_env(tmp_path, TRACES_PORT="7281"))
+    r = deploy(tmp_path / "root", traces_env(tmp_path, TRACES_CONSOLE_PORT="3401"), check=False)
+    assert "TRACES_CONSOLE_PORT must be 3400" in r
+    assert "traces: off" in deploy(tmp_path / "off", write_env(tmp_path, TRACES_PORT="7281", TRACES_CONSOLE_PORT="3401"))
+
+
+def test_traces_console_is_installed_hardened_and_bound_to_the_wireguard_address(tmp_path):
+    root = tmp_path / "root"
+    deploy(root, traces_env(tmp_path))
+    src = REPO / "walter/traces/console"
+    for f in sorted(p for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        assert (root / "srv/traces/console" / f.relative_to(src)).read_bytes() == f.read_bytes(), f
+    assert not list((root / "srv/traces/console").rglob("__pycache__"))
+    assert (root / "srv/traces/secrets").stat().st_mode & 0o777 == 0o750
+    c = yaml.safe_load((root / "srv/traces/compose.yaml").read_text())["services"]
+    assert set(c) == {"quickwit", "console"}
+    con = c["console"]
+    assert con["build"] == {"context": "./console"} and con["user"] == "10003:10003" and "ports" not in con
+    assert con["network_mode"] == "host" and con["read_only"] is True and con["cap_drop"] == ["ALL"]
+    assert con["security_opt"] == ["no-new-privileges:true"] and con["restart"] == "unless-stopped"
+    assert con["mem_limit"] == "768m" and con["cpus"] == 1.0 and con["pids_limit"] == 64
+    assert con["volumes"] == ["./secrets:/run/secrets:ro"]                   # nothing writable, and no trace data
+    assert con["environment"] == {
+        "BIND": "10.100.0.2:3400", "QUICKWIT_URL": "http://10.100.0.2:7280", "LITELLM_URL": "http://10.100.0.2:4000/v1",
+        "ASK_MODEL": "coder-fast", "LITELLM_KEY_FILE": "/run/secrets/traces-console-litellm-key",
+        "CONSOLE_KEY_ALIAS": "traces-console"}
+    assert "http://10.100.0.2:3400/healthz" in con["healthcheck"]["test"][-1]
+    assert "0.0.0.0" not in json.dumps(con)
+
+
+def test_traces_console_key_is_a_local_models_only_class(tmp_path):
+    """The console's key follows the digest's: its own class, the served local aliases, no frontier route, no
+    wildcard, and the standard limits. It exists in provision-keys only while traces is on."""
+    out = tmp_path / "pk.py"
+    r = render(traces_env(tmp_path, FRONTIER_GATEWAY="1", HOST_INFERENCE="1"), str(REPO / "walter/gateway/provision-keys.py.tmpl"), str(out))
+    assert r.returncode == 0, r.stderr
+    text = out.read_text()
+    assert 'KEY_CLASSES["traces-console"] = list(SERVED)\nHARNESS_CLASS["traces-console"] = "traces-console"\n' in text
+    assert re.search(r'^    "digest": list\(SERVED\),$', text, re.M)             # the same models as the digest's key
+    served = re.findall(r'^SERVED = (\[.*\])$', text, re.M)
+    assert served == ['["coder", "coder-fast", "vision"]']                      # aliases only: no frontier/, no wildcard
+    assert len(re.findall(r"^SERVED\b.*=", text, re.M)) == 1                    # and nothing adds to it later
+    assert text.count("traces-console") == 3
+
+
+def test_traces_console_key_is_copied_once_and_the_console_starts_without_it(tmp_path):
+    root, env = tmp_path / "root", traces_env(tmp_path)
+    out = deploy(root, env)
+    assert "'traces-console' is not in HARNESS_KEYS" in out and "question box" in out
+    assert "no /srv/gateway/keys/traces-console.key" in out
+    assert compose_lines(out, "traces")[1].endswith("console")               # started all the same
+    assert not (root / "srv/traces/secrets/traces-console-litellm-key").exists()
+    env = traces_env(tmp_path, HARNESS_KEYS="claude-code codex hermes opencode open-webui traces-console")
+    (root / "srv/gateway/keys").mkdir(parents=True, exist_ok=True)
+    (root / "srv/gateway/keys/traces-console.key").write_text("dummy-test-key\n")
+    out = deploy(root, env)
+    key = root / "srv/traces/secrets/traces-console-litellm-key"
+    assert key.read_text() == "dummy-test-key\n" and key.stat().st_mode & 0o777 == 0o440
+    assert "create   /srv/traces/secrets/traces-console-litellm-key" in out and "is not in HARNESS_KEYS" not in out
+    assert "dummy-test-key" not in out
+    # the console reads its key at start: the copy recreates it, once
+    assert "--force-recreate" in compose_lines(out, "traces")[1] and "--force-recreate" not in compose_lines(out, "traces")[0]
+    out = deploy(root, env)
+    assert "keep     /srv/traces/secrets/traces-console-litellm-key (exists)" in out
+    assert compose_lines(out, "traces")[1].endswith("up -d console")
+
+
+def test_traces_console_change_rebuilds_the_console_and_leaves_quickwit_alone(tmp_path):
+    repo, root, env = repo_copy(tmp_path), tmp_path / "root", traces_env(tmp_path)
+    deploy(root, env, repo=repo)
+    quickwit, console = compose_lines(deploy(root, env, repo=repo), "traces")
+    assert quickwit.endswith("up -d quickwit") and console.endswith("up -d console")
+    append(repo / "walter/traces/console/app/main.py", "# test change\n")
+    out = deploy(root, env, repo=repo)
+    quickwit, console = compose_lines(out, "traces")
+    assert changed_lines(out) == ["  new      /srv/traces/console/app/main.py"]
+    assert quickwit.endswith("up -d quickwit") and console.endswith("up -d --force-recreate --build console")
+    # --rebuild builds it again without a change
+    assert compose_lines(deploy(root, env, "--rebuild", repo=repo), "traces")[1].endswith("up -d --build console")
 
 
 def test_traces_second_run_recreates_nothing_and_docs_do_not_recreate(tmp_path):

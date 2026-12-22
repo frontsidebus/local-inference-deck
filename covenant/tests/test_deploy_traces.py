@@ -52,7 +52,7 @@ def test_off_is_one_line_and_nothing_else(runs):
     assert off.count("traces: off (SPARK_TRACES_HOST is empty in site.env)") == 1
     rest = off.replace("traces: off (SPARK_TRACES_HOST is empty in site.env); skipping 70-traces, its cert and "
                        "oauth2-proxy-traces", "")
-    assert "traces" not in rest and "4182" not in rest and "7280" not in rest
+    assert "traces" not in rest and "4182" not in rest and "7280" not in rest and "3400" not in rest
     assert "traces: off" in runs["digest"] and "60-digest" in runs["digest"]      # the digest is not affected
 
 

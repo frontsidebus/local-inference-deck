@@ -171,6 +171,11 @@ HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
                  "open-webui-lab": "open-webui-lab",
                  "lab-sandbox": "lab-sandbox",
                  "orchestrator": "orchestrator"}       # every other harness: agent
+# @@if SPARK_TRACES_HOST@@
+# the traces console's "Ask" box (walter/traces/console): ASK_MODEL (an alias, default coder-fast) only
+KEY_CLASSES["traces-console"] = list(SERVED)
+HARNESS_CLASS["traces-console"] = "traces-console"
+# @@endif@@
 WEBUI_LAB_ALIAS = "open-webui-lab"
 SANDBOX_ALIAS = "lab-sandbox"
 ORCHESTRATOR_ALIAS = "orchestrator"

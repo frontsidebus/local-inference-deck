@@ -13,14 +13,14 @@
 #   --skip-packages    do not apt-get install / pin the NVIDIA, Docker and tool packages
 #   --no-start         install and enable, but do not start units or compose stacks
 #   --with-hermes      also configure Hermes Agent for BACKEND_SSH_USER (needs Hermes installed)
-#   --rebuild          rebuild the telemetry and digest images even when their build inputs are unchanged
+#   --rebuild          rebuild the telemetry, digest and traces console images even when their build inputs are unchanged
 #
 # Optional components (off unless site.env turns them on):
 #   digest             walter/digest: on when SPARK_DIGEST_HOST is set. Off: no /srv/digest, no 3300
 #                      firewall rules, no stack; deploy prints one "digest: off" line.
-#   traces             walter/traces (Quickwit trace store + gateway tracing + Grafana data source): on when
-#                      SPARK_TRACES_HOST is set. Off: no /srv/traces, no 7280 firewall rules, no spark_traces
-#                      hook in the gateway, no Grafana plugin; deploy prints one "traces: off" line.
+#   traces             walter/traces (Quickwit trace store + its console + gateway tracing + Grafana data source):
+#                      on when SPARK_TRACES_HOST is set. Off: no /srv/traces, no 7280 or 3400 firewall rules, no
+#                      spark_traces hook in the gateway, no Grafana plugin; deploy prints one "traces: off" line.
 #   offsite backups    walter/backup/OFFSITE.md: on when RESTIC_BUCKET is set (not empty, not CHANGEME).
 #                      Off: the offsite script, units, timer and IAM policy are not rendered, offsite-setup
 #                      is not run, RESTORE.md says offsite is not configured; one "offsite: off" line.
@@ -33,7 +33,8 @@
 # Order: render -> packages -> users -> /models mount -> llama-swap binary -> files (llama-swap config last,
 #        after the model containers' egress rule and llama-net) ->
 #        env files -> gen-secrets -> systemd units + firewall -> (offsite backups) -> (traces: Quickwit + indexes) ->
-#        gateway -> keys -> webui -> monitoring -> telemetry -> (digest: key copy + stack) -> (hermes). Never
+#        gateway -> keys -> webui -> monitoring -> telemetry -> (digest: key copy + stack) ->
+#        (traces console: key copy + build) -> (hermes). Never
 #        deletes anything; never overwrites a secret.
 set -euo pipefail
 
@@ -56,6 +57,7 @@ QW_PLUGIN_URL="https://github.com/quickwit-oss/quickwit-datasource/releases/down
 QW_PLUGIN_SHA256=0d5b7ef8298e7b421613dda3d84185fde80a595ba3ff75d0d22e9dcb17bdd18f
 GRAFANA_PLUGINS_DIR=/var/lib/spark-grafana-plugins
 TRACES_UID=10002                               # the quickwit container's user (walter/traces/compose.yaml)
+TRACES_CONSOLE_UID=10003                       # the traces console's user (walter/traces/console/Dockerfile)
 APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables)
 
 # ---- options -------------------------------------------------------------------------
@@ -123,6 +125,15 @@ fi
 TRACES=0; [[ -n ${SPARK_TRACES_HOST:-} ]] && TRACES=1
 if [[ $TRACES == 1 && ${TRACES_PORT:-7280} != 7280 ]]; then
   die "TRACES_PORT must be 7280 (walter/traces/compose.yaml, the gateway and the firewall templates use 7280)"
+fi
+if [[ $TRACES == 1 && ${TRACES_CONSOLE_PORT:-3400} != 3400 ]]; then
+  die "TRACES_CONSOLE_PORT must be 3400 (walter/traces/compose.yaml and the firewall templates use 3400)"
+fi
+if [[ $TRACES == 1 ]]; then
+  case " ${HARNESS_KEYS:-} " in
+    *" traces-console "*) ;;
+    *) warn "traces is on but 'traces-console' is not in HARNESS_KEYS: the console starts without its LiteLLM key, so its question box (natural-language search) is off" ;;
+  esac
 fi
 : "${TRACES_RETENTION_DAYS:=90}"
 if [[ $TRACES == 1 && ! $TRACES_RETENTION_DAYS =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -488,6 +499,8 @@ if [[ $DIGEST == 1 ]]; then
 fi
 if [[ $TRACES == 1 ]]; then
   mkdir_p /srv/traces 0755 root root
+  # the console's gateway key lives here; the console's group may enter it (it is mounted as a directory)
+  mkdir_p /srv/traces/secrets 0750 root "$TRACES_CONSOLE_UID"
   mkdir_p /var/lib/spark-traces 0755 root root              # apply.sh state: the last applied index configs
   # The trace data: full prompts and responses. Only the quickwit container's uid may enter it. It is outside
   # /srv and $MODELS_DIR/backups on purpose: neither spark-backup nor the offsite copy includes it.
@@ -562,6 +575,7 @@ if [[ $TRACES == 1 ]]; then
   install_file "$S/traces/compose.yaml"         /srv/traces/compose.yaml                  0644 root root traces
   install_file "$S/traces/quickwit.yaml"        /srv/traces/quickwit.yaml                 0644 root root traces
   install_file "$S/traces/README.md"            /srv/traces/README.md                     0644 root root traces
+  install_tree "$S/traces/console"              /srv/traces/console                       0644 root root traces-console
   install_file "$S/traces/apply.sh"             /srv/traces/apply.sh                      0755 root root
   # not mounted into the container: apply.sh sends them to Quickwit's API (no tag, no recreate)
   install_tree "$S/traces/indexes"              /srv/traces/indexes                       0644 root root ""
@@ -709,22 +723,24 @@ compose_up() {
     recreate=(--force-recreate); say "  force-recreate: yes (changed in this run:$files)"
   elif [[ -n $docs ]]; then say "  force-recreate: no (only docs changed:$docs)"
   else say "  force-recreate: no (no stack file changed in this run)"; fi
-  run docker compose -f "$dir/compose.yaml" up -d "${recreate[@]}" "${EXTRA_UP[@]}"
+  run docker compose -f "$dir/compose.yaml" up -d "${recreate[@]}" "${EXTRA_UP[@]}" "${UP_SERVICES[@]}"
 }
-# build_hash DIR: sha256 over the stack's build inputs as installed (compose.yaml + every non-doc file under
-# build/, path and content), i.e. what `docker compose build` sees. Docs are skipped so a README change does
-# not rebuild; no build/ tree has ever held one, so existing .build-hash markers stay valid.
+UP_SERVICES=()   # compose_up starts the whole stack unless this names services (the traces stack: two steps)
+# build_hash DIR [SUB]: sha256 over the stack's build inputs as installed (compose.yaml + every non-doc file
+# under SUB, default build/, path and content), i.e. what `docker compose build` sees. Docs are skipped so a
+# README change does not rebuild; no build/ tree has ever held one, so existing .build-hash markers stay valid.
 build_hash() {
-  [[ -d $T$1/build && -f $T$1/compose.yaml ]] || { echo none; return 0; }
-  (cd "$T$1" && find compose.yaml build -type f ! -name '*.md' ! -name '*.example' -print0 | LC_ALL=C sort -z \
+  local sub=${2:-build}
+  [[ -d $T$1/$sub && -f $T$1/compose.yaml ]] || { echo none; return 0; }
+  (cd "$T$1" && find compose.yaml "$sub" -type f ! -name '*.md' ! -name '*.example' -print0 | LC_ALL=C sort -z \
      | xargs -0 sha256sum) | sha256sum | cut -c1-64
 }
-# compose_build_up DIR TAG: compose_up with --build only when the build inputs changed in this run, differ
+# compose_build_up DIR TAG [SUB]: compose_up with --build only when the build inputs changed in this run, differ
 # from the last successful build (DIR/.build-hash), have no marker yet, or --rebuild was given. A plain
 # `up -d --build` gives the image a new ID even when every layer is cached, which recreates the container.
 compose_build_up() {
   local dir=$1 tag=$2 want have="" why=""
-  want=$(build_hash "$dir")
+  want=$(build_hash "$dir" "${3:-build}")
   [[ -r $T$dir/.build-hash ]] && have=$(<"$T$dir/.build-hash")
   if [[ $REBUILD == 1 ]]; then why="--rebuild"
   elif [[ -n ${CHANGED[$tag]:-} ]]; then why="compose.yaml or build/ changed in this run:${CHANGED[$tag]}"
@@ -743,8 +759,10 @@ else
   if [[ $TRACES == 1 ]]; then
     # Before the gateway, so its trace hook finds Quickwit. Never fatal: a trace store that does not come up
     # must not stop the gateway, the UI or anything else from deploying (the hook drops traces meanwhile).
-    step "traces (Quickwit)"; EXTRA_UP=()
+    # Quickwit only here: the console is built and started last (it wants the key provision-keys makes).
+    step "traces (Quickwit)"; EXTRA_UP=(); UP_SERVICES=(quickwit)
     if ! compose_up /srv/traces traces; then warn "traces stack failed to start (docker compose -f /srv/traces/compose.yaml logs)"; fi
+    UP_SERVICES=()
     step "trace indexes (retention $TRACES_RETENTION_DAYS days)"
     if [[ $LIVE == 1 ]]; then
       rc=0
@@ -799,6 +817,29 @@ else
     else
       warn "digest not started: key missing"
     fi
+  fi
+  if [[ $TRACES == 1 ]]; then
+    # The console's own gateway key (key alias traces-console, local models only), copied like the digest's.
+    # Without it the console still starts: only its question box is off.
+    step "traces console key"
+    if [[ -f $T/srv/gateway/keys/traces-console.key ]]; then
+      if [[ -e $T/srv/traces/secrets/traces-console-litellm-key ]]; then
+        say "  keep     /srv/traces/secrets/traces-console-litellm-key (exists)"
+      elif [[ $DRY == 1 ]]; then
+        say "  would copy /srv/gateway/keys/traces-console.key -> /srv/traces/secrets/traces-console-litellm-key (0440 root:$TRACES_CONSOLE_UID)"
+      else
+        mkdir_p /srv/traces/secrets 0750 root "$TRACES_CONSOLE_UID"
+        install -m 0440 "$T/srv/gateway/keys/traces-console.key" "$T/srv/traces/secrets/traces-console-litellm-key"
+        [[ $EUID -eq 0 ]] && chown "root:$TRACES_CONSOLE_UID" "$T/srv/traces/secrets/traces-console-litellm-key"
+        say "  create   /srv/traces/secrets/traces-console-litellm-key (copy of /srv/gateway/keys/traces-console.key)"
+        CHANGED[traces-console]+=" /srv/traces/secrets/traces-console-litellm-key"   # read at start: recreate
+      fi
+    else
+      say "  no /srv/gateway/keys/traces-console.key ('traces-console' is not in HARNESS_KEYS): the console's question box stays off"
+    fi
+    step "traces console"; EXTRA_UP=(); UP_SERVICES=(console)
+    compose_build_up /srv/traces traces-console console
+    UP_SERVICES=()
   fi
 fi
 

@@ -50,6 +50,7 @@ rules:
   - {"key": "TELEMETRY_PORT", "action": "skip", "class": "generic"}
   - {"key": "DIGEST_PORT", "action": "skip", "class": "generic"}
   - {"key": "TRACES_PORT", "action": "skip", "class": "generic"}
+  - {"key": "TRACES_CONSOLE_PORT", "action": "skip", "class": "generic"}
   - {"key": "OAUTH2_PROXY_CLIENT_ID", "action": "skip", "class": "generic"}
   - {"key": "OAUTH2_PROXY_DIGEST_CLIENT_ID", "action": "skip", "class": "generic"}
   - {"key": "OAUTH2_PROXY_TRACES_CLIENT_ID", "action": "skip", "class": "generic"}

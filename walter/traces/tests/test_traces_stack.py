@@ -122,8 +122,10 @@ def test_quickwit_config(rendered):
 
 def test_compose_is_pinned_hardened_and_bound_to_the_tunnel_address(rendered):
     c, wg = rendered["compose.yaml"], example_value("BACKEND_WG_IP")
-    (name, svc), = c["services"].items()
-    assert name == "quickwit"
+    assert set(c["services"]) == {"quickwit", "console"}     # the console: walter/tests/test_deploy.py
+    svc = c["services"]["quickwit"]
+    # the console reads the store through Quickwit's search API only: the data directory is not mounted into it
+    assert not any("traces" in v.split(":")[0] and "secrets" not in v for v in c["services"]["console"]["volumes"])
     assert re.fullmatch(r"quickwit/quickwit:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", svc["image"])
     assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"]
     assert svc["security_opt"] == ["no-new-privileges:true"]

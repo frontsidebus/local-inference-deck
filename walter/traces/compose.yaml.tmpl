@@ -1,11 +1,18 @@
-# /srv/traces/compose.yaml - Walter trace store: single-node Quickwit (${SPARK_TRACES_HOST} via Covenant)
+# /srv/traces/compose.yaml - Walter trace store: single-node Quickwit, and the traces console
+# (${SPARK_TRACES_HOST} via Covenant)
 #
 # Networking: network_mode: host, like telemetry and digest. Quickwit binds ONE address,
 # ${BACKEND_WG_IP} (REST tcp 7280, gRPC tcp 7281, gossip udp 7280); nothing listens on the LAN
 # address or 0.0.0.0. Its REST API has no authentication, so the firewall is the gate: ufw admits
-# tcp 7280 from ${EDGE_WG_IP} on wg0 (edge nginx, which forwards searches only) and from the
-# gateway's docker subnet (spark_traces.py ingest). Processes on Walter itself (Grafana, the index
-# script, an operator's curl) reach it at http://${BACKEND_WG_IP}:7280. 7281 has no rule at all.
+# tcp 7280 from the gateway's docker subnet only (spark_traces.py ingest). The edge cannot reach it.
+# Processes on Walter itself (the console, Grafana, the index script, an operator's curl) reach it
+# at http://${BACKEND_WG_IP}:7280. 7281 has no rule at all.
+#
+# The console (./console, walter/traces/console) is what ${SPARK_TRACES_HOST} shows: a read-only
+# search UI that is the only thing between a browser and Quickwit. It binds
+# ${BACKEND_WG_IP}:3400 (IP_FREEBIND, so it starts before wg0 is up); ufw admits
+# ${EDGE_WG_IP} on wg0 to that port and nobody else. It talks to Quickwit (searches only) and, for
+# the "Ask" box, to the LiteLLM gateway with its own local-models-only key.
 #
 # Data: ${MODELS_DIR}/traces (0700, uid 10002). It holds full prompts and responses: PRIVATE.
 # It is outside /srv and ${MODELS_DIR}/backups, so neither spark-backup nor the offsite copy has it.
@@ -53,3 +60,33 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  console:
+    <<: *hardening
+    build: { context: ./console }
+    image: walter-traces-console:local
+    user: "10003:10003"
+    environment:
+      BIND: ${BACKEND_WG_IP}:3400
+      QUICKWIT_URL: http://${BACKEND_WG_IP}:7280
+      # The "Ask" box: a question in plain language -> a Quickwit query, by a LOCAL model through the
+      # gateway. The key is the console's own (key alias traces-console: the served local aliases,
+      # no frontier route). No key file = the box is off and everything else works.
+      LITELLM_URL: http://${BACKEND_WG_IP}:4000/v1
+      ASK_MODEL: coder-fast
+      LITELLM_KEY_FILE: /run/secrets/traces-console-litellm-key
+      CONSOLE_KEY_ALIAS: traces-console
+    volumes:
+      # the directory, not the file: the stack starts whether or not the key has been created yet
+      - ./secrets:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://${BACKEND_WG_IP}:3400/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
