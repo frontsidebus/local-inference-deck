@@ -70,6 +70,13 @@ LLM_TEMPERATURE = 0.2
 LLM_REPAIR_TEMPERATURE = 0.0
 LLM_SEED = 4242
 LLM_TIMEOUT_S = 300.0       # per call; ~65 tok/s means a full 8k answer takes ~2 min
+# Some served models cannot turn reasoning off (the `coder` model since 2026-12-21). Their
+# reasoning tokens count against max_tokens, so every call asks for the lowest effort and adds
+# a fixed allowance ON TOP of the answer budget; the answer bound (_chunk_max_tokens) is
+# unchanged. A model that does not reason ignores both.
+LLM_REASONING_EFFORT = "low"
+DEFAULT_REASONING_TOKENS = 2048
+REASONING_TOKENS_RANGE = (0, 8192)
 
 TIER_DEFS = {
     "default": (
@@ -112,6 +119,15 @@ def _max_tokens() -> int:
     except ValueError:
         n = DEFAULT_MAX_TOKENS
     lo, hi = MAX_TOKENS_RANGE
+    return max(lo, min(n, hi))
+
+
+def _reasoning_tokens() -> int:
+    try:
+        n = int(os.environ.get("DIGEST_REASONING_TOKENS", str(DEFAULT_REASONING_TOKENS)))
+    except ValueError:
+        n = DEFAULT_REASONING_TOKENS
+    lo, hi = REASONING_TOKENS_RANGE
     return max(lo, min(n, hi))
 
 
@@ -753,10 +769,13 @@ class _LLM:
                 rf = {"type": "json_object"}
             payload = {
                 "model": self.model,
-                "max_tokens": max_tokens,  # always set, sized per call, never unbounded
+                # always set, sized per call, never unbounded: answer bound + reasoning allowance
+                "max_tokens": max_tokens + _reasoning_tokens(),
+                "reasoning_effort": LLM_REASONING_EFFORT,
                 "temperature": temperature,
                 "seed": LLM_SEED,
-                # Qwen thinks by default and can spend the whole budget on reasoning.
+                # Qwen thinks by default and can spend the whole budget on reasoning; this turns
+                # it off there. Models with forced reasoning ignore it (see LLM_REASONING_EFFORT).
                 "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": rf,
                 "messages": messages,
@@ -787,9 +806,11 @@ class _LLM:
             for k in self.usage:
                 self.usage[k] += int(u.get(k) or 0)
             finish = choice.get("finish_reason")
-            log.info("curation %s: call %d mode=%s max_tokens=%d finish=%s usage=%s/%s %.1fs",
-                     self.watch, self.calls, self.mode, max_tokens, finish,
-                     u.get("prompt_tokens"), u.get("completion_tokens"), time.monotonic() - t0)
+            reasoning = (u.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            log.info("curation %s: call %d mode=%s max_tokens=%d+%d finish=%s usage=%s/%s "
+                     "reasoning=%s %.1fs", self.watch, self.calls, self.mode, max_tokens,
+                     _reasoning_tokens(), finish, u.get("prompt_tokens"),
+                     u.get("completion_tokens"), reasoning, time.monotonic() - t0)
             return content, finish
 
 

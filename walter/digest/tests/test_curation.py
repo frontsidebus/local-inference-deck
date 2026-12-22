@@ -162,7 +162,9 @@ def test_request_is_grammar_constrained_low_temperature_seeded(llm_env):
     assert entry["properties"]["id"]["enum"] == ["i1", "i2", "i3"]
     assert b["temperature"] == pipeline.LLM_TEMPERATURE and b["seed"] == pipeline.LLM_SEED
     assert b["chat_template_kwargs"] == {"enable_thinking": False}
-    assert b["max_tokens"] == pipeline._chunk_max_tokens(3, pipeline.DEFAULT_MAX_TOKENS)
+    assert b["reasoning_effort"] == "low"
+    assert b["max_tokens"] == (pipeline._chunk_max_tokens(3, pipeline.DEFAULT_MAX_TOKENS)
+                               + pipeline.DEFAULT_REASONING_TOKENS)
     assert len(out["tiers"][0]["items"]) == 3
     it = out["tiers"][0]["items"][0]
     assert it["link"].startswith("https://e.example/") and it["evidence"] == [it["link"]]
@@ -248,7 +250,8 @@ def test_chunking_merges_batches_and_sizes_max_tokens(llm_env, monkeypatch):
     sizes = [len(ids_in(b)) for b in f.requests]
     assert len(sizes) > 1 and max(sizes) <= limit and sum(sizes) == 50
     for b, n in zip(f.requests, sizes):
-        assert b["max_tokens"] == pipeline._chunk_max_tokens(n, 4096) <= 4096
+        answer = b["max_tokens"] - pipeline.DEFAULT_REASONING_TOKENS
+        assert answer == pipeline._chunk_max_tokens(n, 4096) <= 4096
         assert len(b["messages"][1]["content"]) < pipeline.CHUNK_MAX_CHARS + 6000
     merged = out["tiers"][0]["items"]
     assert len(merged) == 50 and len({i["id"] for i in merged}) == 50
@@ -344,3 +347,11 @@ def test_structured_result_is_rendered_to_markdown(env):  # noqa: F811
     assert "## Tier 1: actively exploited" in md
     assert "**[Bad (title) x](https://e.example/a%20%28b%29)** · SANS_ISC · 2026-10-03 · CVE-2026-0001" in md
     assert "*Next:* Patch." in md
+
+
+def test_reasoning_allowance_is_configurable_and_clamped(monkeypatch):
+    monkeypatch.delenv("DIGEST_REASONING_TOKENS", raising=False)
+    assert pipeline._reasoning_tokens() == pipeline.DEFAULT_REASONING_TOKENS
+    for raw, want in (("0", 0), ("512", 512), ("999999", 8192), ("-5", 0), ("junk", 2048)):
+        monkeypatch.setenv("DIGEST_REASONING_TOKENS", raw)
+        assert pipeline._reasoning_tokens() == want

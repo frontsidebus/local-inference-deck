@@ -146,8 +146,10 @@ One run of a watch (`pipeline.run_watch`):
        watch-level `cutoff`.
 3. **Curate.** No new items: no LLM call; the run says "Nothing new since <cutoff>". Otherwise
    the items go to LiteLLM `${BACKEND_WG_IP}:4000/v1/chat/completions`:
-   - model `DIGEST_MODEL` (`coder`), with the `digest` virtual key, thinking off,
-     `temperature` 0.2 and a fixed `seed`;
+   - model `DIGEST_MODEL` (`coder`), with the `digest` virtual key, `temperature` 0.2 and a
+     fixed `seed`. Thinking is switched off where the model allows it; `coder` cannot switch it
+     off, so every call also sends `reasoning_effort: low` and adds `DIGEST_REASONING_TOKENS`
+     to `max_tokens` on top of the answer budget below;
    - **budget:** at most 150 items per run, picked newest first and round-robin across sources
      (one high-volume feed cannot crowd out the rest). They are sent in batches of at most 40
      items / 16 000 characters, and only as many items per batch as the `max_tokens` ceiling can
@@ -246,6 +248,7 @@ App environment (`compose.yaml`; change it there, then `docker compose up -d`):
 | `LITELLM_URL` | `http://${BACKEND_WG_IP}:4000/v1` | `http://127.0.0.1:4000/v1` | gateway base URL |
 | `DIGEST_MODEL` | `coder` | `coder` | gateway alias used for curation |
 | `DIGEST_MAX_TOKENS` | `8192` | `8192` | ceiling for each curation call's `max_tokens` (clamped to 1024..16384); a lower ceiling means smaller batches |
+| `DIGEST_REASONING_TOKENS` | `2048` | `2048` | added to each call's `max_tokens` for models whose reasoning cannot be turned off (clamped to 0..8192) |
 | `LITELLM_KEY_FILE` | `/run/secrets/digest-litellm-key` | same | key file, read on every call |
 | `STATE_DIR` | `/state` | `state` | run history and watch state |
 | `LOG_LEVEL` | (unset) | `INFO` | Python log level |

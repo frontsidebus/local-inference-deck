@@ -31,6 +31,7 @@ services:
       LITELLM_URL: http://${BACKEND_WG_IP}:4000/v1
       DIGEST_MODEL: coder
       DIGEST_MAX_TOKENS: "8192"     # ceiling for each curation call's max_tokens (clamped to 1024..16384)
+      DIGEST_REASONING_TOKENS: "2048"  # added to max_tokens for forced-reasoning models (0..8192)
       LITELLM_KEY_FILE: /run/secrets/digest-litellm-key
       STATE_DIR: /state
     volumes:
