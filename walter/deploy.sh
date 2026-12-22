@@ -124,6 +124,36 @@ if [[ -n ${HOST_INFERENCE:-} && $HOST_INFERENCE != CHANGEME ]]; then
   fi
 fi
 
+# Optional PAID frontier routes (walter/README.md, "Frontier routes"): on when FRONTIER_GATEWAY is "1". LiteLLM
+# then reads the provider keys from /srv/gateway/frontier.env, a root 0600 file only the operator can make.
+# deploy.sh never creates, changes, prints or removes it: it checks that the three variables are there (grep -q,
+# names only), and a live deploy stops here, before it changes anything, while the file or one of them is missing.
+# The switch costs money, so unlike the other switches only "1" turns it on: any other non-empty value is refused
+# (render.sh would treat "0" or "false" as on).
+if [[ -n ${FRONTIER_GATEWAY:-} && $FRONTIER_GATEWAY != CHANGEME ]]; then
+  [[ $FRONTIER_GATEWAY == 1 ]] \
+    || die 'FRONTIER_GATEWAY must be "1" (on) or empty (off) in site.env: any other non-empty value, "0" included, would turn the paid frontier routes on'
+  [[ ${FRONTIER_MONTHLY_USD:-} =~ ^[0-9]+(\.[0-9]+)?$ && ! ${FRONTIER_MONTHLY_USD} =~ ^[0.]+$ ]] \
+    || die "FRONTIER_GATEWAY is on: FRONTIER_MONTHLY_USD must be a positive number of USD in site.env (the orchestrator key's monthly budget)"
+  fr_env=${DESTDIR:-}/srv/gateway/frontier.env fr_missing=""
+  if [[ -e $fr_env && ! -r $fr_env ]]; then :   # a dry run without root cannot tell
+  elif [[ ! -f $fr_env ]]; then fr_missing="the file does not exist"
+  else
+    for v in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY; do
+      if ! grep -qsE "^$v=.+" "$fr_env" || grep -qsE "^$v=[\"']?(CHANGEME)?[\"']?\$" "$fr_env"; then fr_missing+=" $v"; fi
+    done
+    [[ -z $fr_missing ]] || fr_missing="no value for:$fr_missing"
+    if [[ -n $(find "$fr_env" -maxdepth 0 -perm /077 2>/dev/null) ]]; then
+      warn "/srv/gateway/frontier.env is readable by group or others: chmod 600 it (deploy does not change this file)"
+    fi
+  fi
+  if [[ -n $fr_missing ]]; then
+    hint="FRONTIER_GATEWAY is on but /srv/gateway/frontier.env is not ready ($fr_missing). Create it as root, mode 600, with ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY (walter/README.md, Frontier routes)"
+    [[ $LIVE == 1 ]] && die "$hint"
+    warn "$hint"
+  fi
+fi
+
 T=$DESTDIR   # target root prefix
 USER_HOME=$(getent passwd "$BACKEND_SSH_USER" | cut -d: -f6 || true)
 USER_HOME=${USER_HOME:-/home/$BACKEND_SSH_USER}

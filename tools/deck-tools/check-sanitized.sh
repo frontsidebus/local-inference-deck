@@ -127,6 +127,7 @@ builtin_action() {
   case $1 in
     SPARK_USERS|HARNESS_KEYS) act=skip;;                  # names: whole-word list in .sanitize-words
     *_PORT|*_IF|*_GROUP|*_CLIENT_ID|MODELS_DIR|BACKEND_SSH_USER) act=skip;;  # generic, not identifying
+    GAMING_VPN_CONF|GAMING_VPN_ALLOW_CONF) act=skip;;     # paths of host config files: generic, not identifying
     JUDGE_SSH_ALIASES|JUDGE_INFRA_REPOS|JUDGE_REPO_DIR) act=check;;  # site-identifying judge settings: still checked
     JUDGE_*) act=skip;;                                   # judge policy knobs (modes, model aliases, caps): public values
     ADMIN_SOURCE_IPS) act='split';;                       # space-separated list of addresses

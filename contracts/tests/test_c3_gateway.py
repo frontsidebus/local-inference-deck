@@ -24,6 +24,10 @@ KNOWN_DRIFT = {}   # (client, alias, field) -> reason; empty: the clients agree 
 # Routes that are deliberately outside this contract: no consumer may rely on them. host/qwen4 is the host
 # inference pilot (hypervisor/inference), rendered only when HOST_INFERENCE is set and up only in host mode.
 PILOT_ROUTES = {"host/qwen4"}
+# The opt-in routes to paid provider models (FRONTIER_GATEWAY): every static name under routes.frontier_prefix.
+# The contract promises the prefix only, never a name behind it.
+FRONTIER_PREFIX = GW["routes"]["frontier_prefix"]
+FRONTIER_ROUTES = {m["model_name"] for m in LITELLM["model_list"] if m["model_name"].startswith(FRONTIER_PREFIX)}
 
 
 def test_contract_header():
@@ -40,8 +44,8 @@ def test_aliases_json_is_generated_from_gateway_yaml():
 def test_litellm_routes_are_the_aliases():
     routes = {m["model_name"]: m for m in LITELLM["model_list"]}
     static = {n for n in routes if "*" not in n}
-    assert static == set(ALIASES) | PILOT_ROUTES
-    assert not PILOT_ROUTES & set(ALIASES)
+    assert static == set(ALIASES) | PILOT_ROUTES | FRONTIER_ROUTES
+    assert not PILOT_ROUTES & set(ALIASES) and not FRONTIER_ROUTES & (set(ALIASES) | PILOT_ROUTES)
     assert {n for n in routes if "*" in n} == {GW["routes"]["local"], GW["routes"]["frontier_safety_net"]}
     assert routes["claude-*"]["litellm_params"]["model"] == "openai/coder"
     for name, a in ALIASES.items():
@@ -52,7 +56,34 @@ def test_litellm_routes_are_the_aliases():
         assert info["max_input_tokens"] == a["context_window"], name
         assert info["supports_vision"] is a["vision"], name
     for r in routes.values():
+        if r["model_name"] in FRONTIER_ROUTES:   # a provider's API: LiteLLM translates, nothing is passed through
+            assert "supported_endpoints" not in r["model_info"], r["model_name"]
+            continue
         assert r["model_info"]["supported_endpoints"] == GW["api"]["endpoints"], r["model_name"]
+
+
+def test_frontier_routes_are_optional_paid_and_apart_from_every_other_route():
+    """The frontier routes sit in one @@if FRONTIER_GATEWAY@@ block (off in the example site), leave Walter (no
+    api_base, a provider key of their own) and share no name with an alias, the pilot, local/* or the claude-*
+    safety net, which keeps answering plain Claude names with coder."""
+    assert GW["contract_version"] == "1.2" and FRONTIER_PREFIX == "frontier/" and FRONTIER_ROUTES
+    assert load_json(CONTRACTS / "aliases.json")["frontier_prefix"] == FRONTIER_PREFIX
+    text = (REPO / "walter/gateway/litellm.yaml.tmpl").read_text()
+    blocks = re.findall(r"@@if ([A-Z_]+)@@(.*?)@@endif@@", text, re.S)
+    (body,) = [b for k, b in blocks if k == "FRONTIER_GATEWAY"]
+    assert example_value("FRONTIER_GATEWAY") == "", "off in the example site"
+    assert set(re.findall(r"model_name: (\S+)", body)) == FRONTIER_ROUTES
+    assert text.count("model_name: " + FRONTIER_PREFIX) == len(FRONTIER_ROUTES), "none outside the block"
+    routes = {m["model_name"]: m for m in LITELLM["model_list"]}
+    local_keys = {routes["coder"]["litellm_params"]["api_key"], routes["host/qwen4"]["litellm_params"]["api_key"]}
+    for name in FRONTIER_ROUTES:
+        p = routes[name]["litellm_params"]
+        assert "api_base" not in p and p["api_key"] not in local_keys, name
+        assert p["model"].split("/", 1)[1] == name[len(FRONTIER_PREFIX):], name
+        assert "*" not in name and not name.startswith(("claude-", "local/", GW["routes"]["lab_prefix"])), name
+        for pattern in (GW["routes"]["local"], GW["routes"]["frontier_safety_net"]):
+            assert not re.fullmatch(pattern.replace("*", ".*"), name), (name, pattern)
+    assert routes["claude-*"]["litellm_params"]["model"] == "openai/coder"
 
 
 def test_pilot_routes_are_optional_and_leave_walters_llama_swap():
@@ -62,7 +93,7 @@ def test_pilot_routes_are_optional_and_leave_walters_llama_swap():
     routes = {m["model_name"]: m for m in LITELLM["model_list"]}
     walter = routes["coder"]["litellm_params"]["api_base"]
     for name in PILOT_ROUTES:
-        block = re.search(r"@@if ([A-Z_]+)@@(.*?)@@endif@@", text, re.S)
+        block = re.search(r"@@if (HOST_INFERENCE)@@(.*?)@@endif@@", text, re.S)
         assert block and f"model_name: {name}\n" in block[2], name
         assert example_value(block[1]) == "", "off in the example site"
         p = routes[name]["litellm_params"]

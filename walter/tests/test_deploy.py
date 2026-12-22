@@ -482,3 +482,83 @@ def test_provision_keys_env_change_recreates_webui():
     up = text.index("compose_up /srv/webui webui webui-theme")
     before = text.index("webui_env_before=$(sha256sum /srv/webui/.env")
     assert before < pk < mark < up
+
+
+# ---- deploy.sh: the opt-in frontier routes (FRONTIER_GATEWAY) -------------------------------------
+
+FRONTIER_VARS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
+
+
+def _frontier_env(root, lines):
+    f = root / "srv/gateway/frontier.env"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(lines)
+    f.chmod(0o600)
+    return f
+
+
+def test_frontier_off_installs_no_route_and_needs_no_key_file(tmp_path):
+    root = tmp_path / "root"
+    out = deploy(root, write_env(tmp_path))
+    assert "frontier" not in (root / "srv/gateway/litellm.yaml").read_text()
+    assert "env_file" not in (root / "srv/gateway/compose.yaml").read_text()
+    assert not (root / "srv/gateway/frontier.env").exists() and "frontier.env" not in out
+    assert "orchestrator key: FRONTIER_GATEWAY is off" in out
+
+
+def test_frontier_on_checks_the_key_file_and_never_touches_or_prints_it(tmp_path):
+    root = tmp_path / "root"
+    env = write_env(tmp_path, FRONTIER_GATEWAY="1")
+    # no file: a destdir or dry run warns (a live deploy dies at the same place, before any change)
+    out = deploy(root, env)
+    assert "FRONTIER_GATEWAY is on but /srv/gateway/frontier.env is not ready (the file does not exist)" in out
+    assert not (root / "srv/gateway/frontier.env").exists(), "deploy never creates it"
+    # one variable missing, one still a placeholder: both are named, by name only
+    secret = "sk-" + "t" * 30          # a fake value: it must never appear in the output
+    f = _frontier_env(root, f"ANTHROPIC_API_KEY={secret}\nGEMINI_API_KEY=CHANGEME\n")
+    out = deploy(root, env)
+    assert "not ready (no value for: OPENAI_API_KEY GEMINI_API_KEY)" in out and secret not in out
+    # complete: no warning, the routes and the env_file are installed, the file is exactly as the operator left it
+    text = "".join(f"{v}={secret}-{v}\n" for v in FRONTIER_VARS)
+    f = _frontier_env(root, text)
+    before = (f.stat().st_mtime_ns, f.stat().st_mode)
+    out = deploy(root, env)
+    assert "frontier.env is not ready" not in out and secret not in out
+    assert (f.read_text(), f.stat().st_mtime_ns, f.stat().st_mode) == (text, *before)
+    assert "model_name: frontier/claude-opus-5-6" in (root / "srv/gateway/litellm.yaml").read_text()
+    assert "- ./frontier.env" in (root / "srv/gateway/compose.yaml").read_text()
+    assert "would create harness key orchestrator" in out
+    assert "soft budget $50, then local coder; hard limit $100 / 30d" in out
+    for p in (root / "srv").rglob("*"):                      # the provider keys are copied nowhere
+        if p.is_file() and p != f:
+            assert secret not in p.read_text(errors="replace"), p
+    # loose permissions are reported, not changed
+    f.chmod(0o644)
+    assert "frontier.env is readable by group or others" in deploy(root, env)
+    assert f.stat().st_mode & 0o777 == 0o644
+    # switching off again: the routes go, the operator's file stays
+    deploy(root, write_env(tmp_path))
+    assert "frontier" not in (root / "srv/gateway/litellm.yaml").read_text() and f.read_text() == text
+
+
+@pytest.mark.parametrize("value", ["0", "false", "yes"])
+def test_frontier_switch_accepts_only_1(tmp_path, value):
+    """render.sh keeps an @@if block for ANY non-empty value: a "0" meant as off would turn the paid routes on."""
+    root = tmp_path / "root"
+    out = deploy(root, write_env(tmp_path, FRONTIER_GATEWAY=value), check=False)
+    assert 'FRONTIER_GATEWAY must be "1" (on) or empty (off)' in out
+    assert not (root / "srv").exists(), "refused before anything was installed"
+
+
+@pytest.mark.parametrize("usd", ["", "0", "0.0", "-1", "fifty"])
+def test_frontier_on_needs_a_positive_budget(tmp_path, usd):
+    root = tmp_path / "root"
+    out = deploy(root, write_env(tmp_path, FRONTIER_GATEWAY="1", FRONTIER_MONTHLY_USD=usd), check=False)
+    assert "FRONTIER_MONTHLY_USD must be a positive number" in out and not (root / "srv").exists()
+
+
+def test_frontier_live_deploy_stops_while_the_key_file_is_missing():
+    """The destdir runs above only warn; the live path dies with the same hint, before the render step."""
+    text = (REPO / "walter/deploy.sh").read_text()
+    block = text[text.index("if [[ -n ${FRONTIER_GATEWAY:-}"):text.index("T=$DESTDIR")]
+    assert '[[ $LIVE == 1 ]] && die "$hint"' in block and text.index("T=$DESTDIR") < text.index('step "render templates"')

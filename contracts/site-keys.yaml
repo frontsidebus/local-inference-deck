@@ -62,6 +62,8 @@ keys:
   - {"name": "HARNESS_KEYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": true, "default": "\"claude-code codex hermes opencode open-webui\"", "sanitize": "names"}
   - {"name": "LAB_KEY_ALIASES", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "HOST_INFERENCE", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
+  - {"name": "FRONTIER_GATEWAY", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check", "note": "only \"1\" turns it on: walter/deploy.sh refuses any other non-empty value"}
+  - {"name": "FRONTIER_MONTHLY_USD", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "50", "sanitize": "check", "note": "USD; required only while FRONTIER_GATEWAY is on"}
   - {"name": "LAB_WEBUI", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_SANDBOX", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "TELEMETRY_GROUP", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": true, "default": "telemetry-viewers", "sanitize": "generic"}
@@ -100,8 +102,8 @@ keys:
   - {"name": "GAMING_SUBNET", "active": false, "owner": "hypervisor", "consumers": ["hypervisor", "judge"], "required": false, "default": "192.168.150", "sanitize": "check"}
   - {"name": "GAMING_VMS_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/vms", "sanitize": "check"}
   - {"name": "GAMING_DATA_DISK", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/dev/disk/by-id/nvme-MODEL_SERIAL", "sanitize": "check"}
-  - {"name": "GAMING_VPN_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit.conf", "sanitize": "check"}
-  - {"name": "GAMING_VPN_ALLOW_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit-allow.conf", "sanitize": "check"}
+  - {"name": "GAMING_VPN_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit.conf", "sanitize": "generic"}
+  - {"name": "GAMING_VPN_ALLOW_CONF", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/etc/wireguard/gaming-exit-allow.conf", "sanitize": "generic"}
   - {"name": "INFERENCE_MODELS_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/inference", "sanitize": "check"}
   - {"name": "INTERP_DIR", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "/data/interp", "sanitize": "check"}
   - {"name": "JUDGE_MODE", "active": true, "owner": "judge", "consumers": ["judge"], "required": false, "default": "frontier", "sanitize": "judge-knob"}

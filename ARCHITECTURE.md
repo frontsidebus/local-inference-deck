@@ -384,7 +384,7 @@ What leaves the house for the frontier judge is decided per path (`secret`, `scr
 - `nvidia-smi` shows the links at Gen1 when idle; they rise to Gen4 under load (power saving, not a fault).
 
 **LiteLLM**
-- In LiteLLM 1.103.x, `openai/` deployments route `/v1/messages` through the Responses adapter, which drops llama-server's reasoning. Every alias therefore sets `model_info.supported_endpoints: ["/v1/chat/completions","/v1/responses","/v1/messages"]`, so Messages pass straight through to llama-server. Keep this on new aliases.
+- In LiteLLM 1.103.x, `openai/` deployments route `/v1/messages` through the Responses adapter, which drops llama-server's reasoning. Every alias therefore sets `model_info.supported_endpoints: ["/v1/chat/completions","/v1/responses","/v1/messages"]`, so Messages pass straight through to llama-server. Keep this on new aliases. The optional `frontier/` routes (paid provider models, `FRONTIER_GATEWAY`, [walter/README.md](walter/README.md#frontier-routes-optional)) are the exception: they must not set it, because those providers need LiteLLM's translation.
 - Reasoning is not returned as Anthropic `thinking` blocks on the translated paths, and the `/v1/responses` reasoning summary is empty.
 - `count_tokens` is estimated by LiteLLM and undercounts; it also logs a harmless 404 ERROR.
 - Settings: `drop_params: true`, 900 s timeouts, `num_retries: 0`.

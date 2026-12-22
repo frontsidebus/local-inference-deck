@@ -50,6 +50,22 @@ The kill switch: while keys/lab-sandbox.disabled exists, the sandbox key is trea
 whatever LAB_SANDBOX says. spark-sandbox-key.py (walter/sandbox-key) writes and removes that
 marker from a flag in AWS and then runs this script with --sync-only.
 
+Orchestrator key (FRONTIER_GATEWAY="1" in site.env): a key, orchestrator, and the ONLY key whose
+allow-list holds the paid frontier/ routes of litellm.yaml (FRONTIER_ROUTES below), next to
+everything an agent key has. It carries two budgets, both sent at creation and brought back to
+the site.env value on every run, like `models`:
+  - the soft budget, metadata.frontier_budget_usd = FRONTIER_MONTHLY_USD (USD). spark_hooks.py
+    reads it: once the key's spend reaches it, the key's frontier/ requests are answered by
+    local coder (the frontier breaker) and nothing is refused.
+  - the hard backstop, LiteLLM's key budget: max_budget = 2 x FRONTIER_MONTHLY_USD with
+    budget_duration "30d" (LiteLLM's reset job zeroes the spend every window). The key's spend
+    only grows through frontier calls, and those stop at the soft budget, so the hard limit is
+    reached only if the hook fails. LiteLLM then refuses EVERY request of the key, local ones
+    included, until the window resets: the intended last resort.
+Its secret is written to keys/orchestrator.key like every other key. Turning FRONTIER_GATEWAY off
+takes the frontier/ names and metadata.frontier_budget_usd off the key on the next run (the
+routes are gone from litellm.yaml too); the key and its LiteLLM budget stay.
+
 Never prints a key. The master key is read from /srv/gateway/.env.
 
 Usage: provision-keys.py [--dry-run] [--sync-only] [--root DESTDIR]
@@ -89,11 +105,18 @@ HOST_INFERENCE = True
 # @@else@@
 HOST_INFERENCE = False
 # @@endif@@
+# @@if FRONTIER_GATEWAY@@
+FRONTIER_GATEWAY = True
+FRONTIER_MONTHLY_USD = "${FRONTIER_MONTHLY_USD}"
+# @@else@@
+FRONTIER_GATEWAY = False
+FRONTIER_MONTHLY_USD = ""
+# @@endif@@
 LIMITS = {"rpm_limit": 60, "max_parallel_requests": 4}
 
 # --- model allow-lists per key class ---------------------------------------------------------
-# SERVED = every static model_name in litellm.yaml but the pilot's host/ route (walter/gateway/tests checks
-# they match).
+# SERVED = every static model_name in litellm.yaml but the pilot's host/ route and the paid frontier/ routes
+# (walter/gateway/tests checks they match).
 # Adding an alias to litellm.yaml means adding it here too, or no key can call it.
 SERVED = ["coder", "coder-fast", "big", "flash", "vision", "hermes"]
 # Wildcards in a KEY's `models` are matched by open-source LiteLLM (checked in the pinned v1.103.1
@@ -112,6 +135,22 @@ LAB_GROUP = "lab"              # access group of the future static lab/<name> en
 # only where a wildcard route asks its backend), so with host/* the route was callable but never listed.
 HOST_ROUTES = ["host/qwen4"] if HOST_INFERENCE else []
 LAB_WILDCARD = "local/lab-*"   # the llama-swap lab models (same wildcard matching as local/*)
+# The PAID provider routes (FRONTIER_GATEWAY in site.env; the frontier block of litellm.yaml, same names: the
+# tests check they match). Exact names for the same /v1/models reason as host/qwen4, and so that a new route
+# in litellm.yaml is never reachable before it is listed here. They go into ONE class, orchestrator, and no
+# other: every request to them costs money.
+FRONTIER_PREFIX = "frontier/"
+FRONTIER_MODELS = ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5", "gpt-6.3-astra", "gpt-6-luna",
+                   "gemini-4-carbon", "gemini-helium"]
+FRONTIER_ROUTES = [FRONTIER_PREFIX + m for m in FRONTIER_MODELS] if FRONTIER_GATEWAY else []
+BUDGET_DURATION = "30d"        # LiteLLM key field budget_duration: the spend counter resets every 30 days
+# The orchestrator key's soft budget lives in its metadata under this name (spark_hooks.py FRONTIER_BUDGET_META:
+# the tests check the two agree); at that spend the hook answers frontier/ requests with local coder.
+FRONTIER_BUDGET_META = "frontier_budget_usd"
+# LiteLLM's own key budget (max_budget) is the hard backstop at this multiple of the soft budget. Spend only
+# grows through frontier calls, and those stop at the soft budget, so the hard limit is reached only if the hook
+# fails; then LiteLLM blocks the key (every request, local ones too), which is the intended last resort.
+HARD_BUDGET_FACTOR = 2
 KEY_CLASSES = {
     # coding harnesses: claude-code, codex, opencode, hermes (also the judge's and the evals' key)
     "agent": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
@@ -125,12 +164,16 @@ KEY_CLASSES = {
     "open-webui-lab": [LAB_WILDCARD, LAB_GROUP],
     # the sandboxed eval harness (LAB_SANDBOX): lab models only, and the one key that keeps tools
     "lab-sandbox": [LAB_WILDCARD, LAB_GROUP],
+    # the orchestrator (FRONTIER_GATEWAY): the frontier routes and what an agent has; the only class with them
+    "orchestrator": FRONTIER_ROUTES + SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
 }
 HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
                  "open-webui-lab": "open-webui-lab",
-                 "lab-sandbox": "lab-sandbox"}         # every other harness: agent
+                 "lab-sandbox": "lab-sandbox",
+                 "orchestrator": "orchestrator"}       # every other harness: agent
 WEBUI_LAB_ALIAS = "open-webui-lab"
 SANDBOX_ALIAS = "lab-sandbox"
+ORCHESTRATOR_ALIAS = "orchestrator"
 
 args = sys.argv[1:]
 DRY = "--dry-run" in args
@@ -143,7 +186,7 @@ SANDBOX_MARKER = KEY_DIR + "/" + SANDBOX_ALIAS + ".disabled"
 SANDBOX_KILLED = os.path.exists(SANDBOX_MARKER)
 SANDBOX_ON = LAB_SANDBOX and not SANDBOX_KILLED
 # Keys that exist only while their switch is on. Always synced, so switching one off clears its flags.
-OPTIONAL_KEYS = {WEBUI_LAB_ALIAS: LAB_WEBUI, SANDBOX_ALIAS: SANDBOX_ON}
+OPTIONAL_KEYS = {WEBUI_LAB_ALIAS: LAB_WEBUI, SANDBOX_ALIAS: SANDBOX_ON, ORCHESTRATOR_ALIAS: FRONTIER_GATEWAY}
 WEBUI_ENV = ROOT + "/srv/webui/.env"
 HERMES_GW_KEY = ROOT + "/srv/webui/hermes-gateway.key"
 LLAMA_SWAP_CONFIG = ROOT + "/etc/llama-swap/config.yaml"
@@ -257,12 +300,82 @@ def desired_tools(name, kind):
     return kind == "harness" and name == SANDBOX_ALIAS and SANDBOX_ON
 
 
+def monthly_budget():
+    """FRONTIER_MONTHLY_USD as a positive number of USD; exits when the switch is on and it is not one."""
+    try:
+        usd = float(FRONTIER_MONTHLY_USD)
+    except ValueError:
+        usd = 0.0
+    if not 0 < usd < float("inf"):
+        sys.exit("provision-keys: FRONTIER_MONTHLY_USD must be a positive number of USD (site.env); got %r"
+                 % FRONTIER_MONTHLY_USD)
+    return usd
+
+
+def desired_soft_budget(name, kind):
+    """metadata.frontier_budget_usd a managed key should have (USD), or None for "the field is absent": only
+    the orchestrator key has it, while FRONTIER_GATEWAY is on."""
+    if kind == "harness" and name == ORCHESTRATOR_ALIAS and FRONTIER_GATEWAY:
+        return monthly_budget()
+    return None
+
+
+def desired_budget(name, kind):
+    """{max_budget, budget_duration} a managed key should have, or None when this script does not manage its
+    budget: only the orchestrator key has one, while FRONTIER_GATEWAY is on. max_budget is the hard backstop
+    (HARD_BUDGET_FACTOR x the soft budget), not the monthly budget itself."""
+    soft = desired_soft_budget(name, kind)
+    if soft is not None:
+        return {"max_budget": HARD_BUDGET_FACTOR * soft, "budget_duration": BUDGET_DURATION}
+    return None
+
+
+def soft_budget_differs(meta, want):
+    """True when the key's metadata.frontier_budget_usd is not `want` (None: the field must be absent)."""
+    if want is None:
+        return FRONTIER_BUDGET_META in meta
+    cur = meta.get(FRONTIER_BUDGET_META)
+    if isinstance(cur, bool) or not isinstance(cur, (int, float)):
+        return True
+    return float(cur) != want
+
+
+def budget_differs(cur, want):
+    try:
+        same_usd = cur.get("max_budget") is not None and float(cur["max_budget"]) == want["max_budget"]
+    except (TypeError, ValueError):
+        same_usd = False
+    return not same_usd or cur.get("budget_duration") != want["budget_duration"]
+
+
+def fmt_usd(usd):
+    try:
+        return "$" + ("%f" % float(usd)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "none"
+
+
+def fmt_budget(b):
+    if not b or b.get("max_budget") is None:
+        return "none"
+    return "%s / %s" % (fmt_usd(b["max_budget"]), b.get("budget_duration") or "never reset")
+
+
+def fmt_budgets(name, kind):
+    """The orchestrator key's two budgets for the log, or "" for every other key."""
+    budget = desired_budget(name, kind)
+    if not budget:
+        return ""
+    return "soft budget %s, then local coder; hard limit %s" % (fmt_usd(desired_soft_budget(name, kind)),
+                                                                fmt_budget(budget))
+
+
 def creatable(name):
     return OPTIONAL_KEYS.get(name, True)
 
 
 def managed_names():
-    """(name, kind) of every managed key. The OPTIONAL_KEYS (open-webui-lab, lab-sandbox) are always
+    """(name, kind) of every managed key. The OPTIONAL_KEYS (open-webui-lab, lab-sandbox, orchestrator) are always
     synced (so turning a switch off clears the key's flags) but only created while their switch is on."""
     names = [(n, "harness") for n in HARNESS_KEYS if n not in OPTIONAL_KEYS]
     users = [(n, "user") for n in SPARK_USERS]
@@ -309,7 +422,10 @@ def plan_update(name, kind, cur):
     """Body for POST /key/update (without `key`), or None when cur already matches.
 
     cur is the LiteLLM key object (models, metadata). metadata is sent whole (merged), so
-    the update never drops other fields; a lab flag that must go is set to false.
+    the update never drops other fields; a lab flag that must go is set to false. The orchestrator
+    key's hard budget (max_budget, budget_duration) is sent whenever either differs, and its soft
+    budget (metadata.frontier_budget_usd) is set in that same metadata; with FRONTIER_GATEWAY off
+    the field is left out of the metadata that is sent, which removes it.
     """
     models, lab = desired(name, kind)
     body = {}
@@ -317,12 +433,22 @@ def plan_update(name, kind, cur):
         body["models"] = models
     meta = cur.get("metadata") if isinstance(cur.get("metadata"), dict) else {}
     tools = desired_tools(name, kind)
-    if is_lab(meta) != lab or has_tools(meta) != tools:
+    # the soft budget: only ever on (or taken off) a key under the orchestrator alias
+    soft = desired_soft_budget(name, kind)
+    soft_changes = kind == "harness" and name == ORCHESTRATOR_ALIAS and soft_budget_differs(meta, soft)
+    if is_lab(meta) != lab or has_tools(meta) != tools or soft_changes:
         new_meta = dict(meta)
         new_meta["lab"] = lab
         if tools or "lab_tools" in meta:      # only the sandbox key ever carries the field
             new_meta["lab_tools"] = tools
+        if soft_changes:
+            new_meta.pop(FRONTIER_BUDGET_META, None)
+            if soft is not None:
+                new_meta[FRONTIER_BUDGET_META] = soft
         body["metadata"] = new_meta
+    budget = desired_budget(name, kind)
+    if budget and budget_differs(cur, budget):
+        body.update(budget)
     return body or None
 
 
@@ -337,6 +463,12 @@ def describe(name, cur, body):
     tools_new = has_tools(body["metadata"]) if body and "metadata" in body else tools_old
     if tools_old != tools_new:
         lab += "; lab_tools %s -> %s" % (str(tools_old).lower(), str(tools_new).lower())
+    if body and "metadata" in body:
+        soft_old, soft_new = meta.get(FRONTIER_BUDGET_META), body["metadata"].get(FRONTIER_BUDGET_META)
+        if soft_old != soft_new:
+            lab += "; soft budget %s -> %s" % (fmt_usd(soft_old), fmt_usd(soft_new))
+    if body and "max_budget" in body:
+        lab += "; hard limit %s -> %s" % (fmt_budget(cur), fmt_budget(body))
     return "%s: %s -> %s%s" % (name, fmt_models(old), fmt_models(new), lab)
 
 
@@ -376,14 +508,23 @@ def raises_lab_flags(body):
     return meta.get("lab") is True or meta.get("lab_tools") is True
 
 
+def grants_frontier(body):
+    """An update that puts a paid frontier route on a key. The orchestrator alias gets that only when its key
+    file is on this host, like the sandbox key's flags: a key someone else made under the reserved alias is
+    never given the paid routes (taking them off, when FRONTIER_GATEWAY goes off, still reaches every key)."""
+    return any(isinstance(m, str) and m.startswith(FRONTIER_PREFIX) for m in (body or {}).get("models") or [])
+
+
 def sync_models(names, master):
     """Bring every managed alias to its class's allow-list. master None -> targets only."""
     if master is None:
         for n, kind in names:
             models, lab = desired(n, kind)
-            log("would set %s (%s): models %s%s%s (live keys not read)"
+            budgets = fmt_budgets(n, kind)
+            log("would set %s (%s): models %s%s%s%s (live keys not read)"
                 % (n, key_class(n, kind), fmt_models(models), "; lab true" if lab else "",
-                   "; lab_tools true" if desired_tools(n, kind) else ""))
+                   "; lab_tools true" if desired_tools(n, kind) else "",
+                   "; " + budgets if budgets else ""))
         return
     try:
         keys = list_keys(master)
@@ -403,6 +544,10 @@ def sync_models(names, master):
             if n == SANDBOX_ALIAS and raises_lab_flags(body) and not owns_key(n, cur):
                 log("WARN    %s: a key with this alias is not the one in keys/%s.key; NOT given lab or "
                     "lab_tools. Delete or rename that key in LiteLLM, then re-run" % (n, n))
+                continue
+            if n == ORCHESTRATOR_ALIAS and grants_frontier(body) and not owns_key(n, cur):
+                log("WARN    %s: a key with this alias is not the one in keys/%s.key; NOT given the frontier "
+                    "routes. Delete or rename that key in LiteLLM, then re-run" % (n, n))
                 continue
             changed += 1
             if DRY:
@@ -456,6 +601,9 @@ def main():
         "off" if not LAB_SANDBOX else
         "on, but the key is DISABLED by the kill switch (keys/%s.disabled)" % SANDBOX_ALIAS if SANDBOX_KILLED else
         "ON (lab models with function tools)"))
+    log("orchestrator key: FRONTIER_GATEWAY is %s" % (
+        "off" if not FRONTIER_GATEWAY else
+        "ON (paid frontier/ routes; %s)" % fmt_budgets(ORCHESTRATOR_ALIAS, "harness")))
     if SYNC_ONLY:
         if DRY:
             master = dry_master()
@@ -478,8 +626,10 @@ def main():
     if DRY:
         for n, k in todo:
             models, lab = desired(n, k)
-            log("would create %s key %s (rpm 60, 4 parallel, models %s%s%s) unless the alias exists"
-                % (k, n, fmt_models(models), ", lab" if lab else "", ", lab_tools" if desired_tools(n, k) else ""))
+            budgets = fmt_budgets(n, k)
+            log("would create %s key %s (rpm 60, 4 parallel, models %s%s%s%s) unless the alias exists"
+                % (k, n, fmt_models(models), ", lab" if lab else "", ", lab_tools" if desired_tools(n, k) else "",
+                   ", " + budgets if budgets else ""))
     elif names:
         master = env_get(GW_ENV, "LITELLM_MASTER_KEY")
         if not master or master == "CHANGEME":
@@ -499,7 +649,11 @@ def main():
             meta = {"kind": kind, "created_by": "provision-keys", "lab": lab}
             if desired_tools(n, kind):
                 meta["lab_tools"] = True
-            res = api("POST", "/key/generate", master, dict(LIMITS, key_alias=n, models=models, metadata=meta))
+            if desired_soft_budget(n, kind) is not None:     # the orchestrator key: its soft budget, for the hook
+                meta[FRONTIER_BUDGET_META] = desired_soft_budget(n, kind)
+            body = dict(LIMITS, key_alias=n, models=models, metadata=meta)
+            body.update(desired_budget(n, kind) or {})       # and its hard backstop: max_budget, budget_duration
+            res = api("POST", "/key/generate", master, body)
             key = res.get("key", "")
             if not key:
                 sys.exit("provision-keys: no key returned for " + n)

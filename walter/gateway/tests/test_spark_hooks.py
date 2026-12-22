@@ -518,3 +518,341 @@ def test_sandbox_key_tool_fields_without_tools_are_dropped(caplog):
 def test_normalization_helper_is_not_shadowed():
     """The file has one _tool_name, the one normalization uses for tool announcements."""
     assert HOOK.read_text().count("def _tool_name(") == 1
+
+
+# --- frontier routes: a provider's model gets none of the llama-server treatment ---------------
+
+FRONTIER = ["frontier/claude-fable-5-2", "frontier/claude-opus-5-6", "frontier/claude-haiku-5-5",
+            "frontier/gpt-6.3-astra", "frontier/gpt-6-luna", "frontier/gemini-4-carbon", "frontier/gemini-helium"]
+
+
+def _frontier_request(model, call_type):
+    tools = [{"type": "function", "function": {"name": "run", "parameters": {"type": "object"}}},
+             {"type": "web_search_20250305", "name": "web_search"}]
+    if call_type in ("responses", "aresponses"):
+        return {"model": model, "tools": tools, "reasoning": {"effort": "high"},
+                "input": [{"role": "user", "content": "q"}, {"role": "developer", "content": "late"},
+                          {"role": "user", "content": "again"}]}
+    return {"model": model, "tools": tools, "tool_choice": "auto", "parallel_tool_calls": True,
+            "reasoning_effort": "high", "max_tokens": 100000, "extra_body": {"thinking": {"type": "adaptive"}},
+            "messages": [{"role": "system", "content": "lead"}, {"role": "user", "content": "q"},
+                         {"role": "assistant", "content": "a"}, {"role": "system", "content": "late"},
+                         {"role": "user", "content": "again"}]}
+
+
+@pytest.mark.parametrize("call_type", ["acompletion", "completion", "anthropic_messages", "responses", "aresponses"])
+@pytest.mark.parametrize("model", FRONTIER)
+def test_frontier_requests_pass_through_untouched(model, call_type):
+    """No mid-conversation system rewrite, no clamp to a local output limit, no tool handling."""
+    import copy
+    sent = _frontier_request(model, call_type)
+    got = run_hook(copy.deepcopy(sent), call_type)
+    assert got == sent
+    local = run_hook(dict(copy.deepcopy(sent), model="coder"), call_type)     # the same request to a local alias
+    assert local != dict(sent, model="coder")
+
+
+@pytest.mark.parametrize("call_type,field", [("acompletion", "max_tokens"), ("anthropic_messages", "max_tokens"),
+                                             ("responses", "max_output_tokens")])
+def test_frontier_requests_get_no_output_default_or_clamp(call_type, field):
+    body = {"input": "hi"} if call_type == "responses" else {"messages": [{"role": "user", "content": "hi"}]}
+    d = run_hook(dict(body, model="frontier/claude-opus-5-6"), call_type)
+    assert "max_tokens" not in d and "max_output_tokens" not in d and "max_completion_tokens" not in d
+    d = run_hook(dict(body, model="frontier/gpt-6.3-astra", **{field: 128000}), call_type)
+    assert d[field] == 128000                      # above every local limit, and left alone
+
+
+def test_frontier_names_do_not_break_the_helpers():
+    for m in FRONTIER:
+        assert H.is_frontier_model(m) and not H.is_lab_model(m)
+        assert H.model_max_output(m) == H.FALLBACK_MAX_OUTPUT       # unknown to the local table: no exception
+        assert H.resolve_model(m) == m
+    assert not H.is_frontier_model(None) and not H.is_frontier_model(["frontier/x"])
+    # only the exact prefix LiteLLM would route: other spellings, and the claude-* safety net, stay local
+    for m in ("Frontier/claude-opus-5-6", " frontier/claude-opus-5-6", "local/frontier/x", "frontier",
+              "claude-opus-5-6", "claude-fable-5-2", "coder"):
+        assert not H.is_frontier_model(m), m
+        d = run_hook({"model": m, "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+        assert d["max_tokens"] == 16384, m
+    d = run_hook({"model": "claude-opus-5-6", "max_tokens": 128000,
+                  "messages": [{"role": "user", "content": "hi"}]}, "anthropic_messages")
+    assert d["max_tokens"] == H.MODEL_MAX_OUTPUT["coder"]            # plain Claude name -> coder, clamped as before
+
+
+def test_frontier_requests_still_lose_client_fallbacks():
+    """The one thing removed from a frontier request: a client-named fallback, which the router would call
+    without this hook (so it could name a lab model)."""
+    d = run_hook({"model": "frontier/gemini-helium", "fallbacks": ["lab/x"], "context_window_fallbacks": [{"a": ["b"]}],
+                  "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d == {"model": "frontier/gemini-helium", "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.parametrize("model", ["frontier/lab-x", "frontier/lab/x", "frontier/local/lab-x"])
+def test_a_frontier_prefix_never_gets_around_the_lab_rules(model):
+    class K:
+        metadata = {}
+        key_alias = "alice"
+    req = {"model": model, "tools": [{"type": "function", "function": {"name": "run"}}],
+           "messages": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(Exception) as e:                      # no lab key: refused, as without the prefix
+        asyncio.run(H.proxy_handler_instance.async_pre_call_hook(K(), None, dict(req), "acompletion"))
+    assert e.value.status_code == 403
+    K.metadata = {"lab": True}                               # a lab key: the tool strip still runs
+    d = asyncio.run(H.proxy_handler_instance.async_pre_call_hook(K(), None, dict(req), "acompletion"))
+    assert "tools" not in d and d["max_tokens"] == 16384
+
+
+# --- frontier breaker: over the soft budget, or blind on cost -> local coder, never a refusal -------
+
+PROMPT = "the prompt text that must never be logged"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_frontier_state():
+    H.frontier_state.reset()
+    yield
+    H.frontier_state.reset()
+
+
+class _Key:
+    def __init__(self, spend=0.0, budget=50.0, alias="orchestrator", **meta):
+        self.spend, self.key_alias = spend, alias
+        self.metadata = dict(meta) if budget is _Key else dict(meta, frontier_budget_usd=budget)
+
+
+def _ungoverned(spend=1e9, alias="master"):
+    return _Key(spend, _Key, alias)          # no frontier_budget_usd in the metadata
+
+
+def hook_as(key, data, call_type):
+    return asyncio.run(H.proxy_handler_instance.async_pre_call_hook(key, None, data, call_type))
+
+
+def _logged(caplog):
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+
+def _success(model, tokens=120, cost=0.0, where="metadata", usage="openai"):
+    """What LiteLLM hands async_log_success_event for one completed request."""
+    kwargs = {"model": model.split("/", 1)[-1], "response_cost": cost,
+              "litellm_params": {where: {"model_group": model, "user_api_key_alias": "orchestrator"}},
+              "messages": [{"role": "user", "content": PROMPT}]}
+    if usage == "openai":
+        resp = {"usage": {"prompt_tokens": tokens - tokens // 2, "completion_tokens": tokens // 2,
+                          "total_tokens": tokens}, "choices": [{"message": {"content": PROMPT}}]}
+    elif usage == "anthropic":
+        resp = types.SimpleNamespace(usage=types.SimpleNamespace(input_tokens=tokens, output_tokens=0), content=PROMPT)
+    else:
+        resp = None
+        kwargs["standard_logging_object"] = {"total_tokens": tokens, "model_group": model}
+    asyncio.run(H.proxy_handler_instance.async_log_success_event(kwargs, resp, None, None))
+
+
+CALL_TYPES = ["acompletion", "completion", "anthropic_messages", "responses", "aresponses"]
+
+
+@pytest.mark.parametrize("call_type", CALL_TYPES)
+@pytest.mark.parametrize("spend", [0, 0.0, 12.5, 49.9999])
+def test_under_the_soft_budget_a_frontier_request_passes_untouched(call_type, spend, caplog):
+    import copy
+    sent = _frontier_request("frontier/claude-fable-5-2", call_type)
+    with caplog.at_level("DEBUG"):
+        got = hook_as(_Key(spend), copy.deepcopy(sent), call_type)
+    assert got == sent and "frontier breaker" not in _logged(caplog)
+
+
+@pytest.mark.parametrize("call_type", CALL_TYPES)
+@pytest.mark.parametrize("model", FRONTIER)
+@pytest.mark.parametrize("spend", [50.0, 50, 50.01, 99.0])
+def test_at_or_over_the_soft_budget_the_request_becomes_a_full_local_coder_request(model, call_type, spend, caplog):
+    import copy
+    sent = _frontier_request(model, call_type)
+    with caplog.at_level("DEBUG"):
+        got = hook_as(_Key(spend), copy.deepcopy(sent), call_type)
+    assert got["model"] == H.FRONTIER_FALLBACK == "coder"
+    # exactly what the hook makes of the same request sent to coder (system rewrite, output cap, ...)
+    local = hook_as(_Key(0), dict(copy.deepcopy(sent), model="coder"), call_type)
+    tagless = {k: v for k, v in got.items() if k != "metadata"}
+    assert tagless == local and local != dict(sent, model="coder")
+    if call_type in ("responses", "aresponses"):
+        assert got["max_output_tokens"] == 16384                       # the local default
+        assert [m["role"] for m in got["input"]] == ["user", "user"]   # the late developer message was merged
+        assert "metadata" not in got and "litellm_metadata" not in got  # never created for this call type
+    else:
+        assert got["max_tokens"] == H.MODEL_MAX_OUTPUT["coder"] < sent["max_tokens"]     # the local clamp
+        assert [m["role"] for m in got["messages"]] == ["system", "user", "assistant", "user"]
+        assert ("metadata" in got) is (call_type != "anthropic_messages")
+    if call_type in ("acompletion", "completion"):
+        assert got["metadata"] == {"spark_frontier_fallback": model}
+    (line,) = [r for r in caplog.records if "frontier breaker" in r.getMessage()]
+    assert line.levelname == "WARNING"
+    msg = line.getMessage()
+    assert "frontier breaker: %r -> coder, key 'orchestrator', spend %.4f >= budget 50.0000" % (model, spend) in msg
+
+
+def test_the_fallback_tag_goes_where_litellm_keeps_its_metadata():
+    body = {"model": "frontier/gpt-6-luna", "messages": [{"role": "user", "content": "hi"}]}
+    # chat: LiteLLM's own dict is extended, not replaced
+    d = hook_as(_Key(60), dict(body, metadata={"user_api_key_alias": "orchestrator"}), "acompletion")
+    assert d["metadata"] == {"user_api_key_alias": "orchestrator", "spark_frontier_fallback": "frontier/gpt-6-luna"}
+    # /v1/messages and /v1/responses: `metadata` is the client's (fixed schema) and stays as sent
+    for call_type in ("anthropic_messages", "aresponses"):
+        d = hook_as(_Key(60), dict(body, metadata={"user_id": "u1"}, litellm_metadata={"a": 1}), call_type)
+        assert d["model"] == "coder" and d["metadata"] == {"user_id": "u1"}
+        assert d["litellm_metadata"] == {"a": 1, "spark_frontier_fallback": "frontier/gpt-6-luna"}
+    # a client `metadata` that is not a dict breaks nothing
+    d = hook_as(_Key(60), dict(body, metadata="junk"), "acompletion")
+    assert d["model"] == "coder" and d["metadata"] == "junk"
+
+
+@pytest.mark.parametrize("spend", [None, float("nan"), -1, -0.01, float("inf"), "12", True, [1], {}])
+def test_an_unreadable_spend_on_a_governed_key_fails_closed_to_local(spend, caplog):
+    body = {"model": "frontier/claude-opus-5-6", "max_tokens": 128000, "messages": [{"role": "user", "content": PROMPT}]}
+    with caplog.at_level("DEBUG"):
+        for _ in range(3):
+            d = hook_as(_Key(spend), dict(body), "acompletion")
+            assert d["model"] == "coder" and d["max_tokens"] == 32768
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and "no usable spend" in errors[0].getMessage()       # once per process
+    assert len([r for r in caplog.records if r.levelname == "WARNING" and "spend unreadable" in r.getMessage()]) == 3
+    assert PROMPT not in _logged(caplog)
+
+
+def test_a_key_object_without_a_spend_attribute_fails_closed_too():
+    class K:
+        metadata = {"frontier_budget_usd": 50.0}
+        key_alias = "orchestrator"
+    d = hook_as(K(), {"model": "frontier/gemini-helium", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d["model"] == "coder" and d["max_tokens"] == 16384
+
+
+@pytest.mark.parametrize("budget", [None, "50", float("nan"), -5, True])
+def test_an_unreadable_budget_on_a_governed_key_fails_closed_to_local(budget, caplog):
+    with caplog.at_level("DEBUG"):
+        d = hook_as(_Key(0.0, budget), {"model": "frontier/gpt-6-luna", "messages": [{"role": "user", "content": "hi"}]},
+                    "acompletion")
+    assert d["model"] == "coder" and "budget unreadable" in _logged(caplog)
+
+
+def test_a_zero_budget_sends_everything_local():
+    d = hook_as(_Key(0.0, 0), {"model": "frontier/gpt-6-luna", "messages": [{"role": "user", "content": "hi"}]},
+                "acompletion")
+    assert d["model"] == "coder"
+
+
+@pytest.mark.parametrize("key", [None, _ungoverned(), _ungoverned(None), _Key(1e9, _Key, "alice", lab=True)])
+def test_a_key_without_the_soft_budget_is_not_governed(key, caplog):
+    """The master key, an unmanaged key: the breaker's budget rule does not apply, whatever the spend."""
+    import copy
+    sent = _frontier_request("frontier/gpt-6.3-astra", "acompletion")
+    with caplog.at_level("DEBUG"):
+        assert hook_as(key, copy.deepcopy(sent), "acompletion") == sent
+    assert "frontier breaker" not in _logged(caplog)
+
+
+def test_the_breaker_leaves_local_requests_of_an_over_budget_key_alone(caplog):
+    with caplog.at_level("DEBUG"):
+        d = hook_as(_Key(500.0), {"model": "coder-fast", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d == {"model": "coder-fast", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 16384}
+    assert "frontier breaker" not in _logged(caplog)
+
+
+def test_the_breaker_never_bypasses_the_lab_guard_or_the_fallback_strip():
+    with pytest.raises(Exception) as e:      # a lab name under frontier/ is refused before the breaker is asked
+        hook_as(_Key(500.0), {"model": "frontier/lab-x", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert e.value.status_code == 403
+    d = hook_as(_Key(500.0), {"model": "frontier/gpt-6-luna", "fallbacks": ["lab/x"],
+                              "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d["model"] == "coder" and "fallbacks" not in d
+
+
+def test_breaker_logging_never_contains_request_content(caplog):
+    body = {"model": "frontier/claude-fable-5-2", "system": PROMPT, "tools": [{"name": PROMPT, "input_schema": {}}],
+            "messages": [{"role": "user", "content": PROMPT}, {"role": "assistant", "content": "a"},
+                         {"role": "system", "content": PROMPT}, {"role": "user", "content": [{"type": "text", "text": PROMPT}]}]}
+    with caplog.at_level("DEBUG"):
+        for key in (_Key(51.0), _Key(None), _Key(1.0)):
+            hook_as(key, dict(body), "anthropic_messages")
+        for _ in range(H.COST_BLIND_LIMIT + 1):
+            _success("frontier/claude-fable-5-2")
+        hook_as(_ungoverned(), dict(body), "anthropic_messages")
+    text = _logged(caplog)
+    assert "frontier breaker" in text and "frontier cost untracked" in text and PROMPT not in text
+    assert "sk-" not in text
+
+
+# --- cost-blind rule -----------------------------------------------------------------------
+
+def _frontier_passes(key):
+    d = hook_as(key, {"model": "frontier/gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    return d["model"] == "frontier/gemini-4-carbon"
+
+
+def test_three_responses_without_a_cost_open_the_breaker_for_every_key(caplog):
+    keys = [None, _ungoverned(0.0), _Key(0.0), _Key(1.0, 50.0, "someone-else")]
+    assert H.COST_BLIND_LIMIT == 3
+    with caplog.at_level("DEBUG"):
+        _success("frontier/gpt-6.3-astra", cost=0.0)
+        _success("frontier/claude-haiku-5-5", cost=None, where="litellm_metadata", usage="anthropic")
+        assert H.frontier_state.cost_blind_events == 2 and not H.frontier_state.cost_blind
+        assert all(_frontier_passes(k) for k in keys)                       # 2 events: still closed
+        _success("frontier/gemini-helium", cost=0.5)                         # a tracked call resets nothing
+        _success("coder", cost=0.0)                                          # a local model costs 0: not counted
+        assert H.frontier_state.cost_blind_events == 2 and all(_frontier_passes(k) for k in keys)
+        _success("frontier/gemini-helium", cost=-1.0, usage="slo")          # the third
+        assert H.frontier_state.cost_blind_events == 3 and H.frontier_state.cost_blind
+        assert not any(_frontier_passes(k) for k in keys)                   # open for every key, the master key too
+        _success("frontier/gemini-helium", cost=0.5)                         # and it stays open
+        assert not any(_frontier_passes(k) for k in keys)
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len([m for m in errors if "frontier cost untracked: 'frontier/" in m]) == 3
+    assert "frontier cost untracked: 'frontier/gpt-6.3-astra', tokens 120" in errors[0]
+    (opened,) = [m for m in errors if "frontier breaker OPEN for every key" in m]              # logged once
+    assert "fix the prices in litellm.yaml, then restart the gateway" in opened
+    warn = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "frontier breaker:" in r.getMessage()]
+    assert warn and all("cost tracking is blind" in m for m in warn)
+    # a local request is never affected
+    d = hook_as(_Key(0.0), {"model": "flash", "messages": [{"role": "user", "content": "hi"}]}, "acompletion")
+    assert d["model"] == "flash"
+    H.frontier_state.reset()                                                # what a process restart does
+    assert H.frontier_state.cost_blind_events == 0 and all(_frontier_passes(k) for k in keys)
+
+
+def test_more_events_after_the_limit_do_not_log_the_transition_again(caplog):
+    with caplog.at_level("DEBUG"):
+        for _ in range(6):
+            _success("frontier/gpt-6-luna")
+    assert H.frontier_state.cost_blind_events == 6
+    assert len([r for r in caplog.records if "OPEN for every key" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("tokens", [0, None])
+def test_a_response_without_tokens_and_without_a_cost_does_not_count(tokens):
+    for _ in range(5):
+        _success("frontier/gpt-6-luna", tokens=0, cost=0.0)
+        asyncio.run(H.proxy_handler_instance.async_log_success_event(
+            {"response_cost": tokens, "litellm_params": {"metadata": {"model_group": "frontier/gpt-6-luna"}}},
+            {"usage": {"total_tokens": tokens}}, None, None))
+    assert H.frontier_state.cost_blind_events == 0 and not H.frontier_state.cost_blind
+
+
+@pytest.mark.parametrize("kwargs,resp", [
+    (None, None), ({}, None), ({"litellm_params": None}, {"usage": None}),
+    ({"litellm_params": {"metadata": None}}, object()),
+    ({"litellm_params": {"metadata": {"model_group": 7}}, "response_cost": "x"}, {"usage": {"total_tokens": "many"}}),
+    ({"model": "frontier/x", "response_cost": 0}, {"usage": {"total_tokens": 9}}),   # no model group: not judged
+])
+def test_the_cost_check_survives_whatever_litellm_hands_it(kwargs, resp):
+    asyncio.run(H.proxy_handler_instance.async_log_success_event(kwargs, resp, None, None))
+    assert H.frontier_state.cost_blind_events == 0
+
+
+def test_a_cost_that_is_not_a_number_counts_as_untracked():
+    for cost in ("0.01", float("nan"), None):
+        _success("frontier/claude-opus-5-6", cost=cost)
+    assert H.frontier_state.cost_blind
+
+
+def test_the_fallback_alias_is_a_local_model_the_hook_knows():
+    assert H.FRONTIER_FALLBACK in H.MODEL_MAX_OUTPUT and not H.is_frontier_model(H.FRONTIER_FALLBACK)
+    assert not H.is_lab_model(H.FRONTIER_FALLBACK)

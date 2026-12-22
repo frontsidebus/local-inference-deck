@@ -106,6 +106,7 @@ def gen_aliases(gw: dict) -> str:
         "generated_from": "contracts/gateway.yaml (python3 contracts/tools/contracts.py aliases --write)",
         "frontier_safety_net": gw["routes"]["frontier_safety_net"],
         "lab_prefix": gw["routes"]["lab_prefix"],
+        "frontier_prefix": gw["routes"]["frontier_prefix"],
         "aliases": {name: dict(a) for name, a in gw["aliases"].items()},
     })
 

@@ -28,6 +28,12 @@ services:
       db:
         condition: service_healthy
     command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    # @@if FRONTIER_GATEWAY@@
+    # the provider keys of the frontier/ routes (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY): a root 0600
+    # file the operator creates; deploy never writes it. Only this service gets it; it is not in .env
+    env_file:
+      - ./frontier.env
+    # @@endif@@
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?}

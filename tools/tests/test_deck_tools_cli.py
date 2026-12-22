@@ -37,6 +37,11 @@ def dt(repo, env, *args, cli=None):
     return run(["python3", cli or (repo / "tools/deck-tools/deck-tools"), *args], env)
 
 
+# The released version in this repo and the next patch: the tests bump from one to the other.
+CUR = (DT / "VERSION").read_text().strip()
+NEXT = ".".join(CUR.split(".")[:2] + [str(int(CUR.split(".")[2]) + 1)])
+
+
 def make(tmp_path, env, name="repo", commit=True):
     r = tmp_path / name
     shutil.copytree(DT, r / "tools" / "deck-tools", ignore=shutil.ignore_patterns("__pycache__"))
@@ -51,7 +56,7 @@ def make(tmp_path, env, name="repo", commit=True):
 def bump(repo, version):
     (repo / "tools/deck-tools/VERSION").write_text(version + "\n")
     cl = repo / "tools/deck-tools/CHANGELOG.md"
-    cl.write_text(cl.read_text().replace("## 1.0.0", f"## {version}\n\n- test release\n\n## 1.0.0", 1))
+    cl.write_text(cl.read_text().replace(f"## {CUR}", f"## {version}\n\n- test release\n\n## {CUR}", 1))
 
 
 # ---- this repo -------------------------------------------------------------------------------------------------
@@ -150,11 +155,11 @@ def test_verify_checks_the_mode_git_records(tmp_path, env):
 
 def test_verify_changelog_needs_the_version(tmp_path, env):
     r = make(tmp_path, env, commit=False)
-    (r / "tools/deck-tools/VERSION").write_text("1.0.1\n")
+    (r / "tools/deck-tools/VERSION").write_text(NEXT + "\n")
     assert dt(r, env, "lock").returncode == 0
     out = dt(r, env, "verify")
-    assert out.returncode == 1 and "no '## 1.0.1' entry" in out.stderr
-    bump(r, "1.0.1")
+    assert out.returncode == 1 and f"no '## {NEXT}' entry" in out.stderr
+    bump(r, NEXT)
     assert dt(r, env, "lock").returncode == 0 and dt(r, env, "verify").returncode == 0
 
 
@@ -162,7 +167,7 @@ def test_verify_index_checks_what_is_staged(tmp_path, env):
     r = make(tmp_path, env)
     eng = r / "tools/deck-tools/render.sh"
     eng.write_text(eng.read_text() + "# change\n")
-    bump(r, "1.0.1")
+    bump(r, NEXT)
     assert dt(r, env, "lock").returncode == 0
     assert dt(r, env, "verify").returncode == 0                       # the work tree matches the new lock
     git(r, env, "add", "tools/deck-tools/render.sh")                   # ...but the lock bump is not staged
@@ -181,7 +186,7 @@ def test_verify_base_needs_a_version_bump(tmp_path, env):
     git(r, env, "commit", "-qam", "edit without bump")
     assert dt(r, env, "verify").returncode == 0
     out = dt(r, env, "verify", "--base", base)
-    assert out.returncode == 1 and "but the version is still 1.0.0" in out.stderr
+    assert out.returncode == 1 and f"but the version is still {CUR}" in out.stderr
     bump(r, "1.1.0")
     assert dt(r, env, "lock").returncode == 0
     git(r, env, "commit", "-qam", "bump")
@@ -207,7 +212,7 @@ def test_forgotten_lock_after_an_engine_edit_fails(tmp_path, env):
 def deck(tmp_path, env):
     """A fake origin: tools/deck-tools + lock, committed and tagged like a release."""
     d = make(tmp_path, env, "deck")
-    git(d, env, "tag", "deck-tools-v1.0.0")
+    git(d, env, "tag", f"deck-tools-v{CUR}")
     return d
 
 
@@ -221,7 +226,7 @@ def test_sync_vendors_a_release_with_modes_and_a_clean_lock(tmp_path, env, deck)
     assert not os.access(c / "tools/deck-tools/README.md", os.X_OK)
     lock = (c / "tools/tools.lock").read_text()
     commit = git(deck, env, "rev-parse", "HEAD").strip()
-    assert f"\nsource: local-inference-deck deck-tools-v1.0.0 {commit}\n" in lock
+    assert f"\nsource: local-inference-deck deck-tools-v{CUR} {commit}\n" in lock
     assert str(tmp_path) not in lock
     assert dt(c, env, "verify").returncode == 0
     # a vendored copy refuses `lock`; sync is the only way to change it
@@ -233,16 +238,16 @@ def test_sync_updates_and_removes(tmp_path, env, deck):
     c = make(tmp_path, env, "consumer")
     (c / "tools/deck-tools/obsolete.sh").write_text("#!/bin/sh\n")
     eng = deck / "tools/deck-tools/render.sh"
-    eng.write_text(eng.read_text() + "# 1.0.1\n")
-    bump(deck, "1.0.1")
+    eng.write_text(eng.read_text() + "# next\n")
+    bump(deck, NEXT)
     assert dt(deck, env, "lock").returncode == 0
-    git(deck, env, "commit", "-qam", "1.0.1")
+    git(deck, env, "commit", "-qam", NEXT)
     out = dt(c, env, "sync", "--from", deck)
     assert out.returncode == 0, out.stderr
     assert "changed  tools/deck-tools/render.sh" in out.stdout and "removed  tools/deck-tools/obsolete.sh" in out.stdout
     assert "untagged" in (c / "tools/tools.lock").read_text()
     assert not (c / "tools/deck-tools/obsolete.sh").exists()
-    assert dt(c, env, "version").stdout.strip() == "1.0.1"
+    assert dt(c, env, "version").stdout.strip() == NEXT
 
 
 def test_sync_refuses_a_dirty_or_drifted_source_and_itself(tmp_path, env, deck):
