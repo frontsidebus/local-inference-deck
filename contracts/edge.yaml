@@ -5,10 +5,10 @@
 # Versioning (contracts/README.md): minor = additive; major = a changed port, a removed or renamed key or header,
 # or a changed meaning.
 contract: edge
-contract_version: "1.1"
+contract_version: "2.0"
 
 # Backend ports on BACKEND_WG_IP that edge nginx proxies to. FIXED INVARIANTS: site.env carries them for the
-# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT and TRACES_PORT; compose and firewall
+# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT and TRACES_CONSOLE_PORT; compose and firewall
 # use them).
 backend_bind: BACKEND_WG_IP
 ports:
@@ -18,10 +18,17 @@ ports:
   TELEMETRY_PORT: {port: 3200, edge_site: 50-telemetry, host: SPARK_TELEMETRY_HOST, stack: telemetry, backend: host-network}
   DIGEST_PORT:    {port: 3300, edge_site: 60-digest,    host: SPARK_DIGEST_HOST,    stack: digest,    backend: host-network,
                    optional: "SPARK_DIGEST_HOST empty = off (both deploy.sh skip every digest part)"}
-  # 1.1: the trace store's Quickwit. The edge forwards a READ-ONLY subset (the UI, index metadata, search); see
-  # covenant/nginx/sites-available/70-traces.tmpl. The gateway's docker subnet reaches the same port for ingest.
-  TRACES_PORT:    {port: 7280, edge_site: 70-traces,    host: SPARK_TRACES_HOST,    stack: traces,    backend: host-network,
+  # 2.0: the traces console (walter/traces/console), the only thing 70-traces proxies. 1.1 had TRACES_PORT (7280,
+  # Quickwit) in this row, with the edge forwarding a read-only subset of Quickwit's own UI and API: the edge no
+  # longer has a route or a firewall rule to 7280 (see not_proxied below), which is why this is a major version.
+  TRACES_CONSOLE_PORT: {port: 3400, edge_site: 70-traces, host: SPARK_TRACES_HOST,  stack: traces,    backend: host-network,
                    optional: "SPARK_TRACES_HOST empty = off (both deploy.sh skip every traces part)"}
+
+# Backend ports that exist on BACKEND_WG_IP and that the edge must NOT be able to reach: no nginx site proxies to
+# them and no walter firewall rule admits EDGE_WG_IP. They stay site.env keys because backend code uses them.
+not_proxied:
+  TRACES_PORT:    {port: 7280, stack: traces, why: "Quickwit's REST API has no authentication; reachable from the
+                   backend itself (the console, Grafana) and the gateway's docker subnet (ingest) only"}
 
 # The only peer the backend accepts proxied traffic (and X-Forwarded-*) from.
 trusted_proxy:

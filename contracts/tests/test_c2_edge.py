@@ -35,7 +35,7 @@ def _sub(text):
 
 
 def test_contract_header():
-    assert EDGE["contract"] == "edge" and EDGE["contract_version"].startswith("1.")
+    assert EDGE["contract"] == "edge" and EDGE["contract_version"].startswith("2.")
     assert EDGE["trusted_proxy"]["key"] == "EDGE_WG_IP" and EDGE["backend_bind"] == "BACKEND_WG_IP"
 
 

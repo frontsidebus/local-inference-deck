@@ -51,10 +51,16 @@ ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3300 c
 
 # <<< digest
 # >>> traces (opt-in: walter/deploy.sh drops this block unless SPARK_TRACES_HOST is set)
-# Quickwit, the trace store (host network; its API has no authentication, so these two rules are its gate):
-# the edge (nginx forwards the UI and searches only) and the LiteLLM gateway containers (spark_traces.py ingest)
-ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 7280 comment 'covenant -> traces (host-network)'
+# Edge -> traces console (host network, so it is gated here and not by DOCKER-USER)
+ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3400 comment 'covenant -> traces console (host-network)'
+# Quickwit, the trace store (host network; its API has no authentication, so this rule is its gate): the LiteLLM
+# gateway containers only (spark_traces.py ingest). The console reaches it from the host itself.
 ufw allow proto tcp from ${GATEWAY_DOCKER_SUBNET} to ${BACKEND_WG_IP} port 7280 comment 'litellm gateway -> traces ingest'
+# Legacy rule: until the console existed the edge proxied Quickwit's own UI and was admitted to its port.
+# Remove it from a host that still has it, after the console's rule above exists.
+if ufw show added | grep -q '^ufw allow in on wg0 from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 7280 proto tcp'; then
+  ufw --force delete allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 7280
+fi
 
 # <<< traces
 ufw --force enable

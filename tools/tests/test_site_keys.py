@@ -158,15 +158,16 @@ def test_secrets_specs_read_only_their_components_keys(by_name):
 
 
 def test_trace_store_keys_are_registered_optional_and_sanitized(reg, by_name):
-    """The five trace-store keys: in the registry, optional, with the owner that reads them, and under a
+    """The six trace-store keys: in the registry, optional, with the owner that reads them, and under a
     sanitizer policy (the host name is a site value to check; group, port and client id are generic)."""
     expect = {"SPARK_TRACES_HOST": "check", "TRACES_RETENTION_DAYS": "check", "TRACES_GROUP": "generic",
-              "TRACES_PORT": "generic", "OAUTH2_PROXY_TRACES_CLIENT_ID": "generic"}
+              "TRACES_PORT": "generic", "TRACES_CONSOLE_PORT": "generic", "OAUTH2_PROXY_TRACES_CLIENT_ID": "generic"}
     walter, covenant = set(sk.component_keys(reg, "walter")), set(sk.component_keys(reg, "covenant"))
     for k in expect:
         assert k in by_name and not by_name[k]["required"], k
-    assert {"SPARK_TRACES_HOST", "TRACES_PORT", "TRACES_RETENTION_DAYS"} <= walter
-    assert {"SPARK_TRACES_HOST", "TRACES_PORT", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID"} <= covenant
+    assert {"SPARK_TRACES_HOST", "TRACES_PORT", "TRACES_CONSOLE_PORT", "TRACES_RETENTION_DAYS"} <= walter
+    assert {"SPARK_TRACES_HOST", "TRACES_CONSOLE_PORT", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID"} <= covenant
+    assert "TRACES_PORT" not in covenant            # Quickwit's port: the edge has no use for it
     assert "TRACES_RETENTION_DAYS" not in covenant
     import yaml
     policy = yaml.safe_load((REPO / "contracts/sanitize-policy.yaml").read_text())
@@ -188,7 +189,7 @@ def test_covenant_deploy_vars_are_in_the_covenant_slice(reg, by_name):
     keys = set(sk.component_keys(reg, "covenant"))
     core, digest, traces = array(text, "COVENANT_VARS"), array(text, "DIGEST_VARS"), array(text, "TRACES_VARS")
     assert set(core) | set(digest) | set(traces) <= keys
-    assert set(traces) == {"SPARK_TRACES_HOST", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID", "TRACES_PORT"}
+    assert set(traces) == {"SPARK_TRACES_HOST", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID", "TRACES_CONSOLE_PORT"}
     for k in traces:      # optional: a deck without the trace store needs none of them
         assert not by_name[k]["required"], k
     for k in core:
