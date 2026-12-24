@@ -1,0 +1,21 @@
+{"type":"turn.started","mode":"single","model":"coder","limits":{"steps":12,"turn_cost_usd":1.0,"turn_wall_s":900}}
+{"type":"run.started","run_id":"r_a000000000000001","parent_run_id":null,"role":"root","model":"coder","task_type":null,"goal":null,"delegate_call_id":null}
+{"type":"message.completed","run_id":"r_a000000000000001","message_id":"m_a000000000000001","role":"user","text":"What does the handbook say about log retention?","reasoning":"","tool_calls":[],"finish_reason":null,"usage":{"prompt_tokens":0,"completion_tokens":0,"cached_tokens":0,"reasoning_tokens":0},"cost_usd":null,"model":null,"fallback_from":null,"synthetic":false,"replay":true}
+{"type":"run.tools","run_id":"r_a000000000000001","offered":["web_search","telemetry__telemetry_snapshot","telemetry__metrics_query","docs__search"],"withheld":[{"name":"traces__traces_search","reason":"admin_only"}]}
+{"type":"step.started","run_id":"r_a000000000000001","step":1}
+{"type":"model.info","run_id":"r_a000000000000001","message_id":"m_a000000000000002","requested":"coder","answered":"coder","fallback":false}
+{"type":"reasoning.delta","run_id":"r_a000000000000001","message_id":"m_a000000000000002","text":"The handbook is on the docs server. "}
+{"type":"reasoning.delta","run_id":"r_a000000000000001","message_id":"m_a000000000000002","text":"I will search it."}
+{"type":"message.completed","run_id":"r_a000000000000001","message_id":"m_a000000000000002","role":"assistant","text":"","reasoning":"The handbook is on the docs server. I will search it.","tool_calls":[{"id":"call_0001","name":"docs__search"}],"finish_reason":"tool_calls","usage":{"prompt_tokens":412,"completion_tokens":58,"cached_tokens":0,"reasoning_tokens":31},"cost_usd":0.0,"model":"coder","fallback_from":null,"synthetic":false,"replay":false}
+{"type":"tool.started","run_id":"r_a000000000000001","tool_call_id":"k_a000000000000001","call_id":"call_0001","name":"docs__search","server":"docs","arguments":"{\"query\": \"log retention\"}","decision":"ask"}
+{"type":"approval.requested","approval_id":"a_a000000000000001","run_id":"r_a000000000000001","tool_call_id":"k_a000000000000001","name":"docs__search","server":"docs","arguments":"{\"query\": \"log retention\"}","reason":"docs__search belongs to an onboarded server and needs your approval","expires":1797976920.0}
+{"type":"approval.resolved","approval_id":"a_a000000000000001","run_id":"r_a000000000000001","tool_call_id":"k_a000000000000001","decision":"allow","by":"alice"}
+{"type":"tool.completed","run_id":"r_a000000000000001","tool_call_id":"k_a000000000000001","status":"ok","preview":"Handbook, section 4: container logs are kept for 14 days, traces for 90 days.","result_chars":77,"truncated":false,"data_class":"external","duration_ms":184,"error":null,"child_run_id":null,"private":{"result":"Handbook, section 4: container logs are kept for 14 days, traces for 90 days."}}
+{"type":"taint.changed","taint":["external"]}
+{"type":"step.started","run_id":"r_a000000000000001","step":2}
+{"type":"model.info","run_id":"r_a000000000000001","message_id":"m_a000000000000003","requested":"coder","answered":"coder","fallback":false}
+{"type":"text.delta","run_id":"r_a000000000000001","message_id":"m_a000000000000003","text":"The handbook says container logs are kept for 14 days "}
+{"type":"text.delta","run_id":"r_a000000000000001","message_id":"m_a000000000000003","text":"and traces for 90 days."}
+{"type":"message.completed","run_id":"r_a000000000000001","message_id":"m_a000000000000003","role":"assistant","text":"The handbook says container logs are kept for 14 days and traces for 90 days.","reasoning":"","tool_calls":[],"finish_reason":"stop","usage":{"prompt_tokens":506,"completion_tokens":24,"cached_tokens":0,"reasoning_tokens":0},"cost_usd":0.0,"model":"coder","fallback_from":null,"synthetic":false,"replay":true}
+{"type":"run.completed","run_id":"r_a000000000000001","status":"completed","reason":null,"steps":2,"usage":{"prompt_tokens":918,"completion_tokens":82,"cached_tokens":0,"reasoning_tokens":31},"cost_usd":0.0,"model_answered":"coder","fallback":false}
+{"type":"turn.completed","status":"completed","reason":null,"usage":{"prompt_tokens":918,"completion_tokens":82,"cached_tokens":0,"reasoning_tokens":31},"cost_usd":0.0,"cost_known":true,"fallback":false,"duration_ms":4210,"taint":["external"]}

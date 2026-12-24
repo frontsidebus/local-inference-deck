@@ -61,8 +61,8 @@ Every Walter port binds to `BACKEND_WG_IP` (or loopback) and only accepts traffi
 
 | Dir | What it holds |
 |---|---|
-| [walter/](walter/README.md) | Backend VM: llama-swap config, gateway (LiteLLM + Postgres + hooks), webui (Open WebUI + Pocket-ID + theme), monitoring, telemetry app, the optional [digest app](walter/digest/README.md) and [trace store](walter/traces/README.md), backups, update-check, systemd units and drop-ins, firewall. |
-| [covenant/](covenant/README.md) | Edge: nginx sites and snippets, oauth2-proxy (plus one more instance each for the optional digest and traces sites), fail2ban, ufw, WireGuard, certbot hooks. |
+| [walter/](walter/README.md) | Backend VM: llama-swap config, gateway (LiteLLM + Postgres + hooks), webui (Open WebUI + Pocket-ID + theme), monitoring, telemetry app, the optional [digest app](walter/digest/README.md) and [trace store](walter/traces/README.md), the optional [web harness](walter/harness/README.md), backups, update-check, systemd units and drop-ins, firewall. |
+| [covenant/](covenant/README.md) | Edge: nginx sites and snippets, oauth2-proxy (plus one more instance each for the optional digest, traces and web harness sites), fail2ban, ufw, WireGuard, certbot hooks. |
 | [clients/](clients/README.md) | Workstation wrappers and configs for Claude Code, Codex, Hermes and OpenCode, plus the hermes-gateway service. |
 | agent-judge (own repo) | Not in this repo: the reviewer for the local agent (Hermes shell hooks gate risky tool calls and queue reviews; a frontier or local judge checks the agent's claims against collected evidence) is its own repo, **agent-judge**, checked out at `~/src/deck/agent-judge` and pinned in [deck.lock](deck.lock). |
 | [hypervisor/](hypervisor/README.md) | Requirements only. The host layer (VFIO, libvirt domain, disk passthrough) lives in a private infrastructure repo. |
@@ -81,7 +81,7 @@ The order matters; each step assumes the one before works. Deploy steps live in 
 4. **DNS and TLS.** Point A records for `chat`, `api`, `id` and `telemetry` (and the digest host, if used) at `EDGE_PUBLIC_IP`. `covenant/deploy.sh` serves an ACME-only port-80 stub, issues one certificate per host with certbot, then enables the full sites. The deploy hook reloads nginx on renewal.
 5. **Identity bootstrap.** Pocket-ID's `/setup` page is locked to `ADMIN_SOURCE_IPS` until you claim the admin account. Claim it **immediately**, then remove the lock. Create the OIDC clients (`open-webui`, `telemetry`) and the groups `${CHAT_GROUP}` and `${TELEMETRY_GROUP}`, then add users ([runbook](docs/runbooks/add-user.md)).
 6. **Clients.** Run `clients/install.sh` ([clients/](clients/README.md)), put each harness key in `~/.config/spark/<harness>.key` (mode 600), and run each wrapper's smoke test. Add `--with-hermes-gateway` for the admin-only Hermes Agent model in Open WebUI.
-7. **Optional.** Offsite backups: set `RESTIC_BUCKET` and follow [OFFSITE.md](walter/backup/OFFSITE.md). Digest site: set `SPARK_DIGEST_HOST` and follow the [digest runbook](docs/runbooks/digest-deploy.md). Trace store: set `SPARK_TRACES_HOST` and follow the [traces runbook](docs/runbooks/traces-deploy.md). Agent judge for Hermes: clone agent-judge to `~/src/deck/agent-judge`, set `JUDGE_REPO_DIR` and `JUDGE_INFRA_REPOS` in `site.env`, and run its `judge/install.sh --apply --with-units --start` ([pointer](judge/README.md)).
+7. **Optional.** Offsite backups: set `RESTIC_BUCKET` and follow [OFFSITE.md](walter/backup/OFFSITE.md). Digest site: set `SPARK_DIGEST_HOST` and follow the [digest runbook](docs/runbooks/digest-deploy.md). Trace store: set `SPARK_TRACES_HOST` and follow the [traces runbook](docs/runbooks/traces-deploy.md). Web harness: set `SPARK_HARNESS_HOST` and follow the [harness runbook](docs/runbooks/harness-deploy.md). Agent judge for Hermes: clone agent-judge to `~/src/deck/agent-judge`, set `JUDGE_REPO_DIR` and `JUDGE_INFRA_REPOS` in `site.env`, and run its `judge/install.sh --apply --with-units --start` ([pointer](judge/README.md)).
 
 ## Hardware and what it taught us
 
@@ -143,6 +143,7 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 | [walter/backup/OFFSITE.md](walter/backup/OFFSITE.md) | restic offsite backups: setup, restore from a fresh machine, removal. |
 | [walter/digest/README.md](walter/digest/README.md) | The optional digest app: pipeline, API, security model, operations. |
 | [walter/traces/README.md](walter/traces/README.md) | The optional trace store: what it records (full prompts and responses), search, retention, sizing, rollback. |
+| [walter/harness/README.md](walter/harness/README.md) | The optional web harness: our own chat app with tools, its safety model, the demo, production deployment. |
 | [covenant/README.md](covenant/README.md) | The edge: layout, secrets, AWS setup, first deploy, digest instance, verify, rollback. |
 | [clients/README.md](clients/README.md) | Harness wrappers and configs, keys, smoke tests, the optional hermes-gateway. |
 | agent-judge repo (`~/src/deck/agent-judge`, pinned in [deck.lock](deck.lock)) | The agent judge: its `judge/README.md`, `judge/CONTRACT.md`, `docs/agent-judge.md`, decisions #10/#11 and the pilot and rejudge runbooks. Install from that checkout with `judge/install.sh --apply --with-units --start`; its settings stay in this repo's site env (`# --- judge` in [site.env.example](site.env.example)). |
@@ -156,6 +157,7 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 | [upgrade.md](docs/runbooks/upgrade.md) | Acting on the weekly update report. |
 | [digest-deploy.md](docs/runbooks/digest-deploy.md) | Deploying the optional digest site. |
 | [traces-deploy.md](docs/runbooks/traces-deploy.md) | Deploying the optional trace store and its site. |
+| [harness-deploy.md](docs/runbooks/harness-deploy.md) | Deploying the optional web harness, and moving it onto the chat name. |
 | **History** | |
 | [docs/history/gen2](docs/history/gen2/INDEX.md) | The retired Ollama-era setup and why it was replaced. |
 

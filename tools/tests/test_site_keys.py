@@ -192,6 +192,14 @@ def test_covenant_deploy_vars_are_in_the_covenant_slice(reg, by_name):
     assert set(traces) == {"SPARK_TRACES_HOST", "TRACES_GROUP", "OAUTH2_PROXY_TRACES_CLIENT_ID", "TRACES_CONSOLE_PORT"}
     for k in traces:      # optional: a deck without the trace store needs none of them
         assert not by_name[k]["required"], k
+    harness = array(text, "HARNESS_VARS")
+    assert set(harness) == {"SPARK_HARNESS_HOST", "HARNESS_GROUP", "OAUTH2_PROXY_HARNESS_CLIENT_ID", "HARNESS_PORT"}
+    assert set(harness) <= keys
+    for k in harness:     # optional: a deck without the web harness needs none of them
+        assert not by_name[k]["required"], k
+    # what only the backend reads stays out of the edge's slice
+    for k in ("HARNESS_ADMIN_GROUP", "HARNESS_ADMINS", "HARNESS_SEARXNG", "HARNESS_EXTERNAL_MCP"):
+        assert k in by_name and k not in keys and k in sk.component_keys(reg, "walter"), k
     for k in core:
         assert by_name[k]["required"], f"{k}: covenant/deploy.sh refuses to run without it"
     for f in tracked("covenant/scripts/*.sh"):

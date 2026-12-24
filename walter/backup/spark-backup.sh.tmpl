@@ -10,6 +10,11 @@
 #   vol-open-webui-data.tar.zst   volume contents minus ./cache and live SQLite files
 #   vol-pocket-id-data.tar.zst    volume contents minus live SQLite files
 #   config.tar.zst             /srv/*/, /etc/llama-swap, systemd units, scripts, ufw, fstab, hermes config
+# @@if SPARK_HARNESS_HOST@@
+#   harness.db                 online sqlite3 .backup of the web harness's DB (conversations); skipped with a log
+#                              line while the app has not created it. config.tar.zst then leaves out the live
+#                              harness.db files and /srv/harness/secrets (every file there is recreated by deploy)
+# @@endif@@
 #   manifest.txt, SHA256SUMS
 # Retention: 14 daily + 8 weekly (Sunday) snapshots. Writes LAST_OK only on full success.
 # Contains no secrets; it reads secrets from disk and writes them to root-only files.
@@ -63,7 +68,11 @@ ensure_helper() {
   fi
 }
 
+# @@if SPARK_HARNESS_HOST@@
+vol_path() { case $1 in /*) printf '%s\n' "$1" ;; *) docker volume inspect -f '{{.Mountpoint}}' "$1" ;; esac; }
+# @@else@@
 vol_path() { docker volume inspect -f '{{.Mountpoint}}' "$1"; }
+# @@endif@@
 
 # Online SQLite backup via the sqlite3 backup API, run as the DB file's owner so that
 # any -wal/-shm it might create keep the owner the app expects. Verifies integrity.
@@ -103,6 +112,18 @@ log "pg dump ok ($(stat -c %s "$WORK/pg-litellm.dump") bytes)"
 sqlite_backup webui_open-webui-data webui.db "$WORK/webui.db"
 sqlite_backup webui_pocket-id-data pocket-id.db "$WORK/pocket-id.db"
 
+# @@if SPARK_HARNESS_HOST@@
+# The web harness keeps its state in a bind-mounted directory, not a volume: docker mounts a host path the
+# same way, so the same helper serves. The rest of /srv/harness/state (user salt, tool registry) is small
+# files in config.tar.zst.
+HARNESS_STATE=/srv/harness/state
+if [[ -f $HARNESS_STATE/harness.db ]]; then
+  sqlite_backup "$HARNESS_STATE" harness.db "$WORK/harness.db"
+else
+  log "harness: no $HARNESS_STATE/harness.db yet; nothing to back up"
+fi
+
+# @@endif@@
 log "pocket-id export"
 docker exec pocket-id /app/pocket-id export -p - > "$WORK/pocket-id-export.zip" 2>/dev/null
 python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; assert "database.json" in z.namelist()' \
@@ -131,7 +152,15 @@ done
 shopt -u nullglob
 [[ ${#cfg[@]} -gt 0 ]] || die "no config paths found"
 set +e
+# @@if SPARK_HARNESS_HOST@@
+# Not in the tarball: the harness's live SQLite files (a torn copy; harness.db above replaces them) and its
+# deployment secrets (the key copy, the edge secret, the MCP tokens: deploy recreates each one).
+tar -C / --numeric-owner --xattrs --acls --exclude='srv/harness/state/harness.db' \
+    --exclude='srv/harness/state/harness.db-wal' --exclude='srv/harness/state/harness.db-shm' \
+    --exclude='srv/harness/secrets' -cf - "${cfg[@]}" | zstd -q -T0 -3 -o "$WORK/config.tar.zst"
+# @@else@@
 tar -C / --numeric-owner --xattrs --acls -cf - "${cfg[@]}" | zstd -q -T0 -3 -o "$WORK/config.tar.zst"
+# @@endif@@
 st=("${PIPESTATUS[@]}")
 set -e
 # tar rc 1 = "file changed as we read it" (other agents edit /srv concurrently): warn only.

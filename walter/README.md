@@ -13,6 +13,8 @@ edge (Covenant) ──wg0──► BACKEND_WG_IP
                            :3200  telemetry app   (/srv/telemetry, host network; ufw: only EDGE_WG_IP on wg0)
                            :3300  digest app      (/srv/digest, host network; ufw: only EDGE_WG_IP on wg0; optional)
                            :3400  traces console  (/srv/traces, host network; ufw: only EDGE_WG_IP on wg0; optional)
+                           :3500  web harness     (/srv/harness, host network; ufw: only EDGE_WG_IP on wg0; optional;
+                                                   its MCP servers and SearXNG on 127.0.0.1:3510/3511/3520)
                            :7280  trace store     (/srv/traces, Quickwit, host network; ufw: only the gateway subnet; optional)
                            :8080  llama-swap      (systemd, user llamaswap; ufw: only GATEWAY_DOCKER_SUBNET)
                            :22    sshd            (all addresses; ufw: hypervisor bridge subnet on BACKEND_LAN_IF, EDGE_WG_IP on wg0)
@@ -46,6 +48,7 @@ Request path: Open WebUI → LiteLLM `:4000` (virtual keys, aliases `coder`, `co
 | `telemetry/*` | `/srv/telemetry/` | Starlette dashboard app + backup-status sidecar ([README](telemetry/README.md.tmpl)) |
 | `digest/*` | `/srv/digest/` | **optional** (only when `SPARK_DIGEST_HOST` is set): on-demand intelligence digest app (host network, uid 10001), `secrets/` + `state/` ([README](digest/README.md)) |
 | `traces/*` | `/srv/traces/`, data in `${MODELS_DIR}/traces` (0700, uid 10002) | **optional** (only when `SPARK_TRACES_HOST` is set): Quickwit trace store with full prompts and responses, index configs + `apply.sh`; also installs `gateway/hooks/spark_traces.py` and the Grafana Quickwit plugin, data source and dashboard ([README](traces/README.md)) |
+| `harness/*` | `/srv/harness/` (`state/` 0750 uid 10004, `secrets/` 0700 root) | **optional** (only when `SPARK_HARNESS_HOST` is set): the web harness, our own chat app with tools: `compose.yaml`, the build contexts `build/web` and `build/mcp`, `config/` ([README](harness/README.md)) |
 | `llama-swap/BENCHMARKS.md`, `models.md` | (repo only) | benchmark log and model sources ([BENCHMARKS](llama-swap/BENCHMARKS.md), [models](models.md)) |
 | `backup/*` | `/usr/local/sbin/spark-backup*.sh`, units, `${MODELS_DIR}/backups/RESTORE.md` | nightly local backup + non-destructive restore test ([RESTORE](backup/RESTORE.md.tmpl)) |
 | `backup/spark-offsite*`, `backup/offsite-setup.sh` | `/usr/local/sbin/spark-offsite.sh`, `spark-offsite.{service,timer}`, `/usr/local/bin/restic`, `/etc/spark-restic/` | optional encrypted offsite copy of the backups (restic to S3, bucket-scoped IAM user), when `RESTIC_BUCKET` is set ([OFFSITE](backup/OFFSITE.md)) |
@@ -105,12 +108,13 @@ overwrites; reports drift) → `scripts/gen-secrets.sh walter` → enable units
 `spark-backup.timer`, `spark-update-check.timer`) and run `ufw-rules.sh` → offsite backups
 (`backup/offsite-setup.sh`, only when `RESTIC_BUCKET` is set and `/etc/spark-restic/aws.env` exists) → compose stacks in order:
 traces (Quickwit, then its indexes with `traces/apply.sh`; only when `SPARK_TRACES_HOST` is set; a failure here warns and does not stop the deploy) → gateway (`--wait`) → `provision-keys.py` → webui (`--wait`) → monitoring → telemetry (`--build` only when
-its build inputs changed) → digest (key copy, `--build` likewise; only when `SPARK_DIGEST_HOST` is set).
+its build inputs changed) → digest (key copy, `--build` likewise; only when `SPARK_DIGEST_HOST` is set) →
+traces console → harness (key copy, `--build` likewise; only when `SPARK_HARNESS_HOST` is set).
 A stack is force-recreated only when one of its runtime files changed; docs (`*.md`, `*.example`) are
 installed but never recreate or rebuild anything.
 
 Optional parts are off unless `site.env` turns them on, and each prints one "off" line in the render step:
-the digest app (`SPARK_DIGEST_HOST`), the trace store (`SPARK_TRACES_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
+the digest app (`SPARK_DIGEST_HOST`), the trace store (`SPARK_TRACES_HOST`), the web harness (`SPARK_HARNESS_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
 offsite off, the offsite script, units, timer and IAM policy are not rendered, `offsite-setup.sh` does not run,
 and the installed `RESTORE.md` says in section 7 that there is no offsite copy.
 
@@ -365,6 +369,33 @@ including what is stored and who can read it: [traces/README.md](traces/README.m
 4. **Not backed up**, on purpose ([traces/README.md#backups](traces/README.md#backups)).
 5. **Rollback.** [traces/README.md#disable-and-roll-back](traces/README.md#disable-and-roll-back).
 
+## Web harness (optional)
+
+Our own chat application with tools (the trace store, the telemetry, web search, MCP servers), on
+`${BACKEND_WG_IP}:3500` at `https://${SPARK_HARNESS_HOST}` through Covenant (nginx allow-list + a fourth
+oauth2-proxy). What it is: [harness/README.md](harness/README.md); deploy checklist, cut-over onto the
+chat name and rollback: [docs/runbooks/harness-deploy.md](../docs/runbooks/harness-deploy.md).
+
+1. **Off by default.** With `SPARK_HARNESS_HOST` empty, `deploy.sh` prints one `harness: off` line:
+   nothing is installed under `/srv/harness`, the firewall scripts lose their `# >>> harness` blocks, and
+   the probe list and the backup script render as before.
+2. **Deploy.** Set `SPARK_HARNESS_HOST` (a name no other site serves: the deploy stops otherwise), and
+   `HARNESS_SEARXNG` for web search. `deploy.sh` generates the stack's secrets, builds the two images,
+   starts `app`, `mcp-telemetry`, `mcp-traces` (with the trace store on) and `searxng` (with the switch),
+   and opens 3500 to the edge only. The MCP servers and SearXNG listen on loopback and have no rule.
+3. **It uses the gateway's `orchestrator` key**, not one of its own: `deploy.sh` copies
+   `/srv/gateway/keys/orchestrator.key` to `/srv/harness/secrets/app/litellm-key` (and again whenever it
+   changes). So it needs `FRONTIER_GATEWAY="1"`, shares the frontier budget, breaker and rate limits of
+   the [frontier routes](#frontier-routes-optional) with the workstation orchestrator, and its trace
+   tools leave out every call under that alias.
+4. **It trusts the edge.** The app authorises on the identity headers of a request that carries the shared
+   secret `/srv/harness/secrets/app/edge-auth`; the edge needs the same value
+   ([runbook step 5](../docs/runbooks/harness-deploy.md#5-the-edge-secret-walter-to-covenant)). Nothing
+   else on Walter holds it, so a local process cannot speak for a user.
+5. **Backed up**: a consistent copy of `harness.db` and the rest of `/srv/harness/state`; the secrets are
+   not ([RESTORE.md](backup/RESTORE.md.tmpl), section 4b).
+6. **Rollback.** [Runbook](../docs/runbooks/harness-deploy.md#rollback).
+
 ## Frontier routes (optional)
 
 Paid provider models (Anthropic, OpenAI, Google Gemini) through the gateway, for one key only. It is the
@@ -521,6 +552,9 @@ Existing values are never overwritten and never printed.
 | container copies | `/srv/monitoring/secrets/grafana-admin-password` (0400 472:472), `/srv/monitoring/secrets/llama-swap-api-key` (0400 65534:65534), `/srv/telemetry/secrets/llama-swap-api-key` (0440 root:10001) | | copies. After a rotation, re-copy by hand (gen-secrets warns on mismatch) |
 | Hermes key (optional) | `~${BACKEND_SSH_USER}/.config/spark/hermes.key` | 0600 user | copy of `keys/hermes.key` |
 | digest LiteLLM key | `/srv/digest/secrets/digest-litellm-key` | 0440 root:10001 | copy of `keys/digest.key`, made by `deploy.sh` after provision-keys (never printed; kept if present) |
+| web harness (only when `SPARK_HARNESS_HOST` is set) | `/srv/harness/secrets/app/{edge-auth,mcp-*.token}` (0440 root:10004), `/srv/harness/secrets/mcp/mcp-*.token` (0440 root:10005), `/srv/harness/secrets/searxng/env` (0400 root; with `HARNESS_SEARXNG`) | directories 0750 / 0700 | `openssl rand -hex 32` each, once. `edge-auth` must also be on the edge: `covenant/deploy.sh --set-edge-auth` |
+| web harness gateway key | `/srv/harness/secrets/app/litellm-key` | 0440 root:10004 | copy of `keys/orchestrator.key`, made by `deploy.sh` after provision-keys and renewed when that key changes (never printed) |
+| web harness external MCP tokens | `/srv/harness/secrets/app/mcp-ext-<slug>.token` | 0440 root:10004 | **yours**: one per pair in `HARNESS_EXTERNAL_MCP`; never created or changed by a deploy |
 | restic repo password (offsite) | `/etc/spark-restic/password` | 0600 root, dir 0700 | `openssl rand -hex 24` by `offsite-setup.sh`, once. **Owner keeps an offline copy; without it the offsite backups are unrecoverable** |
 | AWS key of IAM user `spark-restic` | `/etc/spark-restic/aws.env` | 0600 root | `aws iam create-access-key`, piped straight to Walter (backup/OFFSITE.md) |
 

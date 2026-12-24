@@ -55,6 +55,17 @@ jobs:
           python3 -m pip install -q --user --break-system-packages -r walter/telemetry/build/requirements.txt
           python3 -m pytest walter/telemetry/tests -q -p no:cacheprovider -rs | tee "$RUNNER_TEMP/telemetry.txt"
           ! grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/telemetry.txt"
+      # The edge: covenant/deploy.sh as a dry run, and the gated sites as allow-lists (the traces console's and the
+      # web harness's; the second is compared with the app's own route table).
+      - name: edge tests (covenant)
+        run: python3 -m pytest covenant/tests -q -p no:cacheprovider
+      # The web harness (walter/harness): the same rule as the telemetry step, with the image's pinned requirements.
+      - name: Web harness tests
+        run: |
+          set -o pipefail
+          python3 -m pip install -q --user --break-system-packages -r walter/harness/web/requirements.txt
+          python3 -m pytest walter/harness/tests -q -p no:cacheprovider -rs | tee "$RUNNER_TEMP/harness.txt"
+          ! grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/harness.txt"
       - name: sanitizer tests (scripts/ shims and tools/deck-tools engines)
         run: python3 -m pytest scripts/tests -q -p no:cacheprovider
       # tools/tests also covers bin/deck evals / install evals / check against a fake sec-evals checkout, and C1

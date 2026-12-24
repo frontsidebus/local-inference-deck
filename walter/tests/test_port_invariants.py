@@ -2,13 +2,15 @@
 
 Covenant's nginx sites proxy to ${BACKEND_WG_IP}:<port>; Walter publishes/binds those ports on
 BACKEND_WG_IP (compose), lets only the edge reach them (docker-user-rules.sh PORTS, and the ufw
-rules for the host-network apps), and walter/deploy.sh pins DIGEST_PORT to 3300, TRACES_CONSOLE_PORT to 3400 and TRACES_PORT to 7280. The ports
-are fixed invariants: WebUI 3000, Pocket-ID 1411, LiteLLM 4000, telemetry 3200, digest 3300, traces 7280, read from
+rules for the host-network apps), and walter/deploy.sh pins DIGEST_PORT to 3300, TRACES_CONSOLE_PORT to 3400, TRACES_PORT to 7280
+and HARNESS_PORT to 3500. The ports
+are fixed invariants: WebUI 3000, Pocket-ID 1411, LiteLLM 4000, telemetry 3200, digest 3300, traces 7280, the traces
+console 3400, the web harness 3500, read from
 the C2 contract
 contracts/edge.yaml (the trusted proxy, OIDC and header parts of C2 are in contracts/tests/test_c2_edge.py).
 
-Everything is rendered with scripts/render.sh and site.env.example (digest and traces turned on with fake
-example hosts, as in test_deploy.env_on). Run:
+Everything is rendered with scripts/render.sh and site.env.example (digest, traces and the web harness turned on
+with fake example hosts, as in test_deploy.env_on). Run:
     python3 -m pytest walter/tests -q -p no:cacheprovider
 """
 import re
@@ -27,7 +29,7 @@ RENDER = REPO / "scripts" / "render.sh"
 EDGE = yaml.safe_load((REPO / "contracts" / "edge.yaml").read_text())
 INVARIANT = {k: v["port"] for k, v in EDGE["ports"].items()}
 EDGE_PORTS = set(INVARIANT.values())
-# telemetry, digest and traces bind BACKEND_WG_IP themselves (ufw-gated); the others are published by compose
+# telemetry, digest, traces and the web harness bind BACKEND_WG_IP themselves (ufw-gated); the others are published by compose
 HOST_NETWORK = {v["port"] for v in EDGE["ports"].values() if v["backend"] == "host-network"}
 # covenant site -> the backend port it must proxy to
 SITE_PORT = {v["edge_site"]: v["port"] for v in EDGE["ports"].values()}
@@ -41,11 +43,12 @@ def test_contract_pins_the_known_invariants():
     """A port change is a C2 major version: edge.yaml and this list change together, on purpose."""
     assert EDGE["contract"] == "edge" and EDGE["contract_version"].startswith("2.")
     assert INVARIANT == {"WEBUI_PORT": 3000, "POCKETID_PORT": 1411, "LITELLM_PORT": 4000,
-                         "TELEMETRY_PORT": 3200, "DIGEST_PORT": 3300, "TRACES_CONSOLE_PORT": 3400}
-    assert HOST_NETWORK == {3200, 3300, 3400}
+                         "TELEMETRY_PORT": 3200, "DIGEST_PORT": 3300, "TRACES_CONSOLE_PORT": 3400,
+                         "HARNESS_PORT": 3500}
+    assert HOST_NETWORK == {3200, 3300, 3400, 3500}
     # 2.0: Quickwit is a backend port the edge must not reach (it was the 70-traces row in 1.x)
     assert NOT_PROXIED == {"TRACES_PORT": 7280} and not set(NOT_PROXIED.values()) & EDGE_PORTS
-    assert EDGE_STACKS == ("webui", "gateway", "telemetry", "digest", "traces")
+    assert EDGE_STACKS == ("webui", "gateway", "telemetry", "digest", "traces", "harness")
 
 
 def _example_value(key):
@@ -63,6 +66,8 @@ def rendered(tmp_path_factory):
     text = EXAMPLE.read_text()
     text = re.sub(r"^SPARK_DIGEST_HOST=.*$", 'SPARK_DIGEST_HOST="digest.example.com"', text, flags=re.M)
     text = re.sub(r"^SPARK_TRACES_HOST=.*$", 'SPARK_TRACES_HOST="traces.example.com"', text, flags=re.M)
+    text = re.sub(r"^SPARK_HARNESS_HOST=.*$", 'SPARK_HARNESS_HOST="harness.example.com"', text, flags=re.M)
+    text = re.sub(r"^HARNESS_SEARXNG=.*$", 'HARNESS_SEARXNG="1"', text, flags=re.M)
     env = tmp / "site.env"
     env.write_text(text)
     out = {}
@@ -98,6 +103,38 @@ def test_deploy_pins_traces_ports():
     text = (REPO / "walter/deploy.sh").read_text()
     assert re.search(r"TRACES_PORT:-7280\} != 7280", text) and re.search(r"TRACES_CONSOLE_PORT:-3400\} != 3400", text)
     assert _example_value("TRACES_PORT") == "7280"
+
+
+def test_deploy_pins_harness_port():
+    assert re.search(r"HARNESS_PORT:-3500\} == 3500 \]\] \\\n\s+\|\| die", (REPO / "walter/deploy.sh").read_text())
+    assert _example_value("HARNESS_PORT") == "3500"
+
+
+# The web harness's other listeners: its MCP servers and its SearXNG. Loopback only, never admitted, never proxied.
+HARNESS_LOOPBACK = {3510, 3511, 3520}
+
+
+def test_harness_side_services_are_loopback_only_and_never_admitted(rendered):
+    """Only the app's port leaves the backend. The MCP servers hold a bearer token each and SearXNG has no
+    authentication at all, so none of the three may bind anything but 127.0.0.1, and no firewall rule and no edge
+    site may name their ports. settings.yml and the compose file must agree on SearXNG's listener."""
+    compose = rendered["walter/harness/compose.yaml"]
+    assert sorted(re.findall(r"^\s*BIND: (\S+)\s*$", compose, re.M)) == sorted(
+        [f"{BACKEND_WG_IP}:3500", "127.0.0.1:3510", "127.0.0.1:3511"])
+    assert re.search(r"^\s*GRANIAN_HOST: 127\.0\.0\.1$", compose, re.M) and re.search(r'^\s*GRANIAN_PORT: "3520"$', compose, re.M)
+    assert re.search(r"^\s*BIND_ADDRESS: 127\.0\.0\.1:3520$", compose, re.M)
+    settings = (REPO / "walter/harness/staging/searxng/settings.yml").read_text()
+    assert re.search(r'^  bind_address: "127\.0\.0\.1"$', settings, re.M) and re.search(r"^  port: 3520$", settings, re.M)
+    assert "0.0.0.0" not in re.sub(r"#.*", "", compose) and "ports:" not in re.sub(r"#.*", "", compose)
+    assert len(re.findall(r"^\s*network_mode: host$", compose, re.M)) == 1          # the anchor every service merges
+    for name in ("walter/firewall/ufw-rules.sh", "walter/firewall/docker-user-rules.sh"):
+        code = re.sub(r"(^|\s)#.*", "", rendered[name])
+        for port in HARNESS_LOOPBACK:
+            assert not re.search(rf"\b{port}\b", code), (name, port)
+    for name, text in rendered.items():
+        if "/sites-available/" in name:
+            assert not re.search(r":(3510|3511|3520)\b", re.sub(r"#.*", "", text)), name
+    assert not HARNESS_LOOPBACK & (EDGE_PORTS | set(NOT_PROXIED.values()))
 
 
 def test_the_edge_cannot_reach_the_ports_it_must_not(rendered):
@@ -151,9 +188,9 @@ def test_backend_compose_serves_the_invariant_ports(rendered):
     assert published | bound == EDGE_PORTS
 
 
-def _docker_user_ports(text, digest=True, traces=True):
-    # walter/deploy.sh drops the digest / traces blocks when SPARK_DIGEST_HOST / SPARK_TRACES_HOST is empty
-    for name, on in (("digest", digest), ("traces", traces)):
+def _docker_user_ports(text, digest=True, traces=True, harness=True):
+    # walter/deploy.sh drops the digest / traces / harness blocks when that component's host key is empty
+    for name, on in (("digest", digest), ("traces", traces), ("harness", harness)):
         if not on:
             text = re.sub(rf"^# >>> {name}.*?^# <<< {name}.*?$", "", text, flags=re.M | re.S)
     ports = set()
@@ -168,6 +205,7 @@ def test_docker_user_guards_the_invariant_ports(rendered):
     assert _docker_user_ports(text) == guarded
     assert _docker_user_ports(text, digest=False) == guarded - {3300}
     assert _docker_user_ports(text, traces=False) == guarded - {3400, 7280}
+    assert _docker_user_ports(text, harness=False) == guarded - {3500}
     assert re.search(rf"^EDGE={re.escape(EDGE_WG_IP)}$", text, re.M)
     assert re.search(rf"^SVC_IP={re.escape(BACKEND_WG_IP)}$", text, re.M)
 

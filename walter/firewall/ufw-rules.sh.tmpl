@@ -63,4 +63,10 @@ if ufw show added | grep -q '^ufw allow in on wg0 from ${EDGE_WG_IP} to ${BACKEN
 fi
 
 # <<< traces
+# >>> harness (opt-in: walter/deploy.sh drops this block unless SPARK_HARNESS_HOST is set)
+# Edge -> web harness (host network, so it is gated here and not by DOCKER-USER). The app's own port only: its
+# MCP servers (3510, 3511) and its SearXNG (3520) listen on loopback and have no rule.
+ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3500 comment 'covenant -> web harness (host-network)'
+
+# <<< harness
 ufw --force enable

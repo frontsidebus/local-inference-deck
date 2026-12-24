@@ -222,3 +222,23 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Not done.** Per-user views (everyone in the group still reads everything; the console sees who is signed in but does not filter by it). A real join between agent sessions and LLM calls (the hook and the gateway share no id). Answers computed by the model from results (it never sees results, on purpose). Saved searches. Field projection: Quickwit 0.9 returns whole documents, so a result page is clipped in the console, not in the store.
 
 **Revisit when** Hermes can pass its session id to the gateway (then the Sessions page becomes a join), or a second person needs their own traces only (the console is the place for that filter), or Langfuse is built (phase 2 of decision 15) and makes this console redundant.
+
+## 17. Web harness in production: the shared orchestrator key, identity from the edge, a host name of its own
+
+**Date:** 2026-12-24 · **Status:** accepted · **Builds on:** the [frontier routes](../walter/README.md#frontier-routes-optional) and [16](#16-traces-console-our-own-read-only-ui-over-quickwit-with-questions-translated-by-a-local-model)
+
+**Context.** The web harness ([walter/harness](../walter/harness/README.md)) existed as a prototype that ran on loopback in development mode. Putting it behind the edge needed five choices that its design had left to the owner: which gateway key it uses, where web search comes from, how an external MCP server is connected, how the app learns who the user is, and under which name it is served.
+
+**Decision.** An optional component, off unless `SPARK_HARNESS_HOST` is set ([as built](../walter/harness/ARCHITECTURE.md#155-the-wiring-as-built), [runbook](runbooks/harness-deploy.md)):
+
+- **Gateway key:** the harness holds a copy of the `orchestrator` key. No new key class, budget or breaker; `provision-keys.py` and contract C3 are unchanged.
+- **Identity:** the app has no login. It authorises on `X-Forwarded-User` and `X-Forwarded-Groups`, which the edge sets from the oauth2-proxy answer, and only on a request that carries a shared secret. The secret is generated on Walter and delivered once to the edge through a pipe (`covenant/deploy.sh --set-edge-auth`); it is in no repository, template or slice. Contract C2 2.1 names this one site as authorising.
+- **Web search:** a self-hosted SearXNG next to the app, loopback only, behind its own switch, the image pinned by tag and digest.
+- **External MCP servers:** a site value (`slug=https-url`) and a token file the operator installs.
+- **Name:** its own site, `80-harness`. Both deploys refuse a name another site serves, so replacing Open WebUI on the chat name is a deliberate cut-over (rename Open WebUI first), with a rollback.
+
+**Cost.** Web chat and the workstation orchestrator share one frontier budget, one breaker and one set of rate limits, and are one `key_alias` in the trace store: the harness's trace tools therefore leave out the workstation orchestrator's calls with its own. The edge is now part of an app's access control: a mistake in `80-harness` (a location without the secret, an identity header taken from the client) is an authorisation bug, which is why the site is an allow-list with tests that compare it with the app's routes. The secret exists on two hosts and must be delivered again after a restore of Walter. SearXNG is a third-party container with dated builds whose engines break; its queries leave from Walter's address. One more port (3500), a fourth oauth2-proxy, one more image pinned by hand.
+
+**Not done.** A key class of the harness's own (the original design: separate budget, separate alias in the traces). Retiring Open WebUI (the chat site stays in C2's required set). A public probe of the harness name. Automatic delivery of the edge secret (no deploy script connects from one host to the other).
+
+**Revisit when** the shared budget is exhausted by one side at the other's expense, or the trace tools need to see the workstation orchestrator's calls (both: give the harness its own key class), or a second edge or a second backend appears (then the secret needs real distribution).

@@ -89,6 +89,9 @@ scrape_configs:
           - http://${BACKEND_WG_IP}:3000/health              # Open WebUI
           - http://${BACKEND_WG_IP}:1411/healthz             # Pocket-ID
           - http://${BACKEND_WG_IP}:8080/health              # llama-swap
+          # @@if SPARK_HARNESS_HOST@@
+          - http://${BACKEND_WG_IP}:3500/healthz             # web harness (walter/harness; opt-in)
+          # @@endif@@
         labels: { scope: internal }
     relabel_configs: &bb_relabel
       - source_labels: [__address__]

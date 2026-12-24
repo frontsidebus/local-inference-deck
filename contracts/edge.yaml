@@ -5,11 +5,11 @@
 # Versioning (contracts/README.md): minor = additive; major = a changed port, a removed or renamed key or header,
 # or a changed meaning.
 contract: edge
-contract_version: "2.0"
+contract_version: "2.1"
 
 # Backend ports on BACKEND_WG_IP that edge nginx proxies to. FIXED INVARIANTS: site.env carries them for the
-# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT and TRACES_CONSOLE_PORT; compose and firewall
-# use them).
+# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT, TRACES_CONSOLE_PORT and HARNESS_PORT;
+# compose and firewall use them).
 backend_bind: BACKEND_WG_IP
 ports:
   WEBUI_PORT:     {port: 3000, edge_site: 20-chat,      host: SPARK_CHAT_HOST,      stack: webui,     backend: published}
@@ -23,6 +23,10 @@ ports:
   # longer has a route or a firewall rule to 7280 (see not_proxied below), which is why this is a major version.
   TRACES_CONSOLE_PORT: {port: 3400, edge_site: 70-traces, host: SPARK_TRACES_HOST,  stack: traces,    backend: host-network,
                    optional: "SPARK_TRACES_HOST empty = off (both deploy.sh skip every traces part)"}
+  # 2.1: the web harness (walter/harness), the only thing 80-harness proxies. Its MCP servers (3510, 3511) and
+  # its SearXNG (3520) listen on the backend's loopback: they are not on BACKEND_WG_IP and no rule names them.
+  HARNESS_PORT:   {port: 3500, edge_site: 80-harness,   host: SPARK_HARNESS_HOST,   stack: harness,   backend: host-network,
+                   optional: "SPARK_HARNESS_HOST empty = off (both deploy.sh skip every harness part)"}
 
 # Backend ports that exist on BACKEND_WG_IP and that the edge must NOT be able to reach: no nginx site proxies to
 # them and no walter firewall rule admits EDGE_WG_IP. They stay site.env keys because backend code uses them.
@@ -69,11 +73,35 @@ oidc:
       relying_party: covenant/oauth2-proxy/oauth2-proxy-traces.cfg.tmpl
       edge_listener: "127.0.0.1:4182"
       optional: SPARK_TRACES_HOST
+    harness:
+      id_key: OAUTH2_PROXY_HARNESS_CLIENT_ID
+      group_key: HARNESS_GROUP
+      callback: "https://${SPARK_HARNESS_HOST}/oauth2/callback"
+      relying_party: covenant/oauth2-proxy/oauth2-proxy-harness.cfg.tmpl
+      edge_listener: "127.0.0.1:4183"
+      optional: SPARK_HARNESS_HOST
 
-# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest, 70-traces). The edge sets them only from
-# auth_request_set and blanks the oauth2-proxy originals; the backend apps display them and never authorise on them.
+# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest, 70-traces, 80-harness). The edge sets them
+# only from auth_request_set and blanks the oauth2-proxy originals. The apps behind 50, 60 and 70 display them and
+# never authorise on them.
 auth_headers:
-  gated_sites: [50-telemetry, 60-digest, 70-traces]
+  gated_sites: [50-telemetry, 60-digest, 70-traces, 80-harness]
   set: [X-Forwarded-User, X-Forwarded-Email]
   cleared: [X-Auth-Request-User, X-Auth-Request-Email]
   gateway: "Authorization: Bearer <key> is passed through to LiteLLM (40-api); the edge adds no identity header"
+  # 2.1: the one site whose app AUTHORISES on what the edge sends. The web harness has no login of its own: it keys
+  # every user's data on X-Forwarded-User and takes the admin role from X-Forwarded-Groups (never from the email),
+  # and it accepts a request only when it carries shared_secret.header with the value both hosts hold. So on this
+  # site the three `set` headers and the secret are part of the seam: removing or renaming one is a major version.
+  authorising_sites:
+    80-harness:
+      set: [X-Forwarded-User, X-Forwarded-Email, X-Forwarded-Groups]
+      cleared: [X-Auth-Request-User, X-Auth-Request-Email, X-Auth-Request-Groups, X-Auth-Request-Preferred-Username,
+                X-HTTP-Method-Override, Cookie, Authorization]
+      authorises_on: [X-Forwarded-User, X-Forwarded-Groups]
+      shared_secret:
+        header: X-Harness-Edge-Auth
+        edge_file: /etc/nginx-secrets/harness-edge-auth.conf      # root 0600: one proxy_set_header line
+        backend_file: /srv/harness/secrets/app/edge-auth          # root:10004 0440: the value, generated on Walter
+        delivery: "covenant/deploy.sh --set-edge-auth reads the value on stdin; it is in no repository, template or slice"
+      backend_setting: {walter/harness/compose.yaml.tmpl: "EDGE_AUTH_FILE: /run/secrets/edge-auth"}
