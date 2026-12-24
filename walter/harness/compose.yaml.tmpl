@@ -1,0 +1,191 @@
+# /srv/harness/compose.yaml - Walter web harness (${SPARK_HARNESS_HOST} via Covenant)
+#
+# The production form of staging/compose.staging.yaml (ARCHITECTURE.md 15.2 and 15.5): the same images and
+# hardening, no development mode, the app on the tunnel address instead of loopback.
+#
+# Networking: network_mode: host, like telemetry, digest and traces. Nothing is published ("ports:" does
+# not appear in this file) and nothing listens on the LAN address or 0.0.0.0:
+#   app            ${BACKEND_WG_IP}:3500   IP_FREEBIND, so it starts before wg0 is up. ufw admits
+#                                          ${EDGE_WG_IP} on wg0 to this port and nobody else, and every
+#                                          request must carry the edge's shared secret (X-Harness-Edge-Auth)
+#   mcp-traces     127.0.0.1:3510          bearer token; rendered only when SPARK_TRACES_HOST is set
+#   mcp-telemetry  127.0.0.1:3511          bearer token
+#   searxng        127.0.0.1:3520          no token; rendered only when HARNESS_SEARXNG is set
+# The three loopback ports have no firewall rule and no edge route.
+#
+# Identity: there is NO DEV_IDENTITY here and there must never be one. The app trusts X-Forwarded-User and
+# X-Forwarded-Groups only on a request that carries the edge secret; 80-harness on Covenant sets all three.
+#
+# Secrets are files, never values in this file:
+#   ./secrets/app  ->  /run/secrets of app            litellm-key (a copy of the gateway's orchestrator key),
+#                                                     edge-auth, mcp-*.token, mcp-ext-<slug>.token
+#   ./secrets/mcp  ->  /run/secrets of the servers    mcp-traces.token, mcp-telemetry.token
+#   ./secrets/searxng/env  ->  the environment of searxng: one line, SEARXNG_SECRET=<value> (root 0400; read
+#                              by docker compose as an env_file, because SearXNG takes its key from the
+#                              environment only)
+# The directories are mounted, not the files, so the stack starts before a key exists.
+# Secrets entered in the admin UI go to the named volume harness-secrets (harness_harness-secrets), which is
+# in no backup. State: ./state (SQLite, the user salt, the tool registry), 0750 uid 10004.
+name: harness
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  app:
+    <<: *hardening
+    build: { context: ./build/web }
+    image: walter-harness:local
+    user: "10004:10004"
+    command: ["python", "-m", "web_harness.main"]
+    environment:
+      BIND: ${BACKEND_WG_IP}:3500
+      STATE_DIR: /state
+      SECRETS_DIR: /secrets
+      LITELLM_URL: http://${BACKEND_WG_IP}:4000/v1
+      # The gateway's orchestrator key (frontier-capable, its budget and breaker), shared with the other
+      # orchestrator on purpose: no key class of the harness's own.
+      LITELLM_KEY_FILE: /run/secrets/litellm-key
+      FALLBACK_MODEL: coder
+      EDGE_AUTH_FILE: /run/secrets/edge-auth
+      MODEL_INDEX_FILE: /config/model-index.toml
+      # @@if HARNESS_ADMIN_GROUP@@
+      ADMIN_GROUP: "${HARNESS_ADMIN_GROUP}"
+      # @@else@@
+      ADMIN_GROUP: "harness-admins"
+      # @@endif@@
+      # @@if HARNESS_ADMINS@@
+      ADMIN_USERS: "${HARNESS_ADMINS}"
+      # @@endif@@
+      # @@if SPARK_TRACES_HOST@@
+      MCP_TRACES_URL: http://127.0.0.1:3510/mcp
+      MCP_TRACES_TOKEN_FILE: /run/secrets/mcp-traces.token
+      # @@endif@@
+      MCP_TELEMETRY_URL: http://127.0.0.1:3511/mcp
+      MCP_TELEMETRY_TOKEN_FILE: /run/secrets/mcp-telemetry.token
+      # @@if HARNESS_EXTERNAL_MCP@@
+      # slug=https-url pairs; the token of each is /run/secrets/mcp-ext-<slug>.token (no file: "unconfigured")
+      EXTERNAL_MCP: "${HARNESS_EXTERNAL_MCP}"
+      # @@endif@@
+      # @@if HARNESS_SEARXNG@@
+      # The deployment's own SearXNG: web search is on by default and uses it, and the search provider
+      # alone may reach this address (it is in no allow-list: web_fetch of it is refused).
+      SEARXNG_URL: http://127.0.0.1:3520
+      # @@endif@@
+    volumes:
+      - ./state:/state
+      - harness-secrets:/secrets
+      - ./config/model-index.toml:/config/model-index.toml:ro
+      # the directory, not the files: the stack starts whether or not a key has been created yet
+      - ./secrets/app:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://${BACKEND_WG_IP}:3500/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # @@if SPARK_TRACES_HOST@@
+  mcp-traces:
+    <<: *hardening
+    # built by mcp-telemetry (always on): two services building one tag in parallel fail
+    image: walter-harness-mcp:local
+    user: "10005:10005"
+    command: ["python", "-m", "spark_mcp.traces"]
+    environment:
+      BIND: 127.0.0.1:3510
+      CONSOLE_URL: http://${BACKEND_WG_IP}:3400
+      # The alias of the key in secrets/app/litellm-key. Every call made under it is left out of every
+      # answer of this server: all users of the harness share that key, so those calls are other users'
+      # conversations. The key is shared with the orchestrator, so its calls are left out as well.
+      HARNESS_KEY_ALIAS: orchestrator
+      TOKEN_FILE: /run/secrets/mcp-traces.token
+    volumes:
+      - ./secrets/mcp:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3510/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # @@endif@@
+  mcp-telemetry:
+    <<: *hardening
+    build: { context: ./build/mcp }
+    image: walter-harness-mcp:local
+    user: "10005:10005"
+    command: ["python", "-m", "spark_mcp.telemetry"]
+    environment:
+      BIND: 127.0.0.1:3511
+      TELEMETRY_URL: http://${BACKEND_WG_IP}:3200
+      PROM_URL: http://127.0.0.1:9090
+      TOKEN_FILE: /run/secrets/mcp-telemetry.token
+    volumes:
+      - ./secrets/mcp:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3511/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # @@if HARNESS_SEARXNG@@
+  # The self-hosted metasearch engine behind web_search (ARCHITECTURE.md 11.5). A third-party image, pinned
+  # by its dated tag and that tag's digest (pinned 2026-12-24); SearXNG has no versioned releases. Upgrading
+  # is a commit: README.md, "Web search".
+  searxng:
+    <<: *hardening
+    image: searxng/searxng:2026.12.22-3d7dbb6a3@sha256:56b2e6d3c3d1ba7dc91d85404a84fadf9138e7ccb88bdd55571f2840390354e6
+    # the image's own unprivileged user; named so that no entry point starts as root
+    user: "977:977"
+    environment:
+      # The listener, three times, because the server inside the image changed (uWSGI, then Granian) and
+      # with network_mode: host a wrong guess would listen on every interface. settings.yml says the same.
+      GRANIAN_HOST: 127.0.0.1
+      GRANIAN_PORT: "3520"
+      BIND_ADDRESS: 127.0.0.1:3520
+      # the entry point must not try to chown the read-only mount
+      FORCE_OWNERSHIP: "false"
+    env_file:
+      - { path: ./secrets/searxng/env, required: false }
+    volumes:
+      - ./config/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/cache/searxng:size=32m,uid=977,gid=977,mode=0700
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3520/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # @@endif@@
+volumes:
+  harness-secrets: {}

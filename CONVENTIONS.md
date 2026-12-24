@@ -42,6 +42,7 @@ SPARK_ID_HOST=id.example.com
 SPARK_TELEMETRY_HOST=telemetry.example.com
 SPARK_DIGEST_HOST=""                     # optional digest app; empty = off (e.g. digest.example.com)
 SPARK_TRACES_HOST=""                     # optional trace store; empty = off (e.g. traces.example.com)
+SPARK_HARNESS_HOST=""                    # optional web harness; empty = off (e.g. harness.example.com)
 LETSENCRYPT_EMAIL=admin@example.com
 ADMIN_EMAIL=admin@example.com            # Open WebUI break-glass local admin
 # --- network
@@ -62,6 +63,8 @@ HARNESS_KEYS="claude-code codex hermes opencode open-webui"
 TELEMETRY_GROUP=telemetry-viewers
 DIGEST_GROUP=digest-viewers             # only used when SPARK_DIGEST_HOST is set
 TRACES_GROUP=traces-viewers             # only used when SPARK_TRACES_HOST is set
+HARNESS_GROUP=harness-users             # only used when SPARK_HARNESS_HOST is set
+HARNESS_ADMIN_GROUP=harness-admins      # ditto: the admins inside the web harness
 CHAT_GROUP=chat-users
 ```
 

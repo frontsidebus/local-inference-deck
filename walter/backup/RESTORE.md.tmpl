@@ -25,6 +25,9 @@ Run the non-destructive restore test (uses throwaway containers only):
 | `pg-globals.sql` | `pg_dumpall --globals-only` (roles; the compose env recreates `litellm` anyway) |
 | `webui.db` | Online `sqlite3 .backup` of Open WebUI's `webui.db` (integrity-checked) |
 | `pocket-id.db` | Online `sqlite3 .backup` of Pocket-ID's `pocket-id.db` (integrity-checked) |
+<!-- @@if SPARK_HARNESS_HOST@@ -->
+| `harness.db` | Online `sqlite3 .backup` of the web harness's `harness.db` (conversations; integrity-checked). Absent while the app has never run. `config.tar.zst` leaves out the live `harness.db*` files and `/srv/harness/secrets` |
+<!-- @@endif@@ -->
 | `pocket-id-export.zip` | `pocket-id export` (official full export; usable with `pocket-id import`) |
 | `vol-open-webui-data.tar.zst` | Volume `webui_open-webui-data` **minus** `./cache` (re-downloadable models) and the live `webui.db*` files |
 | `vol-pocket-id-data.tar.zst` | Volume `webui_pocket-id-data` **minus** the live `pocket-id.db*` files |
@@ -117,6 +120,28 @@ sudo docker exec pocket-id /app/pocket-id healthcheck
 
 Alternative: run `pocket-id import` from `$S/pocket-id-export.zip` into an empty data volume
 (see `docker exec pocket-id /app/pocket-id import --help`).
+<!-- @@if SPARK_HARNESS_HOST@@ -->
+
+## 4b. Web harness (`/srv/harness/state`)
+
+The conversations are `harness.db`; the user salt and the tool registry are files of `/srv/harness/state`
+inside `config.tar.zst` (restore them from the **same** snapshot: the salt is what the pseudonyms sent to
+the gateway are derived from). The app's files are owned by uid 10004.
+
+```bash
+cd /srv/harness
+sudo docker compose stop app
+sudo zstd -dc "$S/config.tar.zst" | sudo tar -C / --numeric-owner -xpf - srv/harness/state
+sudo rm -f state/harness.db-wal state/harness.db-shm
+sudo install -m 0600 -o 10004 -g 10004 "$S/harness.db" state/harness.db
+sudo docker compose up -d app
+```
+
+Not in any backup, on purpose: `/srv/harness/secrets` (run `walter/deploy.sh`: it recreates the key copy
+and generates new tokens and a new edge secret, which must then be delivered to the edge again with
+`covenant/deploy.sh --set-edge-auth --force`; `mcp-ext-*.token` files are installed by hand again) and the
+volume `harness_harness-secrets` (secrets entered in the admin UI: enter them again).
+<!-- @@endif@@ -->
 
 ## 5. Host config: llama-swap, firewall, units
 

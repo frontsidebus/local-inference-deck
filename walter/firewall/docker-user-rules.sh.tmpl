@@ -37,6 +37,9 @@ PORTS="$PORTS 3300"   # 3300: digest (host-network, like telemetry)
 # >>> traces (opt-in: walter/deploy.sh drops this block unless SPARK_TRACES_HOST is set)
 PORTS="$PORTS 7280 3400"   # traces: Quickwit and the console (host-network, like telemetry)
 # <<< traces
+# >>> harness (opt-in: walter/deploy.sh drops this block unless SPARK_HARNESS_HOST is set)
+PORTS="$PORTS 3500"   # 3500: web harness (host-network, like telemetry)
+# <<< harness
 
 $IPT -w -N DOCKER-USER 2>/dev/null || true
 $IPT -w -N "$CHAIN" 2>/dev/null || true

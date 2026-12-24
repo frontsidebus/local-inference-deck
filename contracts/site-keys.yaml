@@ -19,7 +19,7 @@
 contract_version: 1
 components:
   - {"name": "global", "description": "shared core (identity, network); scripts/render.sh, gen-secrets.sh and check-sanitized.sh read the whole site env"}
-  - {"name": "walter", "description": "backend VM: walter/deploy.sh and the walter/**/*.tmpl templates it renders (the digest app and the trace store included)"}
+  - {"name": "walter", "description": "backend VM: walter/deploy.sh and the walter/**/*.tmpl templates it renders (the digest app, the trace store and the web harness included)"}
   - {"name": "covenant", "description": "edge: covenant/deploy.sh (--env FILE), its scripts and scripts/secrets.d/covenant.sh"}
   - {"name": "digest", "description": "optional digest app: walter/digest (deployed by walter/deploy.sh, gated on the edge by covenant)"}
   - {"name": "clients", "description": "workstation harnesses: clients/install.sh, clients/bin/spark-model, clients/hermes templates"}
@@ -47,6 +47,7 @@ keys:
   - {"name": "SPARK_TELEMETRY_HOST", "active": true, "owner": "global", "consumers": ["walter", "covenant", "judge"], "required": true, "default": "telemetry.example.com", "sanitize": "check"}
   - {"name": "SPARK_DIGEST_HOST", "active": true, "owner": "digest", "consumers": ["walter", "covenant", "digest", "judge"], "required": false, "default": "\"\"", "sanitize": "check", "note": "empty = digest off; read by covenant/deploy.sh, scripts/secrets.d/covenant.sh, walter/deploy.sh and the walter firewall and digest templates"}
   - {"name": "SPARK_TRACES_HOST", "active": true, "owner": "walter", "consumers": ["walter", "covenant", "judge"], "required": false, "default": "\"\"", "sanitize": "check", "note": "empty = traces off; read by covenant/deploy.sh, scripts/secrets.d/covenant.sh, walter/deploy.sh and the walter firewall, gateway and traces templates"}
+  - {"name": "SPARK_HARNESS_HOST", "active": true, "owner": "walter", "consumers": ["walter", "covenant", "judge"], "required": false, "default": "\"\"", "sanitize": "check", "note": "empty = web harness off; read by covenant/deploy.sh, scripts/secrets.d/covenant.sh and walter.sh, walter/deploy.sh and the walter firewall, monitoring, backup and harness templates. Both deploy.sh refuse a name that another site serves"}
   - {"name": "LETSENCRYPT_EMAIL", "active": true, "owner": "covenant", "consumers": ["covenant", "judge"], "required": true, "default": "admin@example.com", "sanitize": "check"}
   - {"name": "ADMIN_EMAIL", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": false, "default": "admin@example.com", "sanitize": "check", "note": "no code reads it: the Open WebUI break-glass login named in walter/README.md"}
   - {"name": "EDGE_PUBLIC_IP", "active": true, "owner": "global", "consumers": ["walter", "judge"], "required": true, "default": "203.0.113.10", "sanitize": "check"}
@@ -70,6 +71,9 @@ keys:
   - {"name": "TELEMETRY_GROUP", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": true, "default": "telemetry-viewers", "sanitize": "generic"}
   - {"name": "DIGEST_GROUP", "active": true, "owner": "digest", "consumers": ["covenant"], "required": false, "default": "digest-viewers", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when the digest is on"}
   - {"name": "TRACES_GROUP", "active": true, "owner": "walter", "consumers": ["covenant"], "required": false, "default": "traces-viewers", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when traces is on"}
+  - {"name": "HARNESS_GROUP", "active": true, "owner": "walter", "consumers": ["covenant"], "required": false, "default": "harness-users", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when the web harness is on"}
+  - {"name": "HARNESS_ADMIN_GROUP", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "harness-admins", "sanitize": "generic", "note": "walter/deploy.sh defaults it when the web harness is on"}
+  - {"name": "HARNESS_ADMINS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check-list", "note": "user ids as the edge sends them (X-Forwarded-User); walter/deploy.sh refuses one outside [A-Za-z0-9._@+-]{1,96}"}
   - {"name": "CHAT_GROUP", "active": true, "owner": "walter", "consumers": ["walter"], "required": true, "default": "chat-users", "sanitize": "generic"}
   - {"name": "WG_SUBNET", "active": true, "owner": "covenant", "consumers": ["walter", "covenant", "judge"], "required": true, "default": "10.100.0.0/24", "sanitize": "check"}
   - {"name": "WG_BACKEND_PUBLIC_KEY", "active": true, "owner": "covenant", "consumers": ["covenant", "judge"], "required": true, "default": "CHANGEME", "sanitize": "check"}
@@ -80,9 +84,11 @@ keys:
   - {"name": "DIGEST_PORT", "active": true, "owner": "digest", "consumers": ["walter", "covenant"], "required": false, "default": "3300", "sanitize": "generic", "note": "must stay 3300; covenant/deploy.sh defaults it, walter/deploy.sh refuses any other value"}
   - {"name": "TRACES_PORT", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "7280", "sanitize": "generic", "note": "must stay 7280 (Quickwit); walter/deploy.sh refuses any other value. Backend only: the edge does not proxy to it"}
   - {"name": "TRACES_CONSOLE_PORT", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": false, "default": "3400", "sanitize": "generic", "note": "must stay 3400 (the traces console); covenant/deploy.sh defaults it, walter/deploy.sh refuses any other value"}
+  - {"name": "HARNESS_PORT", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": false, "default": "3500", "sanitize": "generic", "note": "must stay 3500 (the web harness); covenant/deploy.sh defaults it, walter/deploy.sh refuses any other value"}
   - {"name": "OAUTH2_PROXY_CLIENT_ID", "active": true, "owner": "covenant", "consumers": ["walter", "covenant", "judge"], "required": true, "default": "telemetry", "sanitize": "generic"}
   - {"name": "OAUTH2_PROXY_DIGEST_CLIENT_ID", "active": true, "owner": "covenant", "consumers": ["covenant", "judge"], "required": false, "default": "digest", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when the digest is on"}
   - {"name": "OAUTH2_PROXY_TRACES_CLIENT_ID", "active": true, "owner": "covenant", "consumers": ["covenant", "judge"], "required": false, "default": "traces", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when traces is on"}
+  - {"name": "OAUTH2_PROXY_HARNESS_CLIENT_ID", "active": true, "owner": "covenant", "consumers": ["covenant", "judge"], "required": false, "default": "harness", "sanitize": "generic", "note": "covenant/deploy.sh defaults it when the web harness is on"}
   - {"name": "SPARK_SITE_NAME", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": true, "default": "\"spark\"", "sanitize": "check"}
   - {"name": "TELEMETRY_GPU_EXPECTED_WIDTH", "active": false, "owner": "walter", "consumers": ["walter", "hypervisor"], "required": false, "default": "8", "sanitize": "check"}
   - {"name": "MODELS_FS_UUID", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": true, "default": "CHANGEME", "sanitize": "check"}
@@ -91,6 +97,8 @@ keys:
   - {"name": "RESTIC_BUCKET", "active": true, "owner": "walter", "consumers": ["walter", "judge"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "RESTIC_REGION", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "us-east-1", "sanitize": "check"}
   - {"name": "TRACES_RETENTION_DAYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "90", "sanitize": "check", "note": "days; walter/deploy.sh writes it into the Quickwit index configs (default 90)"}
+  - {"name": "HARNESS_SEARXNG", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check", "note": "non-empty = the SearXNG service of walter/harness/compose.yaml.tmpl and its secret; ignored while SPARK_HARNESS_HOST is empty"}
+  - {"name": "HARNESS_EXTERNAL_MCP", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check-list", "note": "slug=https-url pairs; walter/deploy.sh validates the shape. The tokens are files the operator installs, never site values"}
   - {"name": "SANDBOX_KEY_SECRET", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "SANDBOX_KEY_FLAG", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "/spark/lab-sandbox/enabled", "sanitize": "check"}
   - {"name": "SANDBOX_KEY_REGION", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "us-east-1", "sanitize": "check"}

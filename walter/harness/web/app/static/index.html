@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070d">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Harness</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/orbitron-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/js/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-scan" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="top-row">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>SPARK<span class="slash">//</span>HARNESS</h1>
+        <div class="brand-sub mono">chat · agents · tools</div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <a class="nav-a" id="nav-chat" href="#/">Chat</a>
+      <a class="nav-a" id="nav-admin" href="#/admin/connections" hidden>Admin</a>
+    </nav>
+    <div class="top-right">
+      <div id="budget-pill" class="pill pill-wait" role="status" hidden>
+        <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">BUDGET —</span>
+      </div>
+      <div id="status-pill" class="pill pill-wait" role="status" aria-live="polite">
+        <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">CONNECTING</span>
+      </div>
+      <div class="viewer mono" id="viewer" hidden></div>
+    </div>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden role="alert"></div>
+
+<div class="shell">
+  <aside id="sidebar" class="sidebar"></aside>
+  <main id="view" class="view-chat" tabindex="-1">
+    <noscript><p class="note">The harness needs JavaScript.</p></noscript>
+  </main>
+</div>
+</body>
+</html>

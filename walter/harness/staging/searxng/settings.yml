@@ -1,0 +1,58 @@
+# walter/harness/staging/searxng/settings.yml - the SearXNG instance behind the harness's web_search tool.
+#
+# Mounted read-only at /etc/searxng/settings.yml by the service "searxng" of compose.staging.yaml (the
+# profile "search"). One client, the harness app, on loopback: no browser is meant to use this instance.
+#
+# NOT in this file, on purpose: server.secret_key. It comes from the environment variable SEARXNG_SECRET,
+# which compose reads from secrets/searxng/env (not committed; ../README.md says how to generate it).
+# Without it SearXNG keeps its built-in placeholder key and refuses to start.
+#
+# Written from SearXNG's documentation and never run against the pinned image: ../README.md lists what
+# the first start has to confirm. The file stays inside the YAML subset the packaging tests can read
+# (flow mappings for list items, no multi-line scalars).
+
+# every setting that is not named here keeps the default of the image; of the engines only these remain
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - mojeek
+      - startpage
+      - google
+      - bing
+      - qwant
+      - yahoo
+
+general:
+  debug: false
+  instance_name: harness-search
+  enable_metrics: false          # no /stats, no engine timing records
+
+search:
+  safe_search: 1                 # 0 off, 1 moderate, 2 strict
+  autocomplete: ""               # no second outbound request per keystroke; nobody types here
+  # the harness asks for format=json; an instance without "json" here answers that with 403
+  formats: [html, json]
+
+server:
+  bind_address: "127.0.0.1"
+  port: 3520
+  limiter: false                 # the bot limiter needs a Valkey and is for public instances
+  public_instance: false
+  image_proxy: false             # the harness never loads result images
+  method: GET
+
+outgoing:
+  request_timeout: 5.0           # per engine; the harness gives the whole search 15 s
+  max_request_timeout: 10.0
+
+engines:
+  - { name: duckduckgo, disabled: false }
+  - { name: brave, disabled: false }
+  - { name: mojeek, disabled: false }
+  - { name: startpage, disabled: false }
+  - { name: google, disabled: false }
+  - { name: bing, disabled: false }
+  - { name: qwant, disabled: false }
+  - { name: yahoo, disabled: false }

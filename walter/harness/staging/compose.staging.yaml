@@ -1,0 +1,186 @@
+# walter/harness/staging/compose.staging.yaml - the web harness as a STAGING project on the backend (tier B).
+#
+# A plain compose file, not a template: docker compose interpolates it from the .env next to it (not
+# committed; env.example lists the names). It runs the two images of the component under the project name
+# harness-staging, on loopback only, in development mode. It changes nothing in /srv, in the firewall or
+# in the gateway. See README.md in this directory for what it needs and how to remove it.
+#
+# Networking: network_mode: host, like the other backend apps. Every listener is on 127.0.0.1:
+#   app            127.0.0.1:3500   reached through  ssh -L 3500:127.0.0.1:3500 <backend>  and /dev/login
+#   mcp-traces     127.0.0.1:3510   bearer token; only with the profile "traces"
+#   mcp-telemetry  127.0.0.1:3511   bearer token
+#   searxng        127.0.0.1:3520   no token; only with the profile "search"; the app's web_search provider
+# Nothing is published and there is no "ports:" entry anywhere in this file.
+#
+# Secrets are files, never values in this file or in .env:
+#   ./secrets/app  ->  /run/secrets of app            litellm-key, edge-auth, mcp-*.token
+#   ./secrets/mcp  ->  /run/secrets of the servers    mcp-traces.token, mcp-telemetry.token
+# The directories are mounted, not the files, so the project starts before a key exists.
+#   ./secrets/searxng/env  ->  the environment of searxng: one line, SEARXNG_SECRET=<value>. SearXNG takes
+#   its key from the environment only, so this one file is read by docker compose (env_file) instead of
+#   being mounted; the value is in no committed file and not in .env.
+# Secrets entered in the admin UI go to the named volume harness-secrets (this project's own:
+# harness-staging_harness-secrets), which is in no backup.
+name: harness-staging
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  app:
+    <<: *hardening
+    build: { context: ../web }
+    image: walter-harness:local
+    user: "10004:10004"
+    command: ["python", "-m", "web_harness.main"]
+    environment:
+      BIND: 127.0.0.1:3500
+      # Development mode: the edge secret may arrive as the cookie set by /dev/login, and a request
+      # without X-Forwarded-User is the user "staging", an admin. The app refuses this on a bind that
+      # is not loopback.
+      DEV_IDENTITY: staging:admin
+      STATE_DIR: /state
+      SECRETS_DIR: /secrets
+      LITELLM_URL: "http://${BACKEND_WG_IP:?set BACKEND_WG_IP in .env}:4000/v1"
+      LITELLM_KEY_FILE: /run/secrets/litellm-key
+      FALLBACK_MODEL: "${FALLBACK_MODEL:-coder}"
+      EDGE_AUTH_FILE: /run/secrets/edge-auth
+      MODEL_INDEX_FILE: /config/model-index.toml
+      ADMIN_GROUP: "${HARNESS_ADMIN_GROUP:-harness-admins}"
+      ADMIN_USERS: "${HARNESS_ADMINS:-}"
+      # empty = the trace tools are off (the profile "traces" is then off as well; env.example)
+      MCP_TRACES_URL: "${MCP_TRACES_URL:-}"
+      MCP_TRACES_TOKEN_FILE: /run/secrets/mcp-traces.token
+      MCP_TELEMETRY_URL: http://127.0.0.1:3511/mcp
+      MCP_TELEMETRY_TOKEN_FILE: /run/secrets/mcp-telemetry.token
+      EXTERNAL_MCP: "${HARNESS_EXTERNAL_MCP:-}"
+      EGRESS_PRIVATE_ALLOW: "${EGRESS_PRIVATE_ALLOW:-}"
+      # empty = no SearXNG instance of our own: web search stays off until an admin configures a provider.
+      # Set (with the profile "search"), web search is on by default and uses this instance, which the
+      # search provider alone may reach: the address does NOT belong in EGRESS_PRIVATE_ALLOW (env.example).
+      SEARXNG_URL: "${SEARXNG_URL:-}"
+    volumes:
+      - ./state:/state
+      - harness-secrets:/secrets
+      - ../model-index.toml:/config/model-index.toml:ro
+      - ./secrets/app:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 128
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3500/healthz', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mcp-traces:
+    <<: *hardening
+    profiles: [traces]
+    # built by mcp-telemetry (always on): two services building one tag in parallel fail
+    image: walter-harness-mcp:local
+    user: "10005:10005"
+    command: ["python", "-m", "spark_mcp.traces"]
+    environment:
+      BIND: 127.0.0.1:3510
+      CONSOLE_URL: "http://${BACKEND_WG_IP:?set BACKEND_WG_IP in .env}:3400"
+      HARNESS_KEY_ALIAS: "${HARNESS_KEY_ALIAS:?set HARNESS_KEY_ALIAS in .env to the alias of the staging key}"
+      TOKEN_FILE: /run/secrets/mcp-traces.token
+    volumes:
+      - ./secrets/mcp:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3510/healthz', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mcp-telemetry:
+    <<: *hardening
+    build: { context: ../mcp }
+    image: walter-harness-mcp:local
+    user: "10005:10005"
+    command: ["python", "-m", "spark_mcp.telemetry"]
+    environment:
+      BIND: 127.0.0.1:3511
+      TELEMETRY_URL: "http://${BACKEND_WG_IP:?set BACKEND_WG_IP in .env}:3200"
+      PROM_URL: http://127.0.0.1:9090
+      TOKEN_FILE: /run/secrets/mcp-telemetry.token
+    volumes:
+      - ./secrets/mcp:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3511/healthz', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The self-hosted metasearch engine behind web_search (ARCHITECTURE.md 11.5). A third-party image.
+  #
+  # Run once on staging with the tag below: it starts on a read-only root as uid 977, listens on
+  # 127.0.0.1:3520 only, passes its healthcheck and answers format=json. The tag is not pinned by digest
+  # here: set SEARXNG_IMAGE in .env to searxng/searxng:<tag>@sha256:<digest> (README.md, "Web search").
+  searxng:
+    <<: *hardening
+    profiles: [search]
+    image: "${SEARXNG_IMAGE:-searxng/searxng:2026.12.22-3d7dbb6a3}"
+    # the image's own unprivileged user; named so that no entry point starts as root
+    user: "977:977"
+    environment:
+      # The listener, three times, because the server inside the image changed (uWSGI, then Granian) and
+      # with network_mode: host a wrong guess would listen on every interface. settings.yml says the same.
+      GRANIAN_HOST: 127.0.0.1
+      GRANIAN_PORT: "3520"
+      BIND_ADDRESS: 127.0.0.1:3520
+      # the entry point must not try to chown the read-only mount
+      FORCE_OWNERSHIP: "false"
+    env_file:
+      - { path: ./secrets/searxng/env, required: false }
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/cache/searxng:size=32m,uid=977,gid=977,mode=0700
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3520/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  harness-secrets: {}

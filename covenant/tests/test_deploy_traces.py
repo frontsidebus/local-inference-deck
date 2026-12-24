@@ -90,7 +90,7 @@ def test_set_client_secret_instance_traces_needs_the_site_on(tmp_path):
     rc, out = deploy(tmp_path, env_file(tmp_path), "--set-client-secret", "--instance", "traces")
     assert rc != 0 and "--instance traces: the traces site is off (set SPARK_TRACES_HOST" in out
     rc, out = deploy(tmp_path, env_file(tmp_path), "--instance", "nope")
-    assert rc == 2 and "telemetry, digest or traces" in out
+    assert rc == 2 and "telemetry, digest, traces or harness" in out
 
 
 def test_traces_host_must_differ_from_the_digest_host(tmp_path):

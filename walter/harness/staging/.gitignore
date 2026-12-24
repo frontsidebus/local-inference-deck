@@ -1,0 +1,4 @@
+# the staging run's own files: never committed
+.env
+state/
+secrets/

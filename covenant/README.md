@@ -24,10 +24,11 @@ Internet ──443──> nginx ──wg0 (EDGE_WG_IP -> BACKEND_WG_IP)──> b
 | `nginx/nginx.conf` | `/etc/nginx/nginx.conf` | Ubuntu stock, except `ssl_protocols TLSv1.2 TLSv1.3` |
 | `nginx/conf.d/phase3-http.conf` | `/etc/nginx/conf.d/` | `server_tokens off`, limit zones, websocket + no-credentials maps |
 | `nginx/snippets/{proxy,tls}-common.conf` | `/etc/nginx/snippets/` | proxy headers; certbot TLS params + HSTS etc. |
-| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,10-apex,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set, `70-traces` when `SPARK_TRACES_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
+| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,10-apex,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set, `70-traces` when `SPARK_TRACES_HOST` is set, `80-harness` when `SPARK_HARNESS_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
 | `nginx/bootstrap/00-acme-bootstrap.tmpl` | `sites-available/00-acme-bootstrap` | temporary port-80-only site for the first certs |
 | `nginx/bootstrap/60-digest-acme.tmpl` | `sites-available/60-digest-acme` | digest only: ACME-only port-80 stub that `sites-enabled/60-digest` points at until the digest cert exists (removed once the full site is linked) |
 | `nginx/bootstrap/70-traces-acme.tmpl` | `sites-available/70-traces-acme` | traces only: the same ACME-only stub for `sites-enabled/70-traces` |
+| `nginx/bootstrap/80-harness-acme.tmpl` | `sites-available/80-harness-acme` | web harness only: the same stub for `sites-enabled/80-harness`, until its cert **and** its edge secret exist |
 | `nginx/snippets/pocketid-setup-lock.conf.in` | `snippets/pocketid-setup-lock.conf` | optional; rendered by `scripts/setup-lock.sh` (one `allow` per admin IP) |
 | `letsencrypt/renewal-hooks/deploy/reload-nginx.sh` | same path under `/etc/letsencrypt` | `nginx -t -q && systemctl reload nginx` |
 | `oauth2-proxy/oauth2-proxy.cfg.tmpl` | `/etc/oauth2-proxy/oauth2-proxy.cfg` (root:oauth2-proxy 0640) | no secrets in it |
@@ -35,6 +36,7 @@ Internet ──443──> nginx ──wg0 (EDGE_WG_IP -> BACKEND_WG_IP)──> b
 | `oauth2-proxy/oauth2-proxy-digest.cfg.tmpl` | `/etc/oauth2-proxy-digest/oauth2-proxy.cfg` (root:oauth2-proxy 0640) | optional second instance (digest gate, 127.0.0.1:4181; only when `SPARK_DIGEST_HOST` is set); no secrets in it |
 | `oauth2-proxy/oauth2-proxy-digest.service.tmpl` | `/etc/systemd/system/oauth2-proxy-digest.service` | optional second instance; secrets via `LoadCredential=` |
 | `oauth2-proxy/oauth2-proxy-traces.{cfg,service}.tmpl` | `/etc/oauth2-proxy-traces/oauth2-proxy.cfg`, `/etc/systemd/system/oauth2-proxy-traces.service` | optional third instance (traces gate, 127.0.0.1:4182; only when `SPARK_TRACES_HOST` is set) |
+| `oauth2-proxy/oauth2-proxy-harness.{cfg,service}.tmpl` | `/etc/oauth2-proxy-harness/oauth2-proxy.cfg`, `/etc/systemd/system/oauth2-proxy-harness.service` | optional fourth instance (web harness gate, 127.0.0.1:4183; only when `SPARK_HARNESS_HOST` is set) |
 | `fail2ban/jail.local.tmpl` | `/etc/fail2ban/jail.local` | sshd, nginx-limit-req, recidive; `banaction = ufw` |
 | `fail2ban/jail.d/sshd-ubuntu.local` | `/etc/fail2ban/jail.d/` | Ubuntu 24.04 unit is `ssh.service`; without this the sshd jail matched nothing |
 | `wireguard/wg0.conf.tmpl` | `/etc/wireguard/wg0.conf` (0600) | private key injected at install from `/etc/wireguard/privatekey` |
@@ -66,6 +68,11 @@ is exactly the six-site one, plus a single `digest: off` line.
 Optional traces site: `SPARK_TRACES_HOST` switches it on, with `TRACES_CONSOLE_PORT` (default 3400),
 `TRACES_GROUP` (default `traces-viewers`) and `OAUTH2_PROXY_TRACES_CLIENT_ID` (default `traces`), in
 the same way; off, the deploy prints one `traces: off` line.
+
+Optional web harness site: `SPARK_HARNESS_HOST` switches it on, with `HARNESS_PORT` (default 3500),
+`HARNESS_GROUP` (default `harness-users`) and `OAUTH2_PROXY_HARNESS_CLIENT_ID` (default `harness`); off,
+one `harness: off` line. Its name must be one no other site serves, `SPARK_DOMAIN` included: the deploy
+stops before rendering otherwise.
 
 The client ids must be the ids Pocket-ID really has, which are not always the client names (see
 [Pocket-ID clients and groups](#pocket-id-clients-and-groups)). They are not secrets.
@@ -108,6 +115,8 @@ which `deploy.sh` calls. Existing files are never overwritten; values are never 
 | oauth2-proxy digest cookie secret | `/etc/oauth2-proxy-digest/cookie-secret` | root:root 0600 | ditto; the digest instance, only when `SPARK_DIGEST_HOST` is set |
 | oauth2-proxy digest client secret | `/etc/oauth2-proxy-digest/client-secret` | root:root 0600 | **from Pocket-ID** for the `OAUTH2_PROXY_DIGEST_CLIENT_ID` client; store with `deploy.sh --set-client-secret --instance digest` |
 | oauth2-proxy traces cookie and client secret | `/etc/oauth2-proxy-traces/{cookie-secret,client-secret}` | root:root 0600 | as for the digest; only when `SPARK_TRACES_HOST` is set; `deploy.sh --set-client-secret --instance traces` |
+| oauth2-proxy harness cookie and client secret | `/etc/oauth2-proxy-harness/{cookie-secret,client-secret}` | root:root 0600 | as for the digest; only when `SPARK_HARNESS_HOST` is set; `deploy.sh --set-client-secret --instance harness` |
+| web harness edge secret | `/etc/nginx-secrets/harness-edge-auth.conf` | root:root 0600, dir 0700 | **from Walter** (`/srv/harness/secrets/app/edge-auth`), as one `proxy_set_header` line; store with `deploy.sh --set-edge-auth` (stdin, through a pipe). Outside `/etc/nginx` so the pre-deploy archive of that directory does not copy it |
 | WireGuard private key | `/etc/wireguard/privatekey` (+ inlined into `wg0.conf`, 0600) | root:root 0600 | `wg genkey` |
 | WireGuard public key | `/etc/wireguard/publickey` | 0644 | `wg pubkey`; not secret - give it to the backend |
 | TLS keys | `/etc/letsencrypt/live/<name>/privkey.pem` | certbot | issued by `scripts/certs.sh` |
@@ -115,7 +124,7 @@ which `deploy.sh` calls. Existing files are never overwritten; values are never 
 oauth2-proxy never reads the secret files directly: systemd's `LoadCredential=` hands the
 unprivileged `oauth2-proxy` user a private copy under `%d`.
 
-`--set-client-secret` (with `--instance digest` or `--instance traces` for the other instances) reads the secret from
+`--set-client-secret` (with `--instance digest`, `--instance traces` or `--instance harness` for the other instances) reads the secret from
 stdin with no echo, writes it root 0600 without a trailing newline, and restarts the instance. It
 checks the env file like a full run, so pass the same `--env ~/covenant.env` (or run it from the
 checkout that holds the edge's `site.env`). It
@@ -134,6 +143,7 @@ own group**, so access to one site never implies another:
 | `SPARK_TELEMETRY_HOST` | `OAUTH2_PROXY_CLIENT_ID` (`telemetry`) | `TELEMETRY_GROUP` (`telemetry-viewers`) | `oauth2-proxy` on 127.0.0.1:4180 |
 | `SPARK_DIGEST_HOST` (optional) | `OAUTH2_PROXY_DIGEST_CLIENT_ID` (`digest`, or a UUID) | `DIGEST_GROUP` (`digest-viewers`) | `oauth2-proxy-digest` on 127.0.0.1:4181 |
 | `SPARK_TRACES_HOST` (optional) | `OAUTH2_PROXY_TRACES_CLIENT_ID` (`traces`, or a UUID) | `TRACES_GROUP` (`traces-viewers`) | `oauth2-proxy-traces` on 127.0.0.1:4182 |
+| `SPARK_HARNESS_HOST` (optional) | `OAUTH2_PROXY_HARNESS_CLIENT_ID` (`harness`, or a UUID) | `HARNESS_GROUP` (`harness-users`); the app's admins are also in `HARNESS_ADMIN_GROUP` | `oauth2-proxy-harness` on 127.0.0.1:4183 |
 
 Every client is set up the same way: confidential (it has a client secret), PKCE on (oauth2-proxy
 sends `code_challenge_method=S256`), callback `https://<site>/oauth2/callback` (Open WebUI:
@@ -291,9 +301,9 @@ Enabling it on a live edge:
    `/etc/oauth2-proxy-digest/client-secret` (root 0600) and restarts `oauth2-proxy-digest`, which
    ends the 500 window.
 
-`--instance` takes `telemetry` (the default), `digest` or `traces` and only matters with
+`--instance` takes `telemetry` (the default), `digest`, `traces` or `harness` and only matters with
 `--set-client-secret`. It needs a value (`--instance` alone exits 2 with a message), and
-`--instance digest` / `--instance traces` is refused while that site is off.
+`--instance digest` / `--instance traces` / `--instance harness` is refused while that site is off.
 
 ## Traces (optional; third oauth2-proxy instance)
 
@@ -321,13 +331,43 @@ Two things differ from the digest:
   decided here, by the group.
 - Responses carry `Cache-Control: no-store`.
 
+## Web harness (optional; fourth oauth2-proxy instance)
+
+The web harness on Walter ([walter/harness/README.md](../walter/harness/README.md)) is published by
+`80-harness` and gated by a fourth oauth2-proxy instance on `127.0.0.1:4183` (config dir
+`/etc/oauth2-proxy-harness`, unit `oauth2-proxy-harness`, its own cookie, client and group). It is opt-in
+through `SPARK_HARNESS_HOST` and deploys like the two above, with one more step. Checklist, cut-over onto
+the chat name and rollback: [docs/runbooks/harness-deploy.md](../docs/runbooks/harness-deploy.md).
+
+What differs from the other gated sites:
+
+- **The app behind it authorises on what this site sends.** It has no login: the user is
+  `X-Forwarded-User`, the admin role is a group in `X-Forwarded-Groups`, and it believes both only on a
+  request that carries the shared secret `X-Harness-Edge-Auth`. Every proxied location sets the three
+  identity headers from the `auth_request` answer only, blanks the client's cookie, `Authorization` and
+  `X-Auth-Request-*`, and includes `/etc/nginx-secrets/harness-edge-auth.conf`, the one line that sets the
+  secret (and so replaces a client's copy). This is contract C2's `auth_headers.authorising_sites`.
+- **The secret is delivered, not generated here.** `deploy.sh --set-edge-auth` reads Walter's value on
+  stdin, checks it is 32 to 256 characters of `[A-Za-z0-9_-]`, stores it root 0600 and never prints it;
+  `--force` replaces it. Until the file exists the deploy links only the ACME stub for this site and says
+  so, with or without the cert.
+- **An allow-list of the app's routes**, each with its methods; anything else is 404, another method 405,
+  a path with a decoded control character 400. `/healthz` and `/dev/login` are not proxied.
+  `covenant/tests/test_harness_site.py` compares the list with the app's route table: a new route in the
+  app needs a location here.
+- **The event stream** (`/api/v1/turns/<id>/events`) is not buffered, not compressed, and may stay open
+  for an hour; at most 12 streams per client address.
+- **Response headers are the app's.** Each proxied location declares its own `add_header`
+  (`Strict-Transport-Security` only), so the `X-Content-Type-Options` and `Referrer-Policy` of
+  `tls-common.conf` are not added a second time to the app's own (its `Referrer-Policy` is stricter).
+
 ## Verify
 
 ```
 sudo nginx -t && systemctl is-active nginx wg-quick@wg0 oauth2-proxy fail2ban ufw
-systemctl is-active oauth2-proxy-digest   # only with the digest on (oauth2-proxy-traces: with traces on)
-ss -ltn | grep -E ':418[012] '            # 127.0.0.1:4180 (and :4181 with the digest, :4182 with traces)
-ls -l /etc/nginx/sites-enabled/           # 00-default ... 50-telemetry (+ 60-digest, 70-traces), all -> sites-available
+systemctl is-active oauth2-proxy-digest   # only with the digest on (oauth2-proxy-traces, -harness: with those on)
+ss -ltn | grep -E ':418[0123] '           # 127.0.0.1:4180 (and :4181 with the digest, :4182 with traces, :4183 with the harness)
+ls -l /etc/nginx/sites-enabled/           # 00-default ... 50-telemetry (+ 60-digest, 70-traces, 80-harness), all -> sites-available
 sudo wg show wg0 latest-handshakes
 sudo ufw status verbose                   # 22, 80, 443/tcp + WG_PORT/udp; plus any fail2ban REJECT lines
 sudo fail2ban-client status            # jails: nginx-limit-req, recidive, sshd
@@ -357,6 +397,8 @@ webroot, and the installer only reloads nginx afterwards).
   `sites-enabled/60-digest` (whether it points at the full site or the `60-digest-acme` stub), then clear `SPARK_DIGEST_HOST` so later deploys skip it. Full removal
   (files, secrets dir, cert): [walter/digest/README.md#rollback](../walter/digest/README.md#rollback).
   The traces instance likewise: `oauth2-proxy-traces`, `sites-enabled/70-traces`, `SPARK_TRACES_HOST`.
+  The web harness likewise: `oauth2-proxy-harness`, `sites-enabled/80-harness`, `SPARK_HARNESS_HOST`
+  ([runbook](../docs/runbooks/harness-deploy.md#rollback)).
 - WireGuard / fail2ban / ufw: previous files are not kept by deploy.sh; they are small and fully
   described by this directory, so re-render from a known-good commit.
 

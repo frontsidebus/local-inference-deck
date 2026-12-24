@@ -43,6 +43,13 @@ Rules that follow from that, and how they are enforced:
   question; the model is sent the question and constants, never a document ([below](#questions-in-plain-language)).
 - **Membership of `${TRACES_GROUP}` is read access to everyone's prompts**, not only one's own. Keep
   the group to the operator. Grafana (admin login, SSH tunnel) reads the same data.
+- **With the web harness on, its admins read the store through its trace tools** (search, facets, one
+  document, a session), from a chat and without being in `${TRACES_GROUP}`: membership of
+  `${HARNESS_ADMIN_GROUP}` is read access too. By default the tools are for admins only and their results
+  stay with local models; both are settings an admin of the harness can widen
+  ([walter/harness/README.md](../harness/README.md#tools-and-the-safety-model)). The tools leave out every
+  call under the key alias `orchestrator`, which is the harness's own key and the workstation
+  orchestrator's: those calls are searchable in the console only.
 - **Anyone with a shell on Walter can read and write it** (`curl http://${BACKEND_WG_IP}:7280/...`).
   That is the same trust as `docker` access, which already reads the gateway database.
 - Calls on `frontier/` routes are recorded like any other. Recording adds no new disclosure: the

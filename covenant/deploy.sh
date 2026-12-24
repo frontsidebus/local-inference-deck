@@ -4,7 +4,8 @@
 #
 #   sudo covenant/deploy.sh [--env FILE] [--dry-run] [--setup-lock]
 #                           [--allow-bootstrap-downtime] [--staging-certs]
-#   sudo covenant/deploy.sh --set-client-secret [--instance digest|traces] [--force]
+#   sudo covenant/deploy.sh --set-client-secret [--instance digest|traces|harness] [--force]
+#   sudo covenant/deploy.sh --set-edge-auth [--force] < the secret      # web harness only
 #   DESTDIR=/tmp/stage covenant/deploy.sh --env FILE   # stage files locally, run nothing
 #
 #   --env FILE                  site values (default: ../site.env next to covenant/). Usually the covenant
@@ -25,9 +26,13 @@
 #   --staging-certs             use the Let's Encrypt staging CA (rehearsal)
 #   --set-client-secret         read the oauth2-proxy OIDC client secret from stdin (no echo),
 #                               store it root 0600, restart the instance. --force to replace.
-#   --instance telemetry|digest|traces
-#                               --set-client-secret target: /etc/oauth2-proxy(-digest|-traces)
+#   --instance telemetry|digest|traces|harness
+#                               --set-client-secret target: /etc/oauth2-proxy(-digest|-traces|-harness)
 #                               + the matching unit (default: telemetry)
+#   --set-edge-auth             read the web harness's shared edge secret from stdin (no echo; meant for a
+#                               pipe from Walter's /srv/harness/secrets/app/edge-auth) and store it as the
+#                               root 0600 nginx include /etc/nginx-secrets/harness-edge-auth.conf. Never
+#                               prints it. --force to replace. Reloads nginx when 80-harness is live.
 #
 # Optional: the digest site (60-digest, its cert, the oauth2-proxy-digest instance) is opt-in and
 # only deployed when SPARK_DIGEST_HOST is set in site.env (see the Digest section in README.md).
@@ -35,13 +40,17 @@
 # without touching the other sites and links the full site once the cert is there.
 # The traces site (70-traces, its cert, the oauth2-proxy-traces instance on 127.0.0.1:4182) works
 # the same way and is only deployed when SPARK_TRACES_HOST is set (walter/traces/README.md).
+# The web harness site (80-harness, its cert, the oauth2-proxy-harness instance on 127.0.0.1:4183) is only
+# deployed when SPARK_HARNESS_HOST is set (walter/harness/README.md). It needs one thing more than a cert:
+# the shared edge secret (--set-edge-auth). Until both exist it stays on its ACME-only stub. Its host name
+# must be one no other site serves: the deploy stops otherwise (docs/runbooks/harness-deploy.md, Cut-over).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 
 ENV_FILE=$REPO/site.env
-DRY_RUN=0 SETUP_LOCK=0 ALLOW_DOWNTIME=0 STAGING=0 SET_SECRET=0 FORCE=0
+DRY_RUN=0 SETUP_LOCK=0 ALLOW_DOWNTIME=0 STAGING=0 SET_SECRET=0 SET_EDGE_AUTH=0 FORCE=0
 INSTANCE=telemetry
 DESTDIR=${DESTDIR:-}
 # OPTION VALUE: the option needs a value that is not empty and not another option
@@ -54,14 +63,15 @@ while (($#)); do
     --allow-bootstrap-downtime) ALLOW_DOWNTIME=1 ;;
     --staging-certs) STAGING=1 ;;
     --set-client-secret) SET_SECRET=1 ;;
+    --set-edge-auth) SET_EDGE_AUTH=1 ;;
     --instance) need_value "$@"; INSTANCE=$2; shift ;;
     --force) FORCE=1 ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/!p}' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
-case $INSTANCE in telemetry|digest|traces) ;; *) echo "unknown --instance: $INSTANCE (telemetry, digest or traces)" >&2; exit 2 ;; esac
+case $INSTANCE in telemetry|digest|traces|harness) ;; *) echo "unknown --instance: $INSTANCE (telemetry, digest, traces or harness)" >&2; exit 2 ;; esac
 export DESTDIR DRY_RUN
 
 # ---------------------------------------------------------------- versions (pinned, = live)
@@ -83,6 +93,8 @@ COVENANT_VARS=(SPARK_DOMAIN SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_T
 DIGEST_VARS=(SPARK_DIGEST_HOST DIGEST_GROUP OAUTH2_PROXY_DIGEST_CLIENT_ID DIGEST_PORT)
 # added when the traces site is on (SPARK_TRACES_HOST set); the other three have defaults
 TRACES_VARS=(SPARK_TRACES_HOST TRACES_GROUP OAUTH2_PROXY_TRACES_CLIENT_ID TRACES_CONSOLE_PORT)
+# added when the web harness site is on (SPARK_HARNESS_HOST set); the other three have defaults
+HARNESS_VARS=(SPARK_HARNESS_HOST HARNESS_GROUP OAUTH2_PROXY_HARNESS_CLIENT_ID HARNESS_PORT)
 
 SITES=(00-default 10-apex 20-chat 30-id 40-api 50-telemetry)
 # Optional sites, SITE -> its host name. Their :443 server needs a cert that does not exist
@@ -148,6 +160,16 @@ service_active() { live && systemctl is-active --quiet "$1"; }
 
 has_cert() { [[ -s $DESTDIR/etc/letsencrypt/live/$1/fullchain.pem ]]; }
 
+# The web harness's shared edge secret as an nginx include: one proxy_set_header line, root 0600. 80-harness
+# includes it in every proxied location, so the full site cannot load without it. It is outside /etc/nginx on
+# purpose: step 4 archives that directory to /var/backups/covenant before every run.
+EDGE_AUTH_CONF=/etc/nginx-secrets/harness-edge-auth.conf
+has_edge_auth() { [[ -e $DESTDIR$EDGE_AUTH_CONF && ! -r $DESTDIR$EDGE_AUTH_CONF ]] || grep -qs '^proxy_set_header X-Harness-Edge-Auth "' "$DESTDIR$EDGE_AUTH_CONF"; }
+# site_blocked SITE: prints why an optional site cannot serve yet even with its cert (empty = nothing).
+site_blocked() {
+  if [[ $1 == 80-harness ]] && ! has_edge_auth; then printf 'no edge secret (%s)' "$EDGE_AUTH_CONF"; fi
+}
+
 # nginx -t, then reload (or start). Live: a failed test restores /etc/nginx from the
 # newest backup and stops the deploy. Otherwise the commands are only printed.
 nginx_apply() {
@@ -193,6 +215,24 @@ if [[ -n ${SPARK_TRACES_HOST:-} ]]; then
   OPT_SITE_HOST[70-traces]=$SPARK_TRACES_HOST
   [[ $SPARK_TRACES_HOST != "${SPARK_DIGEST_HOST:-}" ]] || { echo "SPARK_TRACES_HOST and SPARK_DIGEST_HOST must differ (one cert, cookie and OIDC client per site)" >&2; exit 1; }
 fi
+# Web harness site: opt-in, like the other two. Off (SPARK_HARNESS_HOST empty) = no 80-harness, no fourth
+# oauth2-proxy, no edge secret. One name, one site: the harness never shares a host name with a site that is
+# on (two server blocks for one name, two cookies, two OIDC clients); taking over a name means giving the
+# site that has it another name first.
+HARNESS=0
+if [[ -n ${SPARK_HARNESS_HOST:-} ]]; then
+  HARNESS=1
+  : "${HARNESS_PORT:=3500}" "${HARNESS_GROUP:=harness-users}" "${OAUTH2_PROXY_HARNESS_CLIENT_ID:=harness}"
+  export HARNESS_PORT HARNESS_GROUP OAUTH2_PROXY_HARNESS_CLIENT_ID
+  [[ $SPARK_HARNESS_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "SPARK_HARNESS_HOST must be a host name (lower-case letters, digits, dots and dashes) or empty (off)" >&2; exit 1; }
+  [[ $HARNESS_PORT == 3500 ]] || { echo "HARNESS_PORT must be 3500 (the web harness on Walter listens there and nowhere else)" >&2; exit 1; }
+  for v in SPARK_DOMAIN SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_TELEMETRY_HOST SPARK_DIGEST_HOST SPARK_TRACES_HOST; do
+    [[ ${!v:-} != "$SPARK_HARNESS_HOST" ]] || { echo "SPARK_HARNESS_HOST is the name $v already serves: nothing was rendered. Give that site another name first (docs/runbooks/harness-deploy.md, Cut-over) or choose another name for the harness" >&2; exit 1; }
+  done
+  COVENANT_VARS+=("${HARNESS_VARS[@]}")
+  SITES+=(80-harness)
+  OPT_SITE_HOST[80-harness]=$SPARK_HARNESS_HOST
+fi
 for v in "${COVENANT_VARS[@]}"; do [[ -n ${!v:-} ]] || die "$v is empty in $ENV_FILE"; done
 if ((SET_SECRET)) && [[ $INSTANCE == digest && $DIGEST == 0 ]]; then
   die "--instance digest: the digest site is off (set SPARK_DIGEST_HOST in $ENV_FILE)"
@@ -200,18 +240,26 @@ fi
 if ((SET_SECRET)) && [[ $INSTANCE == traces && $TRACES == 0 ]]; then
   die "--instance traces: the traces site is off (set SPARK_TRACES_HOST in $ENV_FILE)"
 fi
+if ((SET_SECRET)) && [[ $INSTANCE == harness && $HARNESS == 0 ]]; then
+  die "--instance harness: the web harness site is off (set SPARK_HARNESS_HOST in $ENV_FILE)"
+fi
+if ((SET_EDGE_AUTH)) && [[ $HARNESS == 0 ]]; then
+  die "--set-edge-auth: the web harness site is off (set SPARK_HARNESS_HOST in $ENV_FILE)"
+fi
 command -v envsubst >/dev/null || die "envsubst missing (apt-get install gettext-base)"
 if live; then [[ $EUID -eq 0 ]] || die "run as root (or use --dry-run / DESTDIR=)"; fi
 
 OAUTH2_DIR=/etc/oauth2-proxy
 OAUTH2_DIGEST_DIR=/etc/oauth2-proxy-digest
 OAUTH2_TRACES_DIR=/etc/oauth2-proxy-traces
+OAUTH2_HARNESS_DIR=/etc/oauth2-proxy-harness
 
 # ---------------------------------------------------------------- --set-client-secret
 if ((SET_SECRET)); then
   live || die "--set-client-secret only runs on the edge host"
   if [[ $INSTANCE == digest ]]; then O2P_DIR=$OAUTH2_DIGEST_DIR; O2P_UNIT=oauth2-proxy-digest
   elif [[ $INSTANCE == traces ]]; then O2P_DIR=$OAUTH2_TRACES_DIR; O2P_UNIT=oauth2-proxy-traces
+  elif [[ $INSTANCE == harness ]]; then O2P_DIR=$OAUTH2_HARNESS_DIR; O2P_UNIT=oauth2-proxy-harness
   else O2P_DIR=$OAUTH2_DIR; O2P_UNIT=oauth2-proxy; fi
   f=$O2P_DIR/client-secret
   [[ -s $f && $FORCE -eq 0 ]] && die "$f exists; pass --force to replace it"
@@ -225,14 +273,45 @@ if ((SET_SECRET)); then
   exit 0
 fi
 
+# ---------------------------------------------------------------- --set-edge-auth
+# The value is generated once on Walter (scripts/secrets.d/walter.sh) and must be the same here. It arrives
+# on stdin, is checked for shape, and goes straight into the include file: never an argument, never printed,
+# never in a file outside /etc/nginx-secrets.
+if ((SET_EDGE_AUTH)); then
+  ((DRY_RUN == 0)) || die "--set-edge-auth writes a secret: it does not run under --dry-run"
+  f=$DESTDIR$EDGE_AUTH_CONF        # DESTDIR: staged for a local test, nothing reloaded
+  [[ -s $f && $FORCE -eq 0 ]] && die "$EDGE_AUTH_CONF exists; pass --force to replace it"
+  read -rsp "web harness edge secret (the content of /srv/harness/secrets/app/edge-auth on Walter): " s || true
+  [[ -t 0 ]] && echo
+  s=${s//[[:space:]]/}
+  [[ -n $s ]] || die "empty secret"
+  # what the app accepts (32+ printable characters) narrowed to what is safe inside an nginx quoted string
+  [[ $s =~ ^[A-Za-z0-9_-]{32,256}$ ]] || { unset s; die "not an edge secret: expected 32 to 256 characters of [A-Za-z0-9_-] (Walter generates 64 hex digits)"; }
+  if live; then install -d -m 0700 -o root -g root "$(dirname "$f")"; else install -d -m 0700 "$(dirname "$f")"; fi
+  (umask 077; printf 'proxy_set_header X-Harness-Edge-Auth "%s";\n' "$s" >"$f.new"); unset s
+  if live; then chown root:root "$f.new"; fi
+  chmod 0600 "$f.new"; mv "$f.new" "$f"
+  info "stored $EDGE_AUTH_CONF (root 0600)"
+  if ! live; then info "(staged under $DESTDIR: nginx not touched)"
+  elif [[ $(readlink /etc/nginx/sites-enabled/80-harness 2>/dev/null) == /etc/nginx/sites-available/80-harness ]]; then
+    nginx -t && systemctl reload nginx && info "nginx reloaded"
+  else
+    info "80-harness is not live yet: run covenant/deploy.sh to link it"
+  fi
+  exit 0
+fi
+
 BUILD=$(mktemp -d); trap 'rm -rf "$BUILD"' EXIT
 log "Rendering templates into a private build dir"
 ((DIGEST)) || info "digest: off (SPARK_DIGEST_HOST is empty in site.env); skipping 60-digest, its cert and oauth2-proxy-digest"
 ((TRACES)) || info "traces: off (SPARK_TRACES_HOST is empty in site.env); skipping 70-traces, its cert and oauth2-proxy-traces"
+((HARNESS)) || info "harness: off (SPARK_HARNESS_HOST is empty in site.env); skipping 80-harness, its cert, its edge secret and oauth2-proxy-harness"
 while IFS= read -r -d '' t; do
   rel=${t#"$HERE"/}
   [[ $DIGEST == 0 && $rel == *digest* ]] && continue   # 60-digest, oauth2-proxy-digest.{cfg,service}
   [[ $TRACES == 0 && $rel == *traces* ]] && continue   # 70-traces, oauth2-proxy-traces.{cfg,service}
+  # 80-harness, 80-harness-acme, oauth2-proxy-harness.{cfg,service}: by file name, not by path
+  [[ $HARNESS == 0 && ${rel##*/} =~ ^(80-harness(-acme)?|oauth2-proxy-harness\.(cfg|service))\.tmpl$ ]] && continue
   render "$t" "$BUILD/${rel%.tmpl}"
 done < <(find "$HERE" -name '*.tmpl' -print0)
 mkdir -p "$BUILD/nginx/snippets"
@@ -374,6 +453,8 @@ for s in "${SITES[@]}"; do
     if ((DRY_RUN)); then
       info "link /etc/nginx/sites-enabled/$s -> /etc/nginx/sites-available/$s once step 4 has issued"
       info "    the cert for $n (if certbot fails, $s stays on its ACME stub; see the warning then)"
+      why=$(site_blocked "$s")
+      [[ -z $why ]] || info "    and once the edge secret is stored: $why; deploy.sh --set-edge-auth"
       continue
     fi
     if put "$BUILD/nginx/bootstrap/$s-acme" "/etc/nginx/sites-available/$s-acme" 0644; then NGX_CHANGED=1; fi
@@ -387,6 +468,21 @@ for s in "${SITES[@]}"; do
     fi
     continue
   fi
+  why=$(site_blocked "$s")
+  if [[ -n $n && -n $why ]]; then
+    # The cert is there and something else the :443 server needs is not (80-harness: the edge secret its
+    # locations include). The site stays on, or goes back to, its ACME stub: nginx never loads a harness
+    # site that would proxy without the secret, and the other sites are not affected.
+    if ((DRY_RUN)); then
+      info "$s: $why, so it stays on its ACME stub until: deploy.sh --set-edge-auth, then deploy.sh again"
+      continue
+    fi
+    if put "$BUILD/nginx/bootstrap/$s-acme" "/etc/nginx/sites-available/$s-acme" 0644; then NGX_CHANGED=1; fi
+    if symlink "/etc/nginx/sites-available/$s-acme" "/etc/nginx/sites-enabled/$s"; then NGX_CHANGED=1; fi
+    warn "$s: $why, so only its ACME stub is linked. Next: pipe the secret from Walter into
+    sudo covenant/deploy.sh --set-edge-auth   (docs/runbooks/harness-deploy.md), then sudo covenant/deploy.sh"
+    continue
+  fi
   if symlink "/etc/nginx/sites-available/$s" "/etc/nginx/sites-enabled/$s"; then NGX_CHANGED=1; fi
   if [[ -n $n ]] && unlink_if "/etc/nginx/sites-available/$s-acme"; then NGX_CHANGED=1; fi
 done
@@ -396,6 +492,9 @@ if ((DIGEST == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/60-digest || -L $DE
 fi
 if ((TRACES == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/70-traces || -L $DESTDIR/etc/nginx/sites-enabled/70-traces ]]; then
   warn "traces is off but sites-enabled/70-traces is still linked (left alone; see walter/traces/README.md Rollback)"
+fi
+if ((HARNESS == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/80-harness || -L $DESTDIR/etc/nginx/sites-enabled/80-harness ]]; then
+  warn "harness is off but sites-enabled/80-harness is still linked (left alone; see docs/runbooks/harness-deploy.md Rollback)"
 fi
 if unlink_if /etc/nginx/sites-enabled/00-acme-bootstrap; then NGX_CHANGED=1; fi
 if ((SETUP_LOCK)); then
@@ -441,7 +540,7 @@ else
   warn "oauth2-proxy NOT started: $OAUTH2_DIR/client-secret missing (deploy.sh --set-client-secret)"
 fi
 
-# Further instances: the digest gate and the traces gate (same binary, own config/unit/secret dir each)
+# Further instances: the digest gate, the traces gate and the web harness gate (same binary, own config/unit/secret dir each)
 o2p_instance() {   # NAME DIR
   local name=$1 dir=$2 unit=oauth2-proxy-$1 changed=0
   mkdir_p "$dir" 0750 root:oauth2-proxy
@@ -460,6 +559,7 @@ o2p_instance() {   # NAME DIR
 }
 if ((DIGEST)); then o2p_instance digest "$OAUTH2_DIGEST_DIR"; fi
 if ((TRACES)); then o2p_instance traces "$OAUTH2_TRACES_DIR"; fi
+if ((HARNESS)); then o2p_instance harness "$OAUTH2_HARNESS_DIR"; fi
 
 # ================================================================ 7. fail2ban
 log "7/7 fail2ban"

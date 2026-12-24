@@ -13,7 +13,8 @@
 #   --skip-packages    do not apt-get install / pin the NVIDIA, Docker and tool packages
 #   --no-start         install and enable, but do not start units or compose stacks
 #   --with-hermes      also configure Hermes Agent for BACKEND_SSH_USER (needs Hermes installed)
-#   --rebuild          rebuild the telemetry, digest and traces console images even when their build inputs are unchanged
+#   --rebuild          rebuild the telemetry, digest, traces console and web harness images even when their build
+#                      inputs are unchanged
 #
 # Optional components (off unless site.env turns them on):
 #   digest             walter/digest: on when SPARK_DIGEST_HOST is set. Off: no /srv/digest, no 3300
@@ -21,6 +22,9 @@
 #   traces             walter/traces (Quickwit trace store + its console + gateway tracing + Grafana data source):
 #                      on when SPARK_TRACES_HOST is set. Off: no /srv/traces, no 7280 or 3400 firewall rules, no
 #                      spark_traces hook in the gateway, no Grafana plugin; deploy prints one "traces: off" line.
+#   harness            walter/harness (the web harness: app, its two MCP servers, optionally SearXNG): on when
+#                      SPARK_HARNESS_HOST is set. Off: no /srv/harness, no 3500 firewall rule, no probe, no backup
+#                      step, no stack; deploy prints one "harness: off" line. HARNESS_SEARXNG adds the search service.
 #   offsite backups    walter/backup/OFFSITE.md: on when RESTIC_BUCKET is set (not empty, not CHANGEME).
 #                      Off: the offsite script, units, timer and IAM policy are not rendered, offsite-setup
 #                      is not run, RESTORE.md says offsite is not configured; one "offsite: off" line.
@@ -34,7 +38,7 @@
 #        after the model containers' egress rule and llama-net) ->
 #        env files -> gen-secrets -> systemd units + firewall -> (offsite backups) -> (traces: Quickwit + indexes) ->
 #        gateway -> keys -> webui -> monitoring -> telemetry -> (digest: key copy + stack) ->
-#        (traces console: key copy + build) -> (hermes). Never
+#        (traces console: key copy + build) -> (harness: key copy + build) -> (hermes). Never
 #        deletes anything; never overwrites a secret.
 set -euo pipefail
 
@@ -58,6 +62,8 @@ QW_PLUGIN_SHA256=0d5b7ef8298e7b421613dda3d84185fde80a595ba3ff75d0d22e9dcb17bdd18
 GRAFANA_PLUGINS_DIR=/var/lib/spark-grafana-plugins
 TRACES_UID=10002                               # the quickwit container's user (walter/traces/compose.yaml)
 TRACES_CONSOLE_UID=10003                       # the traces console's user (walter/traces/console/Dockerfile)
+HARNESS_UID=10004                              # the web harness app's user (walter/harness/web/Dockerfile)
+HARNESS_MCP_UID=10005                          # its MCP servers' user (walter/harness/mcp/Dockerfile)
 APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables)
 
 # ---- options -------------------------------------------------------------------------
@@ -73,7 +79,7 @@ while [[ $# -gt 0 ]]; do
     --no-start) NO_START=1 ;;
     --with-hermes) WITH_HERMES=1 ;;
     --rebuild) REBUILD=1 ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/!p}' "$0"; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -140,6 +146,43 @@ if [[ $TRACES == 1 && ! $TRACES_RETENTION_DAYS =~ ^[1-9][0-9]{0,3}$ ]]; then
   die "TRACES_RETENTION_DAYS must be a number of days (1-9999) in $SITE_ENV_FILE"
 fi
 
+# Optional web harness (walter/harness): opt-in, on only when SPARK_HARNESS_HOST is set. With it off, nothing
+# harness-related is rendered, installed, opened in the firewall, probed, backed up or started, and every other
+# file renders exactly as it did before the component existed. The values the app would refuse at start are
+# refused here, before anything changes.
+HARNESS=0; [[ -n ${SPARK_HARNESS_HOST:-} ]] && HARNESS=1
+HARNESS_SEARCH=0
+if [[ $HARNESS == 1 ]]; then
+  [[ $SPARK_HARNESS_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+    || die "SPARK_HARNESS_HOST must be a host name (lower-case letters, digits, dots and dashes) or empty (off) in $SITE_ENV_FILE"
+  [[ ${HARNESS_PORT:-3500} == 3500 ]] \
+    || die "HARNESS_PORT must be 3500 (walter/harness/compose.yaml and the firewall templates use 3500)"
+  # One name, one site: the harness never shares a host name with a site that is on. Taking a name over from
+  # another site (the chat name from Open WebUI) means giving that site another name first.
+  for v in SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_TELEMETRY_HOST SPARK_DIGEST_HOST SPARK_TRACES_HOST; do
+    [[ ${!v:-} != "$SPARK_HARNESS_HOST" ]] \
+      || die "SPARK_HARNESS_HOST is the name $v already serves: give that site another name first (docs/runbooks/harness-deploy.md, Cut-over) or choose another name for the harness"
+  done
+  : "${HARNESS_ADMIN_GROUP:=harness-admins}"
+  [[ $HARNESS_ADMIN_GROUP =~ ^[A-Za-z0-9._-]{1,64}$ ]] \
+    || die "HARNESS_ADMIN_GROUP must be a group name of letters, digits, '.', '_' and '-' in $SITE_ENV_FILE"
+  for w in ${HARNESS_ADMINS:-}; do
+    [[ $w =~ ^[A-Za-z0-9._@+-]{1,96}$ ]] \
+      || die "HARNESS_ADMINS holds a user id outside [A-Za-z0-9._@+-]{1,96} (space-separated ids, as the edge sends them) in $SITE_ENV_FILE"
+  done
+  hx_slugs=" "
+  for w in ${HARNESS_EXTERNAL_MCP:-}; do
+    [[ $w =~ ^([a-z0-9][a-z0-9-]{0,31})=https://[A-Za-z0-9._~:/?#@!%+,=-]+$ ]] \
+      || die "HARNESS_EXTERNAL_MCP must be space-separated slug=https-url pairs (slug: lower-case letters, digits, dashes) in $SITE_ENV_FILE"
+    [[ $hx_slugs != *" ${BASH_REMATCH[1]} "* ]] || die "HARNESS_EXTERNAL_MCP names the slug '${BASH_REMATCH[1]}' twice in $SITE_ENV_FILE"
+    hx_slugs+="${BASH_REMATCH[1]} "
+  done
+  [[ -n ${HARNESS_SEARXNG:-} && $HARNESS_SEARXNG != CHANGEME ]] && HARNESS_SEARCH=1
+  if [[ ${FRONTIER_GATEWAY:-} != 1 ]]; then
+    warn "harness is on but FRONTIER_GATEWAY is not \"1\": the app uses the gateway's orchestrator key, which provision-keys.py creates only with the frontier routes on. Without /srv/gateway/keys/orchestrator.key the app starts and every model call fails"
+  fi
+fi
+
 # Optional offsite backups (walter/backup/OFFSITE.md): on only when RESTIC_BUCKET is set. CHANGEME counts
 # as off (older site.env files used it to get past the render before empty was supported).
 OFFSITE=0; [[ -n ${RESTIC_BUCKET:-} && $RESTIC_BUCKET != CHANGEME ]] && OFFSITE=1
@@ -202,6 +245,7 @@ COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telem
 [[ $DIGEST == 1 ]] && COMPONENTS+=(digest)
 [[ $SANDBOXKEY == 1 ]] && COMPONENTS+=(sandbox-key)
 [[ $TRACES == 1 ]] && COMPONENTS+=(traces)
+[[ $HARNESS == 1 ]] && COMPONENTS+=(harness)
 for d in "${COMPONENTS[@]}"; do
   rx=()   # offsite off: skip its files (the IAM policy template needs RESTIC_BUCKET)
   [[ $d == backup && $OFFSITE == 0 ]] && rx=(-x 'spark-offsite*' -x 'offsite-*')
@@ -227,6 +271,13 @@ else
     sed -i -E "s/^(  period: )90 days\$/\\1${TRACES_RETENTION_DAYS} days/" "$f"
     grep -qx "  period: ${TRACES_RETENTION_DAYS} days" "$f" || die "${f##*/}: no 'period: 90 days' line to apply TRACES_RETENTION_DAYS to"
   done
+fi
+if [[ $HARNESS == 0 ]]; then
+  # Same for the harness rule. Its probe target and its backup step are @@if SPARK_HARNESS_HOST@@ blocks.
+  sed -i '/^# >>> harness/,/^# <<< harness/d' "$STAGE"/firewall/*.sh
+  say "  harness: off (SPARK_HARNESS_HOST is empty in site.env); skipping walter/harness, its firewall rule and its stack"
+elif [[ $TRACES == 0 ]]; then
+  say "  harness: SPARK_TRACES_HOST is empty, so its trace tools (the mcp-traces server) are not rendered"
 fi
 if [[ $OFFSITE == 0 ]]; then
   say "  offsite: off (RESTIC_BUCKET is empty or CHANGEME in site.env); skipping the offsite script, units, timer, IAM policy and credentials; RESTORE.md says offsite is not configured"
@@ -506,6 +557,17 @@ if [[ $TRACES == 1 ]]; then
   # /srv and $MODELS_DIR/backups on purpose: neither spark-backup nor the offsite copy includes it.
   mkdir_p "$MODELS_DIR/traces" 0700 "$TRACES_UID" "$TRACES_UID"
 fi
+if [[ $HARNESS == 1 ]]; then
+  mkdir_p /srv/harness 0755 root root
+  mkdir_p /srv/harness/config 0755 root root
+  # conversations (SQLite), the user salt and the tool registry: the app's uid and nobody else
+  mkdir_p /srv/harness/state 0750 "$HARNESS_UID" "$HARNESS_UID"
+  # each container's group may enter its own directory (mounted as a directory, read-only); nobody else may
+  mkdir_p /srv/harness/secrets 0700 root root
+  mkdir_p /srv/harness/secrets/app 0750 root "$HARNESS_UID"
+  mkdir_p /srv/harness/secrets/mcp 0750 root "$HARNESS_MCP_UID"
+  if [[ $HARNESS_SEARCH == 1 ]]; then mkdir_p /srv/harness/secrets/searxng 0700 root root; fi
+fi
 
 install_file "$S/base/nvidia-persistenced.service.d/override.conf" /etc/systemd/system/nvidia-persistenced.service.d/override.conf 0644 root root persistenced
 # wg0.conf holds the private key once gen-secrets has filled it: compare with the key masked.
@@ -584,6 +646,20 @@ if [[ $TRACES == 1 ]]; then
   install_grafana_plugin
 fi
 
+if [[ $HARNESS == 1 ]]; then
+  # compose.yaml and the two build contexts carry the tag that rebuilds; what is bind-mounted read-only into a
+  # running container (the model index, SearXNG's settings) carries the tag that only recreates.
+  install_file "$S/harness/compose.yaml"        /srv/harness/compose.yaml                 0644 root root harness
+  install_file "$S/harness/README.md"           /srv/harness/README.md                    0644 root root harness
+  install_tree "$S/harness/web"                 /srv/harness/build/web                    0644 root root harness
+  install_tree "$S/harness/mcp"                 /srv/harness/build/mcp                    0644 root root harness
+  install_file "$S/harness/model-index.toml"    /srv/harness/config/model-index.toml      0644 root root harness-config
+  if [[ $HARNESS_SEARCH == 1 ]]; then
+    # one settings file for staging and production: it reads no site value
+    install_file "$S/harness/staging/searxng/settings.yml" /srv/harness/config/searxng/settings.yml 0644 root root harness-config
+  fi
+fi
+
 install_file "$S/backup/spark-backup.sh"        /usr/local/sbin/spark-backup.sh           0750 root root
 install_file "$S/backup/spark-backup-restore-test.sh" /usr/local/sbin/spark-backup-restore-test.sh 0750 root root
 install_file "$S/backup/spark-backup.service"   /etc/systemd/system/spark-backup.service  0644 root root units
@@ -650,7 +726,7 @@ env_from_example /srv/webui pocket-id.env webui/pocket-id.env.example
 
 # ---- 8. secrets ------------------------------------------------------------------------
 step "secrets (scripts/gen-secrets.sh walter)"
-gs_args=(walter); [[ $DRY == 1 ]] && gs_args+=(--dry-run); [[ -n $DESTDIR ]] && gs_args+=(--destdir "$DESTDIR")
+gs_args=(walter --site-env "$SITE_ENV_FILE"); [[ $DRY == 1 ]] && gs_args+=(--dry-run); [[ -n $DESTDIR ]] && gs_args+=(--destdir "$DESTDIR")
 "$REPO/scripts/gen-secrets.sh" "${gs_args[@]}"
 
 # ---- 9. systemd units + firewall ---------------------------------------------------------
@@ -726,6 +802,7 @@ compose_up() {
   run docker compose -f "$dir/compose.yaml" up -d "${recreate[@]}" "${EXTRA_UP[@]}" "${UP_SERVICES[@]}"
 }
 UP_SERVICES=()   # compose_up starts the whole stack unless this names services (the traces stack: two steps)
+MORE_TAGS=()     # compose_build_up: further tags whose change recreates the stack without rebuilding it
 # build_hash DIR [SUB]: sha256 over the stack's build inputs as installed (compose.yaml + every non-doc file
 # under SUB, default build/, path and content), i.e. what `docker compose build` sees. Docs are skipped so a
 # README change does not rebuild; no build/ tree has ever held one, so existing .build-hash markers stay valid.
@@ -749,7 +826,7 @@ compose_build_up() {
   fi
   if [[ -n $why ]]; then say "  rebuild: yes ($why)"; EXTRA_UP+=(--build)
   else say "  rebuild: no (build inputs unchanged since the last build${DOCS[$tag]:+; docs changed:${DOCS[$tag]}})"; fi
-  compose_up "$dir" "$tag"
+  compose_up "$dir" "$tag" "${MORE_TAGS[@]}"
   if [[ -n $why && $DRY == 0 && $want != none ]]; then   # only after a successful up (set -e)
     printf '%s\n' "$want" >"$T$dir/.build-hash"; chmod 0644 "$T$dir/.build-hash"
   fi
@@ -841,6 +918,36 @@ else
     compose_build_up /srv/traces traces-console console
     UP_SERVICES=()
   fi
+  if [[ $HARNESS == 1 ]]; then
+    # The app's gateway key is the orchestrator key (frontier routes, its budget and breaker), shared on purpose:
+    # a copy the app's group may read. Unlike the digest's and the console's, the copy follows the source, so a
+    # rotated key reaches the app on the next deploy. Without it the stack still starts and model calls fail.
+    step "harness key (a copy of the gateway's orchestrator key)"
+    hk_src=/srv/gateway/keys/orchestrator.key hk_dst=/srv/harness/secrets/app/litellm-key
+    if [[ -d $T/srv/gateway/keys && ! -x $T/srv/gateway/keys ]]; then
+      say "  unreadable /srv/gateway/keys (run as root to check the key copy)"
+    elif [[ -f $T$hk_src ]]; then
+      if [[ -e $T$hk_dst ]] && { [[ ! -r $T$hk_dst ]] || cmp -s "$T$hk_src" "$T$hk_dst"; }; then
+        say "  keep     $hk_dst (same as $hk_src)"
+      elif [[ $DRY == 1 ]]; then
+        say "  would copy $hk_src -> $hk_dst (0440 root:$HARNESS_UID)"
+      else
+        hk_verb=create; [[ -e $T$hk_dst ]] && hk_verb=update
+        mkdir_p /srv/harness/secrets/app 0750 root "$HARNESS_UID"
+        install -m 0440 "$T$hk_src" "$T$hk_dst"
+        [[ $EUID -eq 0 ]] && chown "root:$HARNESS_UID" "$T$hk_dst"
+        say "  $(printf '%-8s' "$hk_verb") $hk_dst (copy of $hk_src)"
+        CHANGED[harness-config]+=" $hk_dst"   # read at start: recreate
+      fi
+    else
+      warn "harness: $hk_src is missing (FRONTIER_GATEWAY must be \"1\" for provision-keys.py to create it): the app starts, and every model call fails until the key exists and deploy has run again"
+    fi
+    step "harness"; EXTRA_UP=(); MORE_TAGS=(harness-config)
+    compose_build_up /srv/harness harness
+    MORE_TAGS=()
+  elif [[ -e $T/srv/harness/compose.yaml ]]; then
+    say "  harness: off, but /srv/harness/compose.yaml exists (left alone; docs/runbooks/harness-deploy.md, Rollback)"
+  fi
 fi
 
 # ---- 11. Hermes Agent on Walter (optional) ------------------------------------------------
@@ -878,3 +985,10 @@ Next steps (see walter/README.md):
   - Optional Hermes connection in Open WebUI: put the workstation's API_SERVER_KEY in /srv/webui/hermes-gateway.key
     (root 0600) and re-run deploy (provision-keys fills OPENAI_API_KEYS).
 EOF
+if [[ $HARNESS == 1 ]]; then
+  cat <<EOF
+  - Web harness: the edge must hold the same shared secret as /srv/harness/secrets/app/edge-auth. Deliver it
+    once, through a pipe and never through a terminal or a file in a checkout, then deploy covenant
+    (docs/runbooks/harness-deploy.md, steps 5 and 6).
+EOF
+fi

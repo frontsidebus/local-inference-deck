@@ -2,7 +2,8 @@
 contracts/edge.yaml agree with the rendered edge (covenant) and backend (walter) files.
 
 The port part of C2 is walter/tests/test_port_invariants.py (it reads the same contract). Everything is rendered
-with scripts/render.sh and site.env.example (digest and traces on, with fake example hosts). No site values.
+with scripts/render.sh and site.env.example (digest, traces and the web harness on, with fake example hosts). No site
+values.
 Run: python3 -m pytest contracts/tests -q -p no:cacheprovider
 """
 import re
@@ -12,6 +13,7 @@ import pytest
 from contract_helpers import CONTRACTS, OPTIONAL_HOSTS, REPO, example_env, example_value, load_yaml, render
 
 EDGE = load_yaml(CONTRACTS / "edge.yaml")
+AUTHORISING = EDGE["auth_headers"]["authorising_sites"]
 SITES = REPO / "covenant/nginx/sites-available"
 
 
@@ -21,7 +23,8 @@ def out(tmp_path_factory):
     env = example_env(tmp)
     srcs = [*SITES.glob("*.tmpl"), *(REPO / "covenant/oauth2-proxy").glob("*.cfg.tmpl"),
             REPO / "walter/webui/pocketid-bootstrap.py.tmpl",
-            *(REPO / f for f in EDGE["trusted_proxy"]["backend_settings"])]
+            *(REPO / f for f in EDGE["trusted_proxy"]["backend_settings"]),
+            *(REPO / f for a in AUTHORISING.values() for f in a["backend_setting"])]
     res = {}
     for src in srcs:
         rel = src.relative_to(REPO).as_posix()
@@ -55,7 +58,7 @@ def test_every_edge_site_is_in_the_contract():
         assert f"server_name ${{{v['host']}}};" in (SITES / f"{v['edge_site']}.tmpl").read_text(), key
 
 
-@pytest.mark.parametrize("name", ["telemetry", "digest", "traces"])
+@pytest.mark.parametrize("name", ["telemetry", "digest", "traces", "harness"])
 def test_oauth2_proxy_clients(out, name):
     c = EDGE["oidc"]["clients"][name]
     cfg = out[c["relying_party"].removesuffix(".tmpl")]
@@ -106,6 +109,44 @@ def test_gated_sites_set_identity_headers_only_from_auth_request(out, site):
         assert set_.get(h["set"][0]) == "$auth_user" and set_.get(h["set"][1]) == "$auth_email", site
         for c in h["cleared"]:
             assert set_.get(c) == '""', (site, c)
+
+
+def test_only_the_authorising_site_sends_groups_and_the_shared_secret(out):
+    """2.1: the web harness authorises on the edge's headers. The contract names that one site, and no other site
+    forwards the groups or carries the secret's header."""
+    assert set(AUTHORISING) == {"80-harness"} and set(AUTHORISING) <= set(EDGE["auth_headers"]["gated_sites"])
+    a = AUTHORISING["80-harness"]
+    assert set(EDGE["auth_headers"]["set"]) < set(a["set"]) and set(a["authorises_on"]) <= set(a["set"])
+    assert "X-Forwarded-Email" not in a["authorises_on"]            # Pocket-ID reports it unverified
+    secret = a["shared_secret"]
+    for site in {v["edge_site"] for v in EDGE["ports"].values()} - set(AUTHORISING):
+        text = out[f"covenant/nginx/sites-available/{site}"]
+        assert "X-Forwarded-Groups" not in text and secret["header"] not in text and "nginx-secrets" not in text, site
+
+
+def test_the_authorising_site_sets_clears_and_signs_every_backend_request(out):
+    a = AUTHORISING["80-harness"]
+    text = out["covenant/nginx/sites-available/80-harness"]
+    assert "auth_request_set $auth_groups $upstream_http_x_auth_request_groups;" in text
+    var = {"X-Forwarded-User": "$auth_user", "X-Forwarded-Email": "$auth_email", "X-Forwarded-Groups": "$auth_groups"}
+    assert set(var) == set(a["set"])
+    locs = _backend_locations(text)
+    assert len(locs) >= 10
+    for b in locs:
+        set_ = dict(re.findall(r"proxy_set_header\s+([\w-]+)\s+(\S+);", b))
+        for h in a["set"]:
+            assert set_.get(h) == var[h], h
+        for h in a["cleared"]:
+            assert set_.get(h) == '""', h
+        # the secret: an include of the root-only file, never a value in the site (nor anywhere in the repo)
+        assert f"include {a['shared_secret']['edge_file']};" in b
+        assert a["shared_secret"]["header"] not in set_
+    # the value is in no rendered file: the only mention of the header in the site is in its comments
+    code = re.sub(r"#.*", "", text)
+    assert a["shared_secret"]["header"] not in code
+    for src, setting in a["backend_setting"].items():
+        assert setting in out[src.removesuffix(".tmpl")], src
+    assert a["shared_secret"]["backend_file"].endswith("/secrets/app/edge-auth")
 
 
 def test_ungated_sites_add_no_identity_header(out):
