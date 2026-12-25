@@ -42,6 +42,14 @@ WORKER_PREAMBLE = (
     "factual, and clear about what you could not find out or were not allowed to do.\n\n" + _COMMON
 )
 
+WORKER_BUDGET = (
+    "\n\nYour budget is {steps} steps. A step is one message of yours; the last one must be the report, so "
+    "at most {tool_steps} of them can call tools. Put calls that do not depend on each other into the same "
+    "message: they run together and cost one step. Do not repeat a call you already made, and stop "
+    "looking as soon as you can answer."
+)
+
+STEP_WARNING_LINE = "[harness: one step is left after this one, and it must be your answer. Make your last tool calls now.]"
 STEP_LIMIT_LINE = "[harness: step limit reached. Answer now from what you have; further tool calls are denied.]"
 
 DELEGATE_DESCRIPTION = (
@@ -66,8 +74,10 @@ def system_prompt(mode: str) -> str:
     return ORCHESTRATOR_SYSTEM if mode == "orchestrator" else SINGLE_SYSTEM
 
 
-def worker_system(task_prompt: str) -> str:
-    return WORKER_PREAMBLE + ("\n\nYour task type: " + task_prompt.strip() if task_prompt.strip() else "")
+def worker_system(task_prompt: str, steps: int) -> str:
+    """`steps` is a setting, not a per-turn value: the prefix stays the same from turn to turn."""
+    budget = WORKER_BUDGET.format(steps=steps, tool_steps=max(steps - 1, 0))
+    return WORKER_PREAMBLE + budget + ("\n\nYour task type: " + task_prompt.strip() if task_prompt.strip() else "")
 
 
 def _plain(value: str, limit: int) -> str:

@@ -705,7 +705,9 @@ loop step = 1 .. LIMIT_STEPS:
     append the tool messages in the order of the calls
     taint |= data classes of the results that returned data (11.2); known_urls |= result urls
                                                         # taint.changed when it grew
-at step LIMIT_STEPS the last tool message gets one more line:
+one step before the limit of the run the last tool message gets one more line:
+    "[harness: one step is left after this one, and it must be your answer. Make your last tool calls now.]"
+at the limit (LIMIT_STEPS; in a worker run LIMIT_WORKER_STEPS) it gets:
     "[harness: step limit reached. Answer now from what you have; further tool calls are denied.]"
     if the model calls tools anyway: every call is denied, limit.hit steps, the turn ends as in 9.6
 ```
@@ -753,7 +755,7 @@ The engine handles `delegate` itself (it is not a toolbox tool). For each call i
 - If the worker's model is a frontier route and `toolbox.frontier_block(parent taint)` names a class, the
   call is denied: `denied: this conversation holds <class> data, which may not go to a frontier model, and
   <task_type> runs on one`.
-- messages = the worker system prompt (harness preamble + `tasks[task_type].prompt`) and one user message
+- messages = the worker system prompt (harness preamble + its step budget + `tasks[task_type].prompt`) and one user message
   built from `goal` and `context`. No conversation history.
 - its taint starts as **the parent run's taint at the moment of the call**, not the conversation's stored
   taint; its `known_urls` start with the URLs of the user's text of this turn.
@@ -794,7 +796,7 @@ calls get a `tool.completed` with status `cancelled`. Because only two messages 
 
 ### 9.7 Limits
 
-The values are `contracts.LIMITS` (name → default, hard maximum). Four are admin settings
+The values are `contracts.LIMITS` (name → default, hard maximum). Five are admin settings
 ([section 13](#13-admin-settings)); the rest are constants.
 
 | Limit | Default | Hard max | Scope |
@@ -803,7 +805,7 @@ The values are `contracts.LIMITS` (name → default, hard maximum). Four are adm
 | `LIMIT_TURN_COST_USD` — setting `limits.turn_cost_usd` | 1.00 | 10.00 | turn |
 | `LIMIT_USER_DAILY_COST_USD` — setting `limits.user_daily_cost_usd` | 5.00 | 100.00 | user, 24 hours |
 | `LIMIT_DELEGATIONS` — setting `limits.delegations` | 8 | 20 | turn |
-| `LIMIT_WORKER_STEPS` | 8 | | worker run |
+| `LIMIT_WORKER_STEPS` (model calls) — setting `limits.worker_steps` | 12 | 30 | worker run |
 | `LIMIT_TURN_WALL_S` / `LIMIT_WORKER_WALL_S` | 900 / 300 | | turn / worker run |
 | `LIMIT_TURN_TOKENS` (prompt + completion, all runs) | 600,000 | | turn |
 | `LIMIT_TOOL_CALLS` | 40 | | turn |
@@ -1473,6 +1475,7 @@ value, actor).
 | `orchestrator.allow_local` | bool | `false` |
 | `limits.steps` | 1 to 30 | 12 |
 | `limits.delegations` | 1 to 20 | 8 |
+| `limits.worker_steps` | 2 to 30 | 12 |
 | `limits.turn_cost_usd` | 0.01 to 10 | 1.00 |
 | `limits.user_daily_cost_usd` | 0.01 to 100 | 5.00 |
 | `privacy.private_tools` | `admins` \| `everyone` | `admins` |
@@ -2461,7 +2464,7 @@ LIMITS: dict[str, tuple[float, float | None]] = {
     "LIMIT_TURN_COST_USD": (1.00, 10.00),
     "LIMIT_USER_DAILY_COST_USD": (5.00, 100.00),
     "LIMIT_DELEGATIONS": (8, 20),
-    "LIMIT_WORKER_STEPS": (8, None),
+    "LIMIT_WORKER_STEPS": (12, 30),
     "LIMIT_TURN_WALL_S": (900, None),
     "LIMIT_WORKER_WALL_S": (300, None),
     "LIMIT_TURN_TOKENS": (600_000, None),
@@ -2495,6 +2498,7 @@ SETTING_LIMITS = {  # admin setting -> the limit it sets, between its minimum an
     "limits.turn_cost_usd": "LIMIT_TURN_COST_USD",
     "limits.user_daily_cost_usd": "LIMIT_USER_DAILY_COST_USD",
     "limits.delegations": "LIMIT_DELEGATIONS",
+    "limits.worker_steps": "LIMIT_WORKER_STEPS",
 }
 
 

@@ -152,7 +152,8 @@ class NativeEngine:
         if isinstance(ceiling, bool) or not isinstance(ceiling, (int, float)):
             ceiling = self._limit_setting("limits.turn_cost_usd")
         turn = Turn(deps, request, emit, control, max_steps=steps,
-                    max_delegations=int(self._limit_setting("limits.delegations")), cost_ceiling=float(ceiling))  # fmt: skip
+                    max_delegations=int(self._limit_setting("limits.delegations")),
+                    max_worker_steps=int(self._limit_setting("limits.worker_steps")), cost_ceiling=float(ceiling))  # fmt: skip
         taint = {c for c in (request.get("taint") or []) if c in contracts.DATA_CLASSES}
 
         await emit({"type": "turn.started", "mode": mode, "model": model_id,

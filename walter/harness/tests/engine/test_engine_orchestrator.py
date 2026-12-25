@@ -309,6 +309,29 @@ def test_the_worker_step_limit(kit):
     assert "[harness: step limit reached." in h.gateway.bodies("coder")[2]["messages"][-1]["content"]
 
 
+def test_the_worker_step_limit_is_a_setting_and_the_worker_is_told_its_budget(kit):
+    loop = [kit.say(f"Step {i}.", calls=[(f"c{i}", "telemetry__alerts", "{}")]) for i in range(8)]
+    script = by_goal(kit, [kit.say(calls=[delegate("d1", "logs", "Loop.")]), kit.say("Done.")], {"Loop.": loop})
+    h = kit.Harness(script, toolbox=box(kit), settings={"limits.worker_steps": 4})
+    h.run(mode="orchestrator", model=kit.FABLE)
+    assert h.one("limit.hit")["max"] == 4 and len(h.gateway.bodies("coder")) == 4
+    bodies = h.gateway.bodies("coder")
+    system = bodies[0]["messages"][0]["content"]
+    assert "Your budget is 4 steps." in system and "at most 3 of them can call tools" in system
+    # one step before the last the worker is warned, at the last it is told to answer
+    assert bodies[2]["messages"][-1]["content"].endswith("[harness: one step is left after this one, and it must be "
+                                                         "your answer. Make your last tool calls now.]")  # fmt: skip
+    assert "[harness: step limit reached." in bodies[3]["messages"][-1]["content"]
+    assert "[harness:" not in bodies[1]["messages"][-1]["content"]
+
+
+def test_the_worker_step_default_and_its_hard_maximum(kit):
+    script = by_goal(kit, [kit.say(calls=[delegate("d1", "logs", "Go.")]), kit.say("Done.")], {"Go.": [kit.say("Report.")]})
+    h = kit.Harness(script, toolbox=box(kit), settings={"limits.worker_steps": 500})
+    h.run(mode="orchestrator", model=kit.FABLE)
+    assert "Your budget is 30 steps." in h.gateway.bodies("coder")[0]["messages"][0]["content"]
+
+
 def test_the_worker_wall_clock_limit(kit):
     def on_event(event, h):
         if event["type"] == "tool.completed" and event["child_run_id"] is None:
