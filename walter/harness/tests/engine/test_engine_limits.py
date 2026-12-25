@@ -6,6 +6,7 @@ import json
 import pytest
 
 STEP_LINE = "[harness: step limit reached. Answer now from what you have; further tool calls are denied.]"
+WARNING_LINE = "[harness: one step is left after this one, and it must be your answer. Make your last tool calls now.]"
 
 
 def looping(kit, n=40, name="a__t"):
@@ -26,7 +27,10 @@ def test_the_step_limit_line_and_an_answer_at_the_last_step(kit):
     assert STEP_LINE not in json.dumps(bodies[1])
     last_tool = bodies[2]["messages"][-1]
     assert last_tool["role"] == "tool" and last_tool["content"].endswith("\nr\n" + STEP_LINE)
-    assert bodies[2]["messages"][-3]["content"].endswith("\nr")  # only the last tool message gets the line
+    # the tool message before it got the warning one step earlier, and the first request neither
+    assert bodies[2]["messages"][-3]["content"].endswith("\nr\n" + WARNING_LINE)
+    assert bodies[1]["messages"][-1]["content"].endswith("\nr\n" + WARNING_LINE)
+    assert WARNING_LINE not in json.dumps(bodies[0])
     assert bodies[2]["tools"] == bodies[0]["tools"]  # the list is sent unchanged, the last call included
 
 

@@ -85,12 +85,12 @@ class Delegate:
         async with _slot(turn.control, turn.workers):  # at most WORKERS_PARALLEL at once; the others wait
             now = deps.clock()
             worker = Run(
-                id=new_id("run"), role="worker", model=model, max_steps=int(deps.limits["LIMIT_WORKER_STEPS"]),
+                id=new_id("run"), role="worker", model=model, max_steps=turn.max_worker_steps,
                 started=now, deadline=min(turn.deadline, now + deps.limits["LIMIT_WORKER_WALL_S"]),
                 interactive=False, frontier_bound=model.frontier or parent.model.frontier,
                 selectors=list(task.tools), taint=set(plan["taint"]), known_urls=set(turn.user_urls),
                 parent=parent, task_type=task.type, goal=plan["goal"], delegate_call_id=planned.tool_call_id,
-                head=[{"role": "system", "content": prompts.worker_system(task.prompt)},
+                head=[{"role": "system", "content": prompts.worker_system(task.prompt, turn.max_worker_steps)},
                       {"role": "user", "content": prompts.worker_user_message(plan["goal"], plan["context"])}])  # fmt: skip
             await turn.emit({"type": "run.started", "run_id": worker.id, "parent_run_id": parent.id,
                              "role": "worker", "model": model.id, "task_type": task.type,

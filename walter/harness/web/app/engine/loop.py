@@ -145,7 +145,7 @@ class Turn:
     """The state all runs of one turn share."""
 
     def __init__(self, deps: Deps, request: dict, emit: Callable[[dict], Awaitable[None]], control: Any,
-                 *, max_steps: int, max_delegations: int, cost_ceiling: float):  # fmt: skip
+                 *, max_steps: int, max_delegations: int, max_worker_steps: int, cost_ceiling: float):  # fmt: skip
         self.deps = deps
         self.request = request
         self.emit = emit
@@ -156,6 +156,7 @@ class Turn:
         self.deadline = self.started + self.wall_s
         self.max_steps = max_steps
         self.max_delegations = max_delegations
+        self.max_worker_steps = max_worker_steps
         self.ledger = Ledger(cost_ceiling)
         self.usage = zero_usage()
         self.cost = 0.0
@@ -618,9 +619,12 @@ async def _steps(turn: Turn, run: Run) -> None:
     for step in range(1, run.max_steps + 1):
         check_limits(turn, run)
         last = step == run.max_steps
-        if last and run.entries and run.entries[-1]["kind"] == "tool":
+        # One step before the last a model is told so: one that plans its last tool calls answers at the last
+        # step instead of asking for more and ending without a report.
+        line = prompts.STEP_LIMIT_LINE if last else prompts.STEP_WARNING_LINE if step == run.max_steps - 1 else ""
+        if line and run.entries and run.entries[-1]["kind"] == "tool":
             message = run.entries[-1]["message"]
-            run.entries[-1]["message"] = {**message, "content": message["content"] + "\n" + prompts.STEP_LIMIT_LINE}
+            run.entries[-1]["message"] = {**message, "content": message["content"] + "\n" + line}
         run.steps = step
         await turn.emit({"type": "step.started", "run_id": run.id, "step": step})
         asm = await model_call(turn, run)
