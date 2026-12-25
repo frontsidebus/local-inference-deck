@@ -35,6 +35,7 @@ SCHEMA: dict[str, dict] = {
     "orchestrator.allow_local": _spec("bool", False, "Allow a local model as the orchestrator."),
     "limits.steps": _limit("limits.steps", "int", 1, "Model calls of a root run."),
     "limits.delegations": _limit("limits.delegations", "int", 1, "Delegated tasks per turn."),
+    "limits.tool_calls": _limit("limits.tool_calls", "int", 1, "Tool calls of one turn, all runs together."),
     "limits.worker_steps": _limit("limits.worker_steps", "int", 2, "Model calls of one worker run."),
     "limits.turn_cost_usd": _limit("limits.turn_cost_usd", "float", 0.01, "Estimated cost ceiling of one turn, in USD."),
     "limits.user_daily_cost_usd": _limit(

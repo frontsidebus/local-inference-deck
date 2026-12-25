@@ -207,13 +207,14 @@ class FakeToolbox:
         self.decisions = dict(decisions or {})
         self.by_selector = by_selector
         self.blocked = blocked
-        self.list_ctx: list[dict] = []
+        self.list_ctx: list[dict] = []  # of runs
+        self.preview_ctx: list[dict] = []  # of the orchestrator's preview of its workers (no run id)
         self.decide_ctx: list[tuple] = []
         self.call_ctx: list[tuple] = []
         self.active = self.peak = 0
 
     async def list_tools(self, ctx):
-        self.list_ctx.append(json.loads(json.dumps(ctx)))
+        (self.list_ctx if ctx["run_id"] else self.preview_ctx).append(json.loads(json.dumps(ctx)))
         names = list(self.tools)
         if ctx["selectors"] is not None and self.by_selector is not None:
             names = [n for s in ctx["selectors"] for n in self.by_selector.get(s, [])]
