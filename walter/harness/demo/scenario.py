@@ -492,7 +492,7 @@ async def step_07(d: Demo) -> None:
     need(any(b.get("signature") for b in replayed.get("thinking_blocks") or []),
          "the orchestrator's own message went back without its signed thinking block")  # fmt: skip
     for q in by_role["worker"]:
-        need([m["role"] for m in q["messages"]][:2] == ["system", "user"] and q["messages"][1]["content"].startswith("Goal:\n"),
+        need([m["role"] for m in q["messages"]][:2] == ["system", "user"] and re.match(r"\[context: [^\]]*\]\n\nGoal:\n", q["messages"][1]["content"]),
              "a worker did not start from its goal alone")  # fmt: skip
         need("delegate" not in q["tools"], "a worker was offered delegate")
 

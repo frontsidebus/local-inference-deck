@@ -125,6 +125,7 @@ class Run:
     entries: list = field(default_factory=list)  # this run's assistant and tool messages, from memory
     specs: dict = field(default_factory=dict)  # name -> ToolSpec of the toolbox
     engine_tools: dict = field(default_factory=dict)  # name -> handler (delegate)
+    tool_limit_told: bool = False  # the turn's tool-call limit line was written into this run
     tools_payload: list = field(default_factory=list)  # fixed when the run starts
     steps: int = 0
     usage: dict = field(default_factory=zero_usage)
@@ -145,7 +146,8 @@ class Turn:
     """The state all runs of one turn share."""
 
     def __init__(self, deps: Deps, request: dict, emit: Callable[[dict], Awaitable[None]], control: Any,
-                 *, max_steps: int, max_delegations: int, max_worker_steps: int, cost_ceiling: float):  # fmt: skip
+                 *, max_steps: int, max_delegations: int, max_worker_steps: int, max_tool_calls: int,
+                 cost_ceiling: float):  # fmt: skip
         self.deps = deps
         self.request = request
         self.emit = emit
@@ -157,6 +159,8 @@ class Turn:
         self.max_steps = max_steps
         self.max_delegations = max_delegations
         self.max_worker_steps = max_worker_steps
+        self.max_tool_calls = max_tool_calls
+        self.tool_limit_noted = False
         self.ledger = Ledger(cost_ceiling)
         self.usage = zero_usage()
         self.cost = 0.0
@@ -454,7 +458,7 @@ async def _plan(turn: Turn, run: Run, call: dict, ctx: dict, deny_all: str | Non
     if deny_all is not None:
         planned.reason, planned.rule = deny_all, "limit"
         return planned
-    if turn.tool_calls >= int(limits["LIMIT_TOOL_CALLS"]):
+    if turn.tool_calls >= turn.max_tool_calls:
         planned.reason, planned.rule = "tool-call limit reached", "limit"
         turn.tool_calls += 1
         return planned
@@ -596,8 +600,16 @@ async def tool_batch(turn: Turn, run: Run, calls: list[dict], deny_all: str | No
         await turn.emit({"type": "taint.changed", "taint": sorted(run.taint)})
     if any(outcome.stopped for outcome in outcomes):
         raise Stopped()
-    if deny_all is None and turn.tool_calls > int(limits["LIMIT_TOOL_CALLS"]):
-        raise LimitHit("tool_calls", "turn", turn.tool_calls, limits["LIMIT_TOOL_CALLS"])
+    if deny_all is None and turn.tool_calls >= turn.max_tool_calls and planned:
+        # The turn goes on: every run that reaches the limit is told once and gets one more step to answer
+        # from what it has. A turn that ended here had paid for its work and said nothing.
+        run.tool_limit_told = True
+        if not turn.tool_limit_noted and turn.tool_calls > turn.max_tool_calls:  # a call was denied
+            turn.tool_limit_noted = True
+            await turn.emit({"type": "limit.hit", "scope": "turn", "run_id": run.id, "limit": "tool_calls",
+                             "value": turn.tool_calls, "max": turn.max_tool_calls})  # fmt: skip
+        message = run.entries[-1]["message"]
+        run.entries[-1]["message"] = {**message, "content": message["content"] + "\n" + prompts.TOOL_LIMIT_LINE}
 
 
 # --- the loop -------------------------------------------------------------------------------------------
@@ -633,9 +645,14 @@ async def _steps(turn: Turn, run: Run) -> None:
             run.final_text = asm.text
             return
         run.entries.append({"kind": "assistant", "message": asm.raw(), "answered": run.answered})
-        await tool_batch(turn, run, calls, "the step limit is reached; answer from what you have" if last else None)
+        # A run that was told of the turn's tool-call limit and asks for tools again ends, as at the step limit.
+        over = run.tool_limit_told
+        deny = "the step limit is reached; answer from what you have" if last else "tool-call limit reached" if over else None
+        await tool_batch(turn, run, calls, deny)
         if last:
             raise LimitHit("steps", "run", step, run.max_steps)
+        if over:
+            raise LimitHit("tool_calls", "turn", turn.tool_calls, turn.max_tool_calls)
 
 
 async def run_loop(turn: Turn, run: Run, prepare: Callable[[], Awaitable[None]]) -> None:

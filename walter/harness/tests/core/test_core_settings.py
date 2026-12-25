@@ -8,7 +8,8 @@ from web_harness import contracts, settings_schema
 
 DEFAULTS = {
     "defaults.mode": "single", "defaults.model": "coder", "orchestrator.allow_local": False,
-    "limits.steps": 12, "limits.delegations": 8, "limits.worker_steps": 12, "limits.turn_cost_usd": 1.0,
+    "limits.steps": 12, "limits.delegations": 8, "limits.worker_steps": 12, "limits.tool_calls": 150,
+    "limits.turn_cost_usd": 1.0,
     "limits.user_daily_cost_usd": 5.0,
     "privacy.private_tools": "admins", "privacy.private_to_frontier": False, "privacy.hostile_to_frontier": False,
     "search.provider": "off", "search.searxng_url": "", "search.max_results": 5, "search.daily_calls": 200,
@@ -26,7 +27,7 @@ def test_the_schema_is_the_table_of_section_13(h):
         assert spec["default"] == DEFAULTS[key] and spec["help"]
     ranges = {k: (s["min"], s["max"]) for k, s in body["schema"].items() if s["min"] is not None}
     assert ranges == {
-        "limits.steps": (1, 30), "limits.delegations": (1, 20), "limits.worker_steps": (2, 30),
+        "limits.steps": (1, 30), "limits.delegations": (1, 20), "limits.worker_steps": (2, 30), "limits.tool_calls": (1, 400),
         "limits.turn_cost_usd": (0.01, 10.0),
         "limits.user_daily_cost_usd": (0.01, 100.0), "search.max_results": (1, 10), "search.daily_calls": (1, 10_000),
         "search.fetch_max_chars": (500, 20_000),

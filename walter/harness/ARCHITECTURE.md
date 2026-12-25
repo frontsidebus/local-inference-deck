@@ -665,7 +665,9 @@ For a call in a run on model `M` the engine sends, in this order:
 2. the **earlier turns** as `request.history`: `{"role","content"}` pairs, text only (D13);
 3. the **current turn**: the user's message, with a short context block prepended (the date, which
    tools were withheld and why; nothing about who is asking, section 5), then the assistant and tool messages of this run, from
-   memory.
+   memory. An orchestrator's block says instead what its workers would get: the tool sources per task
+   type and what is withheld from them (`Delegate.preview`, one `toolbox.list_tools` per distinct tool
+   set, with no run id), so that it does not send a worker after a source the worker cannot reach.
 
 Within the turn:
 
@@ -710,6 +712,10 @@ one step before the limit of the run the last tool message gets one more line:
 at the limit (LIMIT_STEPS; in a worker run LIMIT_WORKER_STEPS) it gets:
     "[harness: step limit reached. Answer now from what you have; further tool calls are denied.]"
     if the model calls tools anyway: every call is denied, limit.hit steps, the turn ends as in 9.6
+at LIMIT_TOOL_CALLS of the turn the calls beyond it are denied (limit.hit tool_calls, once per turn), and the
+last tool message of every run that reaches it gets:
+    "[harness: the tool-call limit of this turn is reached. Answer now from what you have; further tool calls are denied.]"
+    the run has one more step to answer; if it calls tools again it ends with limit.hit tool_calls
 ```
 
 The calls of one batch are decided against the taint from before the batch: the model wrote all their
@@ -756,7 +762,8 @@ The engine handles `delegate` itself (it is not a toolbox tool). For each call i
   call is denied: `denied: this conversation holds <class> data, which may not go to a frontier model, and
   <task_type> runs on one`.
 - messages = the worker system prompt (harness preamble + its step budget + `tasks[task_type].prompt`) and one user message
-  built from `goal` and `context`. No conversation history.
+  built from `goal` and `context`, with the same context block in front (the date, what was withheld from
+  this worker and why). No conversation history.
 - its taint starts as **the parent run's taint at the moment of the call**, not the conversation's stored
   taint; its `known_urls` start with the URLs of the user's text of this turn.
 - tools = `toolbox.list_tools` with `selectors = tasks[task_type].tools` and `interactive = false`. A
@@ -796,7 +803,7 @@ calls get a `tool.completed` with status `cancelled`. Because only two messages 
 
 ### 9.7 Limits
 
-The values are `contracts.LIMITS` (name → default, hard maximum). Five are admin settings
+The values are `contracts.LIMITS` (name → default, hard maximum). Six are admin settings
 ([section 13](#13-admin-settings)); the rest are constants.
 
 | Limit | Default | Hard max | Scope |
@@ -808,7 +815,7 @@ The values are `contracts.LIMITS` (name → default, hard maximum). Five are adm
 | `LIMIT_WORKER_STEPS` (model calls) — setting `limits.worker_steps` | 12 | 30 | worker run |
 | `LIMIT_TURN_WALL_S` / `LIMIT_WORKER_WALL_S` | 900 / 300 | | turn / worker run |
 | `LIMIT_TURN_TOKENS` (prompt + completion, all runs) | 600,000 | | turn |
-| `LIMIT_TOOL_CALLS` | 40 | | turn |
+| `LIMIT_TOOL_CALLS` — setting `limits.tool_calls` | 150 | 400 | turn, all runs together |
 | `WORKERS_PARALLEL` / `TOOL_PARALLEL` | 2 / 4 | | turn / run |
 | `GATEWAY_PARALLEL` / `GATEWAY_CALLS_PER_MIN` / `GATEWAY_RETRIES` | 3 / 50 / 6 | | process |
 | `TOOL_TIMEOUT_S` / `APPROVAL_TIMEOUT_S` | 60 / 120 | | call |
@@ -1476,6 +1483,7 @@ value, actor).
 | `limits.steps` | 1 to 30 | 12 |
 | `limits.delegations` | 1 to 20 | 8 |
 | `limits.worker_steps` | 2 to 30 | 12 |
+| `limits.tool_calls` | 1 to 400 | 150 |
 | `limits.turn_cost_usd` | 0.01 to 10 | 1.00 |
 | `limits.user_daily_cost_usd` | 0.01 to 100 | 5.00 |
 | `privacy.private_tools` | `admins` \| `everyone` | `admins` |
@@ -2468,7 +2476,7 @@ LIMITS: dict[str, tuple[float, float | None]] = {
     "LIMIT_TURN_WALL_S": (900, None),
     "LIMIT_WORKER_WALL_S": (300, None),
     "LIMIT_TURN_TOKENS": (600_000, None),
-    "LIMIT_TOOL_CALLS": (40, None),
+    "LIMIT_TOOL_CALLS": (150, 400),
     "WORKERS_PARALLEL": (2, None),
     "TOOL_PARALLEL": (4, None),
     "GATEWAY_PARALLEL": (3, None),
@@ -2499,6 +2507,7 @@ SETTING_LIMITS = {  # admin setting -> the limit it sets, between its minimum an
     "limits.user_daily_cost_usd": "LIMIT_USER_DAILY_COST_USD",
     "limits.delegations": "LIMIT_DELEGATIONS",
     "limits.worker_steps": "LIMIT_WORKER_STEPS",
+    "limits.tool_calls": "LIMIT_TOOL_CALLS",
 }
 
 

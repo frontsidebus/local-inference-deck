@@ -34,6 +34,30 @@ class Delegate:
         self.deps = deps
         self.spec = prompts.delegate_spec(deps.index.tasks)
 
+    async def preview(self, turn: Turn, root: Run) -> tuple[dict[str, list[str]], list[dict]]:
+        """What the workers of this turn would be given, before any is started: task type -> its tool
+        sources (a server slug, or the tool name of a harness tool), and what is withheld from them, each
+        name once. The orchestrator reads both in its context block and the page shows the second."""
+        sources: dict[str, list[str]] = {}
+        withheld: dict[str, dict] = {}
+        seen: dict[tuple, tuple[list[str], list[dict]]] = {}
+        for name, task in self.deps.index.tasks.items():
+            if not task.tools:
+                continue
+            model, _ = pick_worker_model(self.deps, task)
+            bound = bool(model and model.frontier) or root.model.frontier
+            key = (tuple(task.tools), bound)
+            if key not in seen:
+                ctx = {**turn.ctx(root), "run_id": "", "role": "worker", "interactive": False,
+                       "frontier_bound": bound, "selectors": list(task.tools)}  # fmt: skip
+                offered, held = await self.deps.toolbox.list_tools(ctx)
+                seen[key] = (list(dict.fromkeys(s.get("server") or s["name"] for s in offered if s["name"] != "delegate")),
+                             held)  # fmt: skip
+            sources[name], held = seen[key]
+            for w in held:
+                withheld.setdefault(w["name"], {"name": w["name"], "reason": w["reason"]})
+        return sources, list(withheld.values())
+
     async def decide(self, turn: Turn, run: Run, planned: Planned) -> dict:
         limits = self.deps.limits
         args = planned.args or {}
@@ -107,8 +131,14 @@ class Delegate:
                 offered = [s for s in offered if s["name"] != "delegate"]  # depth is 1
                 worker.specs = {s["name"]: s for s in offered}
                 worker.tools_payload = tools_payload(offered)
+                withheld = [{"name": w["name"], "reason": w["reason"]} for w in withheld]
                 await turn.emit({"type": "run.tools", "run_id": worker.id, "offered": [s["name"] for s in offered],
-                                 "withheld": [{"name": w["name"], "reason": w["reason"]} for w in withheld]})  # fmt: skip
+                                 "withheld": withheld})  # fmt: skip
+                # The worker learns the date and what it was not given, as a root run does: without it a
+                # worker looks for a withheld source in the tools it has.
+                block = prompts.context_block(now=turn.started, withheld=withheld)
+                worker.head[1] = {"role": "user",
+                                  "content": prompts.worker_user_message(plan["goal"], plan["context"], block)}  # fmt: skip
 
             await run_loop(turn, worker, prepare)
 

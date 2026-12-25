@@ -6,6 +6,7 @@ import json
 import pytest
 
 STEP_LINE = "[harness: step limit reached. Answer now from what you have; further tool calls are denied.]"
+TOOL_LINE = "[harness: the tool-call limit of this turn is reached. Answer now from what you have; further tool calls are denied.]"
 WARNING_LINE = "[harness: one step is left after this one, and it must be your answer. Make your last tool calls now.]"
 
 
@@ -89,19 +90,33 @@ def test_the_tool_call_limit(kit):
     h = kit.Harness(script, toolbox=tools(kit), limits={"LIMIT_TOOL_CALLS": 4})
     events = h.run()
     kit.well_formed(events, h.contracts)
-    assert len(h.toolbox.call_ctx) == 4 and len(h.gateway.calls) == 2
-    assert [e["decision"] for e in h.of("tool.started")] == ["run"] * 4 + ["deny"] * 2
-    assert [e["status"] for e in h.of("tool.completed")].count("denied") == 2
+    # the batch that passes the limit: the run is told and gets one more step; it asks again and ends
+    assert len(h.toolbox.call_ctx) == 4 and len(h.gateway.calls) == 3
+    assert [e["decision"] for e in h.of("tool.started")] == ["run"] * 4 + ["deny"] * 5
+    assert [e["status"] for e in h.of("tool.completed")].count("denied") == 5
+    assert [(e["limit"], e["scope"], e["max"]) for e in h.of("limit.hit")] == [("tool_calls", "turn", 4)] * 2
+    assert h.gateway.bodies()[2]["messages"][-1]["content"].endswith(TOOL_LINE)
+    assert h.result["status"] == "limit" and h.result["reason"] == "the tool-call limit was reached"
+
+
+def test_at_the_tool_call_limit_the_model_is_told_and_may_answer(kit):
+    script = [kit.say(calls=[(f"c{j}", "a__t", "{}") for j in range(6)]), kit.say("From what I have: fine.")]
+    h = kit.Harness(script, toolbox=tools(kit), settings={"limits.tool_calls": 4})
+    events = h.run()
+    kit.well_formed(events, h.contracts)
+    assert h.result["status"] == "completed" and len(h.toolbox.call_ctx) == 4
     hit = h.one("limit.hit")
-    assert (hit["limit"], hit["scope"], hit["max"]) == ("tool_calls", "turn", 4)
-    assert h.result["status"] == "limit"
+    assert (hit["limit"], hit["scope"], hit["value"], hit["max"]) == ("tool_calls", "turn", 6, 4)
+    last = h.gateway.bodies()[1]["messages"][-1]["content"]
+    assert last == "denied: tool-call limit reached\n" + TOOL_LINE
 
 
 def test_exactly_as_many_tool_calls_as_allowed_is_no_limit(kit):
     script = [kit.say(calls=[(f"c{j}", "a__t", "{}") for j in range(4)]), kit.say("Done.")]
     h = kit.Harness(script, toolbox=tools(kit), limits={"LIMIT_TOOL_CALLS": 4})
     h.run()
-    assert h.result["status"] == "completed" and h.of("limit.hit") == []
+    assert h.result["status"] == "completed" and h.of("limit.hit") == []  # nothing was denied
+    assert h.gateway.bodies()[1]["messages"][-1]["content"].endswith(TOOL_LINE)  # but the model knows
 
 
 # --- cost ------------------------------------------------------------------------------------------------

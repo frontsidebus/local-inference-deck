@@ -75,7 +75,7 @@ LIMITS: dict[str, tuple[float, float | None]] = {
     "LIMIT_TURN_WALL_S": (900, None),
     "LIMIT_WORKER_WALL_S": (300, None),
     "LIMIT_TURN_TOKENS": (600_000, None),
-    "LIMIT_TOOL_CALLS": (40, None),
+    "LIMIT_TOOL_CALLS": (150, 400),
     "WORKERS_PARALLEL": (2, None),
     "TOOL_PARALLEL": (4, None),
     "GATEWAY_PARALLEL": (3, None),
@@ -106,6 +106,7 @@ SETTING_LIMITS = {  # admin setting -> the limit it sets, between its minimum an
     "limits.user_daily_cost_usd": "LIMIT_USER_DAILY_COST_USD",
     "limits.delegations": "LIMIT_DELEGATIONS",
     "limits.worker_steps": "LIMIT_WORKER_STEPS",
+    "limits.tool_calls": "LIMIT_TOOL_CALLS",
 }
 
 

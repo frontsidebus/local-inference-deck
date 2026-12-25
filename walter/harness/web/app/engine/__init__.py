@@ -153,7 +153,8 @@ class NativeEngine:
             ceiling = self._limit_setting("limits.turn_cost_usd")
         turn = Turn(deps, request, emit, control, max_steps=steps,
                     max_delegations=int(self._limit_setting("limits.delegations")),
-                    max_worker_steps=int(self._limit_setting("limits.worker_steps")), cost_ceiling=float(ceiling))  # fmt: skip
+                    max_worker_steps=int(self._limit_setting("limits.worker_steps")),
+                    max_tool_calls=int(self._limit_setting("limits.tool_calls")), cost_ceiling=float(ceiling))  # fmt: skip
         taint = {c for c in (request.get("taint") or []) if c in contracts.DATA_CLASSES}
 
         await emit({"type": "turn.started", "mode": mode, "model": model_id,
@@ -176,11 +177,14 @@ class NativeEngine:
 
         async def prepare() -> None:
             self.check_turn(request)  # again, now that the key's models and prices are known
+            worker_tools: dict[str, list[str]] | None = None  # orchestrator: what its workers would get,
+            from_workers: list[dict] = []  # and what is withheld from them; both only for its context block
             if mode == "orchestrator":
                 delegate = Delegate(deps)
                 root.engine_tools = {"delegate": delegate}
                 root.tools_payload = tools_payload([delegate.spec])
                 offered, withheld = ["delegate"], []
+                worker_tools, from_workers = await delegate.preview(turn, root)
             else:
                 specs, withheld = await deps.toolbox.list_tools(turn.ctx(root))
                 specs = [s for s in specs if s["name"] != "delegate"]  # reserved for the engine
@@ -192,7 +196,8 @@ class NativeEngine:
             if any(w["reason"] == "server_down" for w in withheld):
                 await emit({"type": "notice", "level": "warn", "code": "server_down", "run_id": None,
                             "message": "a tool server is not reachable; its tools are missing in this turn"})  # fmt: skip
-            block = prompts.context_block(now=turn.started, withheld=withheld)
+            block = prompts.context_block(now=turn.started, withheld=withheld or from_workers,
+                                          worker_tools=worker_tools)  # fmt: skip
             root.head = [{"role": "system", "content": prompts.system_prompt(mode)}, *history,
                          {"role": "user", "content": prompts.user_message(text, block)}]  # fmt: skip
 
