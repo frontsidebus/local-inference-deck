@@ -26,6 +26,10 @@ services:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/rules:/etc/prometheus/rules:ro
       - ./secrets/llama-swap-api-key:/etc/prometheus/secrets/llama-swap-api-key:ro
+      # @@if SPARK_HARNESS_HOST@@
+      # the scrape token of the web harness's /metrics (uid 65534, 0400; scripts/secrets.d/walter.sh)
+      - ./secrets/harness-metrics.token:/etc/prometheus/secrets/harness-metrics.token:ro
+      # @@endif@@
       - llamaswap-sd:/etc/prometheus/llamaswap:ro
       - prometheus-data:/prometheus
     mem_limit: 2g

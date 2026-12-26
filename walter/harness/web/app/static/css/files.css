@@ -1,0 +1,50 @@
+/* The Files panel (views/files.js) and the admin routing page (views/admin.js). Colours are the tokens of
+   app.css; nothing here sets a width that a narrow window could not hold. */
+
+/* ---------- the Files panel ---------- */
+
+.files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--cp-border); background: var(--cp-panel); }
+.files-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.files-h h2 { margin: 0; }
+.files-usage { margin: 0; }
+.files-status { margin: 0; }
+.files-status:empty, .files-usage:empty { display: none; }
+
+.files-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.files-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; padding: 4px 6px; border: 1px solid transparent; }
+.files-item.is-open { border-color: var(--cp-cyan); background: var(--cp-panel-2); }
+.files-gone { color: var(--cp-muted); text-decoration: line-through; }
+.file-pick { max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: 0; font-family: var(--f-mono); }
+.file-pick[aria-expanded="true"] { border-color: var(--cp-cyan); color: var(--cp-cyan); }
+.file-facts { margin: 0; }
+
+.file-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.file-detail:empty { display: none; }
+.file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--cp-border); }
+.file-name { margin: 0; font-size: 13px; overflow-wrap: anywhere; text-transform: none; letter-spacing: 0; }
+.file-meta, .file-dl-note, .file-links-note, .file-busy { margin: 0; }
+.file-provenance { margin: 0; padding: 6px 10px; border-left: 2px solid var(--cp-purple); background: var(--cp-bg); color: var(--cp-text); }
+.file-tools { align-items: end; min-width: 0; }
+.file-tools select { max-width: 100%; }
+.file-attach { align-self: end; }
+
+.file-preview { min-width: 0; border: 1px solid var(--cp-border); background: var(--cp-bg); padding: 10px 12px; max-height: 60vh; overflow: auto; }
+.file-md { min-width: 0; overflow-wrap: anywhere; }
+.file-pre { margin: 0; font: 12px/1.5 var(--f-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cp-text); border: 0; background: transparent; padding: 0; max-height: none; }
+.file-csv td, .file-csv th { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 280px; }
+.file-more { margin: 8px 0 0; }
+
+.cls-confidential { color: var(--cp-magenta); border-color: var(--cp-magenta); }
+
+/* ---------- admin: routing ---------- */
+
+.route-models td { white-space: normal; overflow-wrap: anywhere; }
+.route-models td.r, .route-models th.r { white-space: nowrap; }
+.route-facts { display: block; margin: 2px 0 0; }
+.route-held { display: block; margin: 0 0 6px; }
+.route-hold { gap: 6px; align-items: center; }
+.route-hold .btn { white-space: normal; text-align: left; text-transform: none; letter-spacing: 0; }
+.route-gateway { margin: 10px 0 0; }
+.route-warnings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.route-warnings .note { margin: 0; }
+.route-tasks { min-width: 0; }

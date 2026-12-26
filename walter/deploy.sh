@@ -23,8 +23,9 @@
 #                      on when SPARK_TRACES_HOST is set. Off: no /srv/traces, no 7280 or 3400 firewall rules, no
 #                      spark_traces hook in the gateway, no Grafana plugin; deploy prints one "traces: off" line.
 #   harness            walter/harness (the web harness: app, its two MCP servers, optionally SearXNG): on when
-#                      SPARK_HARNESS_HOST is set. Off: no /srv/harness, no 3500 firewall rule, no probe, no backup
-#                      step, no stack; deploy prints one "harness: off" line. HARNESS_SEARXNG adds the search service.
+#                      SPARK_HARNESS_HOST is set. Off: no /srv/harness, no 3500 firewall rule, no probe, no scrape
+#                      job, no backup step, no stack; deploy prints one "harness: off" line. HARNESS_SEARXNG adds the
+#                      search service.
 #   offsite backups    walter/backup/OFFSITE.md: on when RESTIC_BUCKET is set (not empty, not CHANGEME).
 #                      Off: the offsite script, units, timer and IAM policy are not rendered, offsite-setup
 #                      is not run, RESTORE.md says offsite is not configured; one "offsite: off" line.
@@ -273,7 +274,8 @@ else
   done
 fi
 if [[ $HARNESS == 0 ]]; then
-  # Same for the harness rule. Its probe target and its backup step are @@if SPARK_HARNESS_HOST@@ blocks.
+  # Same for the harness rule. Its probe target, its scrape job (with the token mount and the alert) and its
+  # backup step are @@if SPARK_HARNESS_HOST@@ blocks.
   sed -i '/^# >>> harness/,/^# <<< harness/d' "$STAGE"/firewall/*.sh
   say "  harness: off (SPARK_HARNESS_HOST is empty in site.env); skipping walter/harness, its firewall rule and its stack"
 elif [[ $TRACES == 0 ]]; then

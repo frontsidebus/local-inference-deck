@@ -1,4 +1,5 @@
-"""check_turn, the catalogue, prices and the key's budget (sections 7.3, 9.3, 9.8), and build_engine."""
+"""check_turn, the catalogue, prices and the key's budget (sections 7.3, 9.3, 9.8), and build_engine. What
+version 2 adds to how a turn starts is in test_engine_root.py."""
 
 import asyncio
 
@@ -19,18 +20,41 @@ def loaded(kit, **kw):
 
 def test_the_catalogue(kit):
     h, catalogue = loaded(kit)
-    assert set(catalogue) == {"models", "orchestrator", "tasks", "budget"}
+    assert set(catalogue) == {"models", "orchestrator", "tasks", "swarms", "budget"}
     models = {m["id"]: m for m in catalogue["models"]}
     assert len(models) == 9
+    up = {"state": "up", "retry_in_s": None, "hold": None}
     assert models[kit.FABLE] == {"id": kit.FABLE, "label": "Claude Fable 5.2", "route": "frontier",
                                  "provider": "anthropic", "roles": ["single", "orchestrator", "worker"],
                                  "available": True, "reason": None,
-                                 "price": {"input_per_mtok": 8.0, "output_per_mtok": 40.0}}  # fmt: skip
+                                 "price": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+                                 "capabilities": ["json", "long_context", "reasoning", "tools"], "slots": 3,
+                                 "health": up}  # fmt: skip
     assert models["coder"] == {"id": "coder", "label": "coder (local)", "route": "local", "provider": "llamacpp",
-                               "roles": ["single", "worker"], "available": True, "reason": None, "price": None}  # fmt: skip
-    assert catalogue["orchestrator"] == {"default": kit.FABLE, "allow_local": False}
+                               "roles": ["single", "worker"], "available": True, "reason": None, "price": None,
+                               "capabilities": ["local", "reasoning", "tools"], "slots": 1, "health": up}  # fmt: skip
+    assert catalogue["orchestrator"] == {"default": kit.FABLE, "allow_local": False, "swarm_local_root": True}
+    # the page reads from it, before sending, whether a local model may be the root of a team's turn
+    assert loaded(kit, settings={"swarm.allow_local_root": False})[1]["orchestrator"]["swarm_local_root"] is False
+    # a task's `model` stays its first choice; `models` is its chain, `effective` what a worker gets right now
     assert catalogue["tasks"][0] == {"type": "research", "model": "coder-fast",
-                                     "description": "Find and read sources on the web and report facts with their origin."}  # fmt: skip
+                                     "description": "Find and read sources on the web and report facts with their origin.",
+                                     "models": ["coder-fast", "coder"], "effective": "coder-fast", "needs": ["tools"],
+                                     "spread": True, "tools_group": "open_world", "local_root_only": False}  # fmt: skip
+    # which side of the handoff rule of a sequential team a task is on: the page applies it before sending
+    assert {t["type"]: t["tools_group"] for t in catalogue["tasks"]} == {
+        "research": "open_world", "logs": "sensitive", "code": None, "review": None, "summarise": None,
+        "security": "sensitive"}  # fmt: skip
+    # which task types bind a team to a local root, so that the page can say it of a team composed there; as
+    # `Swarm.decide` it follows the privacy settings
+    bound = lambda c: {t["type"] for t in c["tasks"] if t["local_root_only"]}  # noqa: E731
+    assert bound(catalogue) == {"logs", "security"}
+    for closed, expected in ((("hostile",), {"logs", "security"}), ((), set())):
+        h.engine.toolbox.blocked = closed
+        assert bound(asyncio.run(h.engine.catalogue())) == expected
+    security = next(t for t in catalogue["tasks"] if t["type"] == "security")
+    assert (security["models"], security["effective"], security["spread"]) == (["coder"], "coder", False)
+    assert catalogue["swarms"] == []  # the teams are the swarm tool's to describe; this engine has none
     assert [t["type"] for t in catalogue["tasks"]] == ["research", "logs", "code", "review", "summarise", "security"]
     assert catalogue["budget"] == {"spend_usd": 1.23, "soft_usd": 25.0, "known": True}
     assert h.gateway.info_calls == ["/v1/model/info", "/key/info"]
@@ -96,10 +120,13 @@ def test_orchestrator_allow_local(kit):
 
 def test_check_turn_refuses_unknown_models_and_wrong_roles(kit):
     h, _ = loaded(kit)
-    for over in ({"model": "ghost"}, {"model": None}, {"mode": "swarm"},
+    for over in ({"model": "ghost"}, {"model": None}, {"mode": "panel"},
                  {"mode": "orchestrator", "model": "frontier/claude-haiku-5-5"}):  # fmt: skip
         error = refusal(kit, h, **over)
         assert (error.code, error.status) == ("model_unavailable", 409)
+    # `swarm` is a mode of a turn in version 2: one that names no team is refused as a swarm turn
+    error = refusal(kit, h, mode="swarm")
+    assert (error.code, error.status) == ("swarm_unavailable", 409)
     h.engine.check_turn(kit.request())
     h.engine.check_turn(kit.request(mode="orchestrator", model=kit.FABLE, text=""))
 
@@ -155,7 +182,7 @@ def test_build_engine_end_to_end(kit):
     engine = build_engine(litellm_url=kit.GATEWAY_URL + "/", litellm_key=kit.GATEWAY_KEY, fallback_model="coder",
                           model_index_file=kit.INDEX_FILE, user_salt="pepper", toolbox=kit.FakeToolbox(),
                           settings=kit.Settings(), transport=gateway.transport, clock=clock, sleep=clock.sleep,
-                          rng=lambda: 0.0)  # fmt: skip
+                          rng=lambda: 0.0, tool_builders=[])  # fmt: skip
     events = []
 
     async def emit(event):
@@ -170,5 +197,6 @@ def test_build_engine_end_to_end(kit):
     result, catalogue = asyncio.run(go())
     assert result["status"] == "completed" and clock.sleeps == [1.0]
     assert catalogue["budget"]["known"] is True and events[-1]["type"] == "turn.completed"
-    for name in ("run_turn", "check_turn", "catalogue", "model_index", "aclose"):
+    for name in ("run_turn", "check_turn", "catalogue", "model_index", "aclose", "routing", "hold_model",
+                 "describe_team"):  # fmt: skip
         assert callable(getattr(engine, name))

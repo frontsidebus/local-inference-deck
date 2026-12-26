@@ -37,7 +37,8 @@ def test_reserved_names_cannot_be_produced_by_a_server():
 
 
 def test_clean_text_cuts_and_removes_control_and_bidi_characters():
-    assert schema.clean_text("a\x00b\x1b[31mc\u202ed\ne\tf", 100) == "a b [31mc d\ne\tf"
+    # v2: the filter is contracts.strip_invisible, which removes such a character instead of writing a space
+    assert schema.clean_text("a\x00b\x1b[31mc\u202ed\ne\tf", 100) == "ab[31mcd\ne\tf"
     assert schema.clean_text("x" * 2000, 1024) == "x" * 1024
     assert schema.clean_text(None, 10) == "" and schema.clean_text({"a": 1}, 10) == ""
 

@@ -14,8 +14,18 @@ import pytest
 BANNED = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
           "createContextualFragment", "DOMParser", "setHTML", "javascript:")
 SPEC_FILES = ("index.html", "app.css", "js/main.js", "js/api.js", "js/dom.js", "js/fmt.js", "js/state.js",
-              "js/reduce.js", "js/sse.js", "js/md.js", "js/views/sidebar.js", "js/views/chat.js",
-              "js/views/transcript.js", "js/views/composer.js", "js/views/admin.js")
+              "js/reduce.js", "js/sse.js", "js/md.js", "js/words.js", "js/views/sidebar.js", "js/views/chat.js",
+              "js/views/transcript.js", "js/views/composer.js", "js/views/admin.js",
+              "css/inspect.css", "css/v2.css", "css/files.css")
+# The style sheets the page links after app.css, in that order (16.3): the cascade of the layout checks.
+SHEETS = ("app.css", "css/inspect.css", "css/v2.css", "css/files.css")
+# dom.svg (16.3): what a drawing may be made of, and what must never be on either list.
+SVG_TAGS = {"svg", "g", "path", "rect", "circle", "line", "polyline", "polygon", "text", "tspan", "title", "desc"}
+SVG_ATTR = {"viewBox", "preserveAspectRatio", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width",
+            "height", "d", "points", "transform", "dx", "dy", "text-anchor", "role", "tabindex", "focusable", "id",
+            "class", "text"}
+SVG_BANNED_TAGS = {"a", "use", "image", "foreignObject", "script", "style", "animate", "set", "marker", "pattern"}
+SVG_BANNED_ATTR = {"href", "xlink:href", "style", "fill", "stroke"}
 # The theme of walter/traces/console/app/static, copied: the fonts byte for byte, the tokens value for value.
 FONTS = {
     "inter-latin-wght-normal.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
@@ -34,6 +44,11 @@ TOKENS = {
 }
 EXTERNAL = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//[a-z0-9\[]", re.I)   # scheme://host and //host
 IMPORT = re.compile(r"""^(?:import|export)\b[^;\n]*?(["'])([^"'\n]+)\1;?\s*$""", re.M)
+# A view of another module is loaded where it is opened, through a loader a test can replace (16.2):
+# `load = (path) => import(path)`. The path it is given is a string literal that names a script.
+DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
+LOADER = re.compile(r"\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>\s*import\(\s*\1\s*\)")
+SCRIPT_PATH = re.compile(r"""(["'`])((?:\.{1,2}/|/static/js/)[A-Za-z0-9_./-]+\.js)\1""")
 SERVED = (".html", ".css", ".js", ".svg", ".woff2", ".txt")
 
 
@@ -41,9 +56,105 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _all_css(static_dir: Path) -> str:
+    """Every style sheet, in the order the page links them."""
+    return "\n".join(_text(static_dir / name) for name in SHEETS)
+
+
+def _script_refs(static_dir: Path, path: Path) -> list[Path]:
+    """The scripts a script names: its static imports, and the paths it hands to a loader. A loader's path
+    is relative to the file that holds the `import()`, which is the same file or main.js."""
+    text = _text(path)
+    out = [(path.parent / spec).resolve() for _, spec in IMPORT.findall(text)]
+    for _, spec in SCRIPT_PATH.findall(text):
+        if spec.startswith("/static/"):
+            out.append((static_dir / spec[len("/static/"):]).resolve())
+            continue
+        here, top = (path.parent / spec).resolve(), (static_dir / "js" / spec).resolve()
+        out.append(here if here.is_file() or not top.is_file() else top)
+    return out
+
+
 def test_static_spec_files_exist(static_dir):
     missing = [name for name in SPEC_FILES if not (static_dir / name).is_file()]
     assert not missing, missing
+
+
+def test_static_page_links_every_style_sheet_in_order(static_dir, sheets):
+    """The checks below read every sheet under static/ wherever they read app.css: so every sheet there is
+    one the page links, and the order of the links is the order the layout checks cascade in."""
+    html = _text(static_dir / "index.html")
+    linked = re.findall(r'<link rel="stylesheet" href="/static/([^"]+)">', html)
+    assert tuple(linked) == SHEETS, linked
+    assert {str(p.relative_to(static_dir)) for p in sheets} == set(SHEETS), "a style sheet the page does not link"
+    assert sheets[0] == static_dir / "app.css"
+
+
+def test_static_page_holds_the_svg_namespace_element(static_dir, scripts):
+    """dom.svg reads the namespace from one hidden, empty element of the page; no script holds the URL."""
+    html = _text(static_dir / "index.html")
+    assert html.count("<svg") == 1
+    assert '<svg id="svg-ns" aria-hidden="true" class="hidden"></svg>' in html
+    assert "xmlns" not in html
+    assert re.search(r"^\.hidden \{ display: none !important; \}$", _text(static_dir / "app.css"), re.M)
+    dom = _text(static_dir / "js" / "dom.js")
+    assert '$("#svg-ns")' in dom and ".namespaceURI" in dom
+    for path in scripts:
+        text = _text(path)
+        assert "w3.org" not in text and "xmlns" not in text, f"{path.name}: a namespace URL"
+        if "createElementNS" in text:
+            assert path.name == "dom.js", f"{path.name} makes a namespaced element itself"
+    assert dom.count("createElementNS(") == 1 and "document.createElementNS(svgNs(), tag)" in dom
+
+
+def test_static_svg_helper_has_tag_and_attribute_allow_lists(static_dir):
+    dom = _text(static_dir / "js" / "dom.js")
+
+    def listed(name: str) -> set[str]:
+        found = re.search(rf"const {name} = new Set\(\[(.*?)\]\);", dom, re.S)
+        assert found, f"no {name}"
+        return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+    tags, attrs, html_attrs = listed("SVG_TAGS"), listed("SVG_ATTR"), listed("ALLOWED_ATTR")
+    assert tags == SVG_TAGS, tags ^ SVG_TAGS
+    assert attrs == SVG_ATTR, attrs ^ SVG_ATTR
+    assert not tags & SVG_BANNED_TAGS and not attrs & SVG_BANNED_ATTR
+    assert not {t for t in tags if t.lower().startswith(("animate", "fe"))}
+    assert not {a for a in attrs if a.startswith("on") or ":" in a or "href" in a}
+    # the two factories keep their lists apart: nothing of SVG reached el, and el gained the file input's two
+    assert {"multiple", "accept"} <= html_attrs
+    assert not html_attrs & (SVG_ATTR - {"id", "role", "tabindex"}), html_attrs & SVG_ATTR
+    assert 'if (!SVG_TAGS.has(tag)) throw new Error("svg element not allowed: " + tag);' in dom
+    assert 'if (!SVG_ATTR.has(k) && !ALLOWED_PREFIX.test(k)) throw new Error("svg attribute not allowed: " + k);' in dom
+    # the factory is the only way to a drawing: it is exported once, and it writes no markup
+    assert dom.count("export function svg(") == 1 and dom.count("export function setAttr(") == 1
+    assert dom.count("export function download(") == 1
+
+
+def test_static_scripts_make_no_blob_or_data_url(scripts):
+    for path in scripts:
+        text = _text(path)
+        assert not re.search(r"""["'`](?:blob|data):""", text), f"{path.name}: a blob: or data: URL"
+        for word in ("createObjectURL", "readAsDataURL", "new Blob", "FileReader", "msSaveBlob", "navigator.sendBeacon",
+                     "window.open", "XMLHttpRequest", "WebSocket", "importScripts", "new Worker"):
+            assert word not in text, f"{path.name}: {word}"
+
+
+def test_static_download_address_is_built_from_an_id_a_version_and_a_flag(static_dir, scripts):
+    import web_harness.contracts as contracts
+
+    dom = _text(static_dir / "js" / "dom.js")
+    assert f"const FILE_ID = /{contracts.FILE_ID_RE.pattern}/;" in dom
+    body = dom[dom.index("export function download("):]
+    body = body[:body.index("\n}\n") + 3]
+    assert "FILE_ID.test(id)" in body and "Number.isSafeInteger(version)" in body
+    assert body.count(".href =") == 1
+    assert 'a.href = "/api/v1/files/" + id + "/content?"' in body
+    assert "label" not in body.split(".href =")[1], "the label never reaches the address"
+    # nobody else writes the address of a file's content
+    for path in scripts:
+        if path.name != "dom.js":
+            assert "/content?" not in _text(path), f"{path.name} builds a download address itself"
 
 
 def test_static_only_expected_kinds_of_file(static_dir):
@@ -73,6 +184,52 @@ def test_static_scripts_build_no_forms_and_set_no_inline_style(scripts):
         assert not re.search(r"""createElement\(\s*["'](?:script|style|iframe|object|embed|img|link)["']""", text), path.name
 
 
+def _calls(text: str, name: str) -> list[str]:
+    """The arguments of every call `name(...)` of a script, as written, up to the bracket that closes it."""
+    out = []
+    for m in re.finditer(rf"(?<![\w.]){name}\(", text):
+        depth, quote, i = 1, "", m.end()
+        while i < len(text) and depth:
+            c = text[i]
+            if quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "\"'`":
+                quote = c
+            else:
+                depth += (c in "([{") - (c in ")]}")
+            i += 1
+        out.append(text[m.end():i - 1])
+    return out
+
+
+CONTROL = re.compile(r"""(?<![\w.])(?:button|checkbox|link|download|field)\(|\bel\(\s*["'](?:button|input|select|textarea|a)["']""")
+
+
+def test_static_no_list_of_controls_is_filled(scripts):
+    """`fill` takes every child out: a control in it loses the keyboard, a press on its way and an open
+    dropdown at every draw. A view keeps its controls and puts them with `keyed` or `place` (dom.js)."""
+    assert _calls('fill(a, b(")"), [c]); xfill(no)', "fill") == ['a, b(")"), [c]']
+    assert CONTROL.search('x, button("Go", go)') and CONTROL.search('x, el("select", {})')
+    seen = 0
+    for path in scripts:
+        if path.parent.name != "views":
+            continue
+        for call in _calls(_text(path), "fill"):
+            seen += 1
+            assert not CONTROL.search(call), f"{path.name}: fill({call[:120]}"
+    assert seen, "no call of fill was read"
+
+
+def test_static_views_switch_controls_through_the_helper(scripts):
+    """A control that is switched off drops the keyboard for good: `dom.setDisabled` gives it back."""
+    for path in scripts:
+        if path.name != "dom.js":
+            assert not re.search(r"\.disabled\s*=[^=]", _text(path)), f"{path.name}: use setDisabled"
+
+
 def test_static_dom_helper_has_an_attribute_allow_list(static_dir, scripts):
     dom = _text(static_dir / "js" / "dom.js")
     listed = re.search(r"const ALLOWED_ATTR = new Set\(\[(.*?)\]\);", dom, re.S)
@@ -94,10 +251,13 @@ def test_static_dom_helper_has_an_attribute_allow_list(static_dir, scripts):
     bad = {n for n in named if n not in allowed and not re.fullmatch(r"(?:aria|data)-[a-z0-9-]+", n)}
     assert not bad, bad
     # the only places that give an anchor its address check for https (or an in-app route) first
-    for path in (static_dir / "js").rglob("*.js"):
+    for path in scripts:
         text = _text(path)
-        if ".href =" in text:
+        if re.search(r"\.href\s*=[^=]", text):
             assert path.name in ("dom.js", "md.js"), f"{path.name} sets an href itself"
+        for how in (r"""setAttribute(?:NS)?\([^)]*["'](?:xlink:)?href["']""", r"""["']href["']\s*:""", r"\[\s*[\"']href[\"']\s*\]\s*=",
+                    r"location\.(?:href|assign|replace)\b", r"\.src\s*=[^=]", r"\.action\s*=[^=]"):
+            assert not re.search(how, text), f"{path.name}: {how}"
     assert 'url.protocol === "https:"' in _text(static_dir / "js" / "md.js")
     assert 'url.protocol !== "https:"' in dom
 
@@ -116,13 +276,14 @@ def test_static_index_has_no_inline_script_style_or_handler(static_dir):
     assert not re.search(r"<(?:img|iframe|object|embed|form|base)\b", html, re.I)
 
 
-@pytest.mark.parametrize("name", ["index.html", "app.css"])
+@pytest.mark.parametrize("name", ["index.html", *SHEETS])
 def test_static_no_external_url(static_dir, name):
     text = _text(static_dir / name)
     found = EXTERNAL.findall(text)
     assert not found, found
     assert "data:" not in text, "data: is not in the policy"
     assert "@import" not in text
+    assert "expression(" not in text and "behavior:" not in text and "-moz-binding" not in text
 
 
 def test_static_scripts_name_no_other_origin(static_dir, scripts):
@@ -143,18 +304,33 @@ def test_static_every_referenced_file_exists(static_dir, scripts):
     for ref in refs:
         assert ref.startswith("/static/"), f"index.html: {ref}"
         assert (static_dir / ref[len("/static/"):]).is_file(), f"index.html: {ref}"
-    css = _text(static_dir / "app.css")
-    urls = re.findall(r"url\(\s*[\"']?([^\"')]+)[\"']?\s*\)", css)
-    assert len(urls) >= 5
-    for ref in urls:
-        assert ref.startswith("/static/fonts/"), f"app.css: {ref}"
-        assert (static_dir / ref[len("/static/"):]).is_file(), f"app.css: {ref}"
+    for name in SHEETS:
+        urls = re.findall(r"url\(\s*[\"']?([^\"')]+)[\"']?\s*\)", _text(static_dir / name))
+        assert len(urls) >= 5 or name != "app.css"
+        for ref in urls:
+            assert ref.startswith("/static/fonts/"), f"{name}: {ref}"
+            assert (static_dir / ref[len("/static/"):]).is_file(), f"{name}: {ref}"
     for path in scripts:
-        assert not re.search(r"\bimport\s*\(", _text(path)), f"{path.name}: a dynamic import"
         for _, spec in IMPORT.findall(_text(path)):
             assert spec.startswith("."), f"{path.name}: import of {spec}"
-            assert (path.parent / spec).resolve().is_file(), f"{path.name}: {spec}"
-            assert static_dir in (path.parent / spec).resolve().parents, f"{path.name}: {spec} leaves static/"
+        for ref in _script_refs(static_dir, path):
+            assert ref.is_file(), f"{path.name}: {ref.name} does not exist"
+            assert (static_dir / "js") in ref.parents, f"{path.name}: {ref} leaves static/js"
+
+
+def test_static_every_dynamic_import_goes_through_an_injectable_loader(static_dir, scripts):
+    """`import()` appears only as the default of a loader parameter, `(path) => import(path)`, so a test can
+    hand a view stand-ins for the modules it opens; what a loader is given is a literal path of a script."""
+    for path in scripts:
+        text = re.sub(r"/\*.*?\*/", "", _text(path), flags=re.S)
+        text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
+        assert len(DYNAMIC_IMPORT.findall(text)) == len(LOADER.findall(text)), f"{path.name}: an import() outside a loader"
+        assert not re.search(r"\bimport\s*\(\s*[\"'`]", text), f"{path.name}: an import() of a fixed path"
+        assert "import.meta" not in text, path.name
+    # the reader itself: what counts as a loader and what does not
+    assert LOADER.findall("load = (path) => import(path)") == ["path"]
+    assert not LOADER.findall('const m = await import("./views/files.js")')
+    assert not LOADER.findall("(a) => import(b)")
 
 
 def test_static_every_script_is_reachable_from_main(static_dir, scripts):
@@ -164,8 +340,8 @@ def test_static_every_script_is_reachable_from_main(static_dir, scripts):
         if path in seen:
             continue
         seen.add(path)
-        todo.extend(path.parent / spec for _, spec in IMPORT.findall(_text(path)))
-    assert {p.resolve() for p in scripts} == seen
+        todo.extend(_script_refs(static_dir, path))
+    assert {p.resolve() for p in scripts} == seen, {p.name for p in scripts} ^ {p.name for p in seen}
 
 
 def test_static_ids_the_scripts_look_up_are_in_the_page(static_dir, scripts):
@@ -176,7 +352,10 @@ def test_static_ids_the_scripts_look_up_are_in_the_page(static_dir, scripts):
         wanted |= set(re.findall(r"""\$\(\s*["']#([A-Za-z0-9_-]+)["']""", _text(path)))
     assert wanted, "main.js looks nothing up"
     assert wanted <= ids, wanted - ids
-    assert {"view", "sidebar", "banner", "budget-pill", "status-pill", "viewer"} <= ids
+    assert {"view", "sidebar", "banner", "budget-pill", "status-pill", "viewer", "models-pill", "svg-ns"} <= ids
+    assert len(ids) == len(re.findall(r'\bid="', html)), "an id twice"
+    # the pill for a model that is off is for every user: hidden until main.js has something to say
+    assert re.search(r'<div id="models-pill" class="pill pill-degraded" role="status" hidden>', html)
     assert "SPARK<span class=\"slash\">//</span>HARNESS" in html
 
 
@@ -199,16 +378,23 @@ def test_static_theme_tokens(static_dir):
         assert family in css
     assert "color-scheme: dark" in css
     assert "expression(" not in css and "behavior:" not in css
+    # the other sheets use the theme, they do not bring their own: a colour there is a token or a mix of tokens
+    for name in SHEETS[1:]:
+        sheet = _text(static_dir / name)
+        assert "@font-face" not in sheet and ":root" not in sheet, name
+        for token in re.findall(r"var\((--cp-[a-z0-9-]+)", sheet):
+            assert re.search(rf"{re.escape(token)}:", css), f"{name}: {token} is not a token of app.css"
 
 
 def test_static_classes_used_by_the_views_are_styled(static_dir, scripts):
-    """A class a view sets and the style sheet never mentions is a typo on one side or the other."""
-    css = _text(static_dir / "app.css")
+    """A class a view sets and no style sheet mentions is a typo on one side or the other."""
+    css = _all_css(static_dir)
     styled = set(re.findall(r"\.([A-Za-z][A-Za-z0-9_-]*)", css))
     used = set()
     for path in scripts:
         for value in re.findall(r"""class:\s*"([^"]+)\"""", _text(path)):
             used |= set(value.split())
+    used |= set(" ".join(re.findall(r'\bclass="([^"]+)"', _text(static_dir / "index.html"))).split())
     used = {c for c in used if not c.endswith("-")}
     unstyled = sorted(used - styled)
     assert not unstyled, unstyled
@@ -253,7 +439,7 @@ def _media_applies(query: str, width: int, height: int) -> bool:
 def _styles_at(static_dir, width: int, height: int):
     """selector -> its declarations in a window of that size (source order decides; every selector the
     checks below ask for has one specificity in the sheet)."""
-    rules = _css_rules(_text(static_dir / "app.css"))
+    rules = _css_rules(_all_css(static_dir))
 
     def of(selector: str) -> dict[str, str]:
         style: dict[str, str] = {}
@@ -267,7 +453,7 @@ def _styles_at(static_dir, width: int, height: int):
 
 def _has_rule(static_dir, selector: str, size) -> bool:
     return any(sel == selector and (not media or _media_applies(media, *size))
-               for media, sel, _ in _css_rules(_text(static_dir / "app.css")))
+               for media, sel, _ in _css_rules(_all_css(static_dir)))
 
 
 def test_static_css_reader_reads_media_queries():
@@ -373,4 +559,45 @@ def test_static_limits_match_contracts(static_dir):
     sse = _text(static_dir / "js" / "sse.js")
     assert "RETRY_MS = 2000;" in sse
     state = _text(static_dir / "js" / "state.js")
-    assert contracts.ID_RE.pattern == r"^[ctrmka]_[0-9a-f]{16}$" and "/^c_[0-9a-f]{16}$/" in state
+    assert contracts.ID_RE.pattern == r"^[ctrmkasf]_[0-9a-f]{16}$" and "/^c_[0-9a-f]{16}$/" in state
+    assert "const TURN_ID = /^t_[0-9a-f]{16}$/;" in state and 'export const PANELS = ["map", "time"];' in state
+
+
+def test_static_reduce_event_types_equal_the_contract(static_dir):
+    """sse.js and reduce.js subscribe by name: a type missing from the list is silently never delivered (8.3)."""
+    import web_harness.contracts as contracts
+
+    reduce = _text(static_dir / "js" / "reduce.js")
+    listed = re.search(r"export const EVENT_TYPES = \[(.*?)\];", reduce, re.S)
+    assert listed, "no EVENT_TYPES"
+    names = re.findall(r'"([^"]+)"', listed.group(1))
+    assert len(names) == len(set(names)), "a type twice"
+    assert tuple(names) == contracts.EVENT_TYPES
+    sse = _text(static_dir / "js" / "sse.js")
+    assert 'import { EVENT_TYPES } from "./reduce.js";' in sse
+    assert "for (const type of EVENT_TYPES) source.addEventListener(type, onMessage);" in sse
+    # every type has a case in one of the two reducers, or is one the Turn does not hold
+    for name in names:
+        assert f'"{name}"' in reduce[listed.end():], f"reduce.js never reads {name}"
+
+
+def test_static_words_cover_the_codes_of_the_contract(static_dir):
+    """The node suite asks words.js for each code; this holds the list it asks for to the contract's."""
+    import web_harness.contracts as contracts
+
+    words = _text(static_dir / "js" / "words.js")
+    for group in (contracts.NOTICE_CODES, contracts.WITHHELD_REASONS, contracts.SELECT_REASONS, contracts.SELECT_WHY,
+                  contracts.SWARM_STOP_REASONS, contracts.SWARM_PATTERNS, contracts.SWARM_PHASES, contracts.WAITING_FOR,
+                  contracts.HOLD_KINDS, contracts.RULES, contracts.INLINE_MODES, contracts.DATA_CLASSES):
+        for code in group:
+            assert re.search(rf"^\s*(?:[a-z_]+: \"[^\"]*\", )*{re.escape(code)}: \"", words, re.M), code
+    assert 'confidential: "local-only"' in words
+    assert "local coder:" not in words, "the fallback notice names no model: the event's message does"
+
+
+def test_static_no_private_name_in_the_served_files(static_dir):
+    """The repository is public: the served files name no real host, and an external connection by its slug."""
+    banned = "deck" + "head"
+    for path in static_dir.rglob("*"):
+        if path.is_file() and path.suffix in (".html", ".css", ".js", ".svg", ".txt"):
+            assert banned not in _text(path).lower(), path.name

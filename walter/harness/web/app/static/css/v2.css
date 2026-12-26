@@ -1,0 +1,165 @@
+/* Version 2 of the chat view: the panel beside the transcript, attachments and the team control in the
+   composer, the swarm card, file cards and chips, and "Save as file". Colours are the tokens of app.css. */
+
+/* ---------- the transcript and the panel beside it ---------- */
+.chat-retry { flex: none; align-items: center; padding: 12px 24px; }
+.chat-body { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; }
+.chat-body > .chat-scroll { min-width: 0; }
+.chat-side { flex: none; width: min(50%, 720px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--cp-border); background: rgba(15, 15, 26, .92); }
+.chat-side-h { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--cp-border); }
+.chat-side-t { margin: 0 auto 0 0; font: 700 11px/1.2 var(--f-head); letter-spacing: .16em; text-transform: uppercase; color: var(--cp-cyan); }
+.chat-side-b { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 10px 14px 16px; }
+.chat-side > .note { margin: 8px 14px 0; }
+.chat-tools { flex-wrap: wrap; justify-content: flex-end; }
+.btn.is-on { color: var(--cp-cyan); border-color: var(--cp-cyan); }
+/* enlarged, the panel takes the place of the transcript at any width */
+.chat-body.is-wide > .chat-scroll { display: none; }
+.chat-body.is-wide > .chat-side { flex: 1 1 auto; width: auto; border-left: 0; }
+/* below 1180 px the open panel takes the place of the transcript */
+@media (max-width: 1179px) {
+  .chat-body.has-side > .chat-scroll { display: none; }
+  .chat-side { flex: 1 1 auto; width: auto; border-left: 0; }
+  .chat-side-wide { display: none; }
+}
+
+/* ---------- classes ---------- */
+.cls-confidential { color: var(--cp-purple); border-color: rgba(176, 38, 255, .55); }
+.chips .cls, .att-chip .cls, .art-h .cls, .tally-voters .cls { padding: 1px 5px; border: 1px solid var(--cp-border); }
+.chips .cls-external, .att-chip .cls-external { border-color: rgba(252, 238, 10, .55); }
+.chips .cls-hostile, .chips .cls-private, .att-chip .cls-hostile, .att-chip .cls-private { border-color: rgba(255, 59, 59, .55); }
+.chips .cls-confidential, .att-chip .cls-confidential { border-color: rgba(176, 38, 255, .55); }
+
+/* ---------- runs: why this model, what it waits for, the way to the map ---------- */
+.run { min-width: 0; }
+.run-why { font: 11px/1.4 var(--f-mono); color: var(--cp-yellow); overflow-wrap: anywhere; }
+.run-wait, .turn-wait { font: 11px/1.4 var(--f-mono); color: var(--cp-cyan); overflow-wrap: anywhere; }
+.run-map { margin-left: auto; }
+.turn-foot .run-map { margin-left: 0; }
+.run-lane { padding: 6px 10px 8px; }
+.run-lane > .run-h { cursor: pointer; }
+/* somebody waits for the reader: on the head of the run, on the head of its team, and in the turn's notes */
+.run-asks, .swarm-asks { flex: none; }
+.turn-notes .turn-approval { font-weight: 700; }
+.run-lane[open] > .run-h { margin-bottom: 4px; }
+.msg-tps { color: var(--cp-muted); }
+
+/* ---------- the swarm card ---------- */
+.tool-swarm { --tc: var(--cp-cyan); }
+.tool-artifact { --tc: var(--cp-green); }
+.swarm-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.swarm-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.swarm-k { font: 700 10px/1 var(--f-head); letter-spacing: .18em; text-transform: uppercase; color: var(--cp-cyan); }
+.swarm-n { color: var(--cp-text); font-weight: 600; overflow-wrap: anywhere; }
+.swarm-runs { color: var(--cp-text); }
+.swarm-phase { font: 11px/1.4 var(--f-mono); color: var(--cp-cyan); }
+.swarm-members, .swarm-advice, .swarm-stop { margin: 0; }
+.swarm-lanes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.lane-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border: 1px solid var(--cp-border); font-size: 12px; }
+.swarm-verdict { padding: 8px 12px; border: 1px solid var(--cp-border); background: var(--cp-bg); display: grid; gap: 6px; }
+.swarm-verdict > p { margin: 0; }
+.vote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.vote-v { font: 700 11px/1.2 var(--f-mono); letter-spacing: .08em; text-transform: uppercase; }
+.vote-v::before { margin-right: 5px; }
+.vote-approve .vote-v { color: var(--cp-green); }
+.vote-approve .vote-v::before { content: "✓"; }
+.vote-reject .vote-v { color: var(--cp-red); }
+.vote-reject .vote-v::before { content: "✗"; }
+.vote-abstain .vote-v { color: var(--cp-muted); }
+.vote-abstain .vote-v::before { content: "–"; }
+.swarm-tally { display: grid; gap: 4px; }
+.tally-sum { margin: 0; font-size: 12px; color: var(--cp-text); }
+.tally-rule { margin: 0; }
+.tally-voters { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+
+/* ---------- files: the card of a written file, the chips of attached ones ---------- */
+.tool-file, .msg-saved { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.msg-saved:empty { display: none; }
+.art-card { min-width: 0; padding: 9px 12px 10px; border: 1px solid var(--cp-border); border-left: 3px solid var(--cp-green); background: var(--cp-panel-2); }
+.art-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.art-k { font: 700 10px/1 var(--f-head); letter-spacing: .18em; text-transform: uppercase; color: var(--cp-green); }
+.art-n { color: var(--cp-text); font-weight: 600; overflow-wrap: anywhere; }
+.art-cls:empty { display: none; }
+.art-facts, .art-prov { margin: 6px 0 0; }
+.art-tools { margin-top: 8px; align-items: center; }
+.art-b { margin-top: 8px; }
+.art-pre { max-height: 360px; }
+.umsg-files { justify-self: end; max-width: 78%; min-width: 0; }
+.att-chips, .comp-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.att-chips { justify-content: flex-end; }
+.att-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; padding: 3px 8px; border: 1px solid var(--cp-border); background: var(--cp-panel-2); font-size: 11px; }
+.att-n { color: var(--cp-text); overflow-wrap: anywhere; }
+.att-class { padding: 1px 4px; font-size: 11px; max-width: 100%; }
+.att-where { margin: 0; flex-basis: 100%; }
+.att-move { flex: none; }
+
+/* ---------- save as file ---------- */
+.msg-save { margin-top: 6px; }
+.msg-save-row { align-items: center; gap: 6px; }
+.msg-save-row .note { margin: 0; }
+.msg-save-name { width: min(30ch, 60vw); padding: 2px 6px; font-size: 12px; }
+
+/* ---------- the composer: attachments and the team ---------- */
+.comp-extra { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 8px; }
+.comp-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.comp-files-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.comp-attach { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.comp-attach.is-off { opacity: .45; cursor: default; }
+.comp-attach:focus-within { outline: 1px dashed var(--cp-cyan); outline-offset: 2px; }
+.comp-file-in { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.comp-file-note { margin: 0; }
+.comp-chip { padding: 5px 8px; }
+/* the files the conversation already holds, offered for the next message */
+.comp-stored-btn[aria-expanded="true"] { color: var(--cp-cyan); border-color: var(--cp-cyan); }
+.comp-stored { list-style: none; margin: 0; padding: 6px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 22vh; overflow-y: auto; border: 1px solid var(--cp-border); background: rgba(15, 15, 26, .7); }
+.comp-stored-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; font-size: 12px; }
+.comp-stored-row .note { margin: 0; }
+.comp-stored-pick { max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: 0; }
+.comp-team { min-width: 0; border: 1px solid var(--cp-border); background: rgba(15, 15, 26, .7); }
+.comp-team-h { cursor: pointer; padding: 5px 10px; font: 600 10px/1.4 var(--f-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--cp-muted); }
+.comp-team[open] > .comp-team-h { color: var(--cp-cyan); border-bottom: 1px solid var(--cp-border); }
+/* The team control: the list with its controls, and beside it the planned shape (under it where the window
+   is narrow). The one box that scrolls is the control's body; the picture is scaled to the room it has and is
+   seen whole, so nothing scrolls inside it. The control closes when the message is sent. */
+.comp-team-b { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; padding: 8px 10px 10px; max-height: 40vh; overflow-y: auto; }
+.team-main { flex: 1 1 300px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.team-main > .note { margin: 0; }
+.team-main > .note:empty { display: none; }
+.team-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.team-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; padding: 2px 0; font-size: 12px; }
+.team-row.is-off { color: var(--cp-muted); }
+.team-row .note { margin: 0; }
+.team-pick { padding: 3px 0; }
+.team-members, .team-desc, .team-angles, .team-quorum-is { overflow-wrap: anywhere; }
+.team-unsaved, .comp-away { margin: 6px 0 0; }
+.team-deck, .team-root { flex-basis: 100%; }
+.team-opts { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }
+.team-opts:empty { display: none; }
+.team-fld { min-width: 0; }
+.team-num { width: 8ch; padding: 4px 6px; font: 12px var(--f-mono); color: var(--cp-text); background: var(--cp-bg); border: 1px solid var(--cp-border); }
+.team-items { width: min(60ch, 100%); min-height: 54px; font: 12px/1.4 var(--f-mono); color: var(--cp-text); background: var(--cp-bg); border: 1px solid var(--cp-border); }
+.team-text { width: min(34ch, 100%); }
+.team-pattern, .team-role, .team-quorum { max-width: 100%; min-width: 0; }
+.team-custom { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px; border: 1px dashed var(--cp-border); }
+.team-custom > .note { margin: 0; }
+.team-form { align-items: end; }
+.team-member { display: inline-flex; align-items: end; gap: 6px; min-width: 0; }
+.team-save > summary { cursor: pointer; font: 11px var(--f-mono); color: var(--cp-muted); }
+.team-save > .team-form { margin-top: 8px; }
+.team-facts { color: var(--cp-text); }
+.team-goal.err, .team-status.err { color: var(--cp-red); }
+.team-shape { flex: 1.6 1 340px; min-width: 0; max-width: 620px; border: 1px dashed var(--cp-border); padding: 6px; }
+.team-shape .amap-scroll { max-height: none; overflow: visible; border: 0; }
+.team-shape .amap-svg { width: 100%; max-width: 100%; height: auto; max-height: 280px; }
+.team-shape .amap-tree { margin-top: 6px; font-size: 11px; line-height: 1.4; }
+.team-shape .gt-row { padding-top: 0; padding-bottom: 0; }
+.team-mine { min-width: 0; padding-top: 6px; border-top: 1px solid var(--cp-border); }
+.team-mine h4 { margin: 0 0 4px; }
+
+@media (max-width: 720px), (max-width: 900px) and (max-height: 600px) {
+  .comp-extra { margin-top: 6px; gap: 4px; }
+  .comp-team-b { max-height: 36vh; }
+  .umsg-files { max-width: 96%; }
+  .chat-side-b { padding: 8px 12px 12px; }
+  /* the head stays one row: its buttons wrap inside their share of it */
+  .chat-tools { max-width: 64%; gap: 4px; }
+}

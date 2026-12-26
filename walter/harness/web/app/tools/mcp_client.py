@@ -17,6 +17,7 @@ import httpx
 
 from ..contracts import VERSION
 from . import netguard
+from .schema import clean_text, has_invisible
 
 MODERN_VERSION = "2026-07-28"
 LEGACY_OFFER = "2025-06-18"
@@ -32,8 +33,7 @@ ERROR_MESSAGE_MAX = 300
 TOOL_NAME_MAX = 128
 SCHEMA_MAX_BYTES = 64 * 1024
 E_UNKNOWN_METHOD, E_UNSUPPORTED_VERSION, E_HEADER_MISMATCH = -32601, -32022, -32020
-_SESSION_RE = re.compile(r"^[\x21-\x7e]{1,256}$")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_SESSION_RE = re.compile(r"^[\x21-\x7e]{1,256}\Z")
 _META = "io.modelcontextprotocol/"
 
 Auth = Callable[[], "tuple[str, str] | None"]
@@ -81,8 +81,10 @@ class _Reply:
     def error_message(self) -> str:
         """What the model and the UI get instead of an upstream body."""
         error = self.rpc.get("error") if self.rpc else None
-        if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"].strip():
-            return _CONTROL.sub(" ", error["message"]).strip()[:ERROR_MESSAGE_MAX]
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            message = clean_text(error["message"], len(error["message"])).strip()[:ERROR_MESSAGE_MAX]
+            if message:
+                return message
         return f"the server answered {self.status}"
 
 
@@ -122,7 +124,7 @@ def _tool_definition(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
     name = raw.get("name")
-    if not isinstance(name, str) or not name or len(name) > TOOL_NAME_MAX or _CONTROL.search(name):
+    if not isinstance(name, str) or not name or len(name) > TOOL_NAME_MAX or has_invisible(name):
         return None
     schema = raw.get("inputSchema")
     if not isinstance(schema, dict):

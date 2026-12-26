@@ -24,7 +24,25 @@ def _node() -> str:
 
 
 def test_static_node_suites_are_all_listed():
-    assert {"reduce.test.mjs", "md.test.mjs"} <= set(SUITES)
+    assert {"reduce.test.mjs", "md.test.mjs", "sse.test.mjs", "boot.test.mjs"} <= set(SUITES)
+
+
+def test_static_node_suites_hold_the_tests_the_plan_names():
+    """Section 17 names some tests by what they show; each is a test of one of these suites."""
+    named = {
+        "reduce.test.mjs": ("a version 1 stream yields null for every new field",
+                            "every prefix of the three transcripts is a well-formed Turn",
+                            "the event names are the contract's",
+                            "state: the hash query of a conversation route, and its round trip"),
+        "md.test.mjs": ("image syntax stays text",),
+        "boot.test.mjs": ("the header pill names a model that is off",
+                          "svg: anything that is not on the two lists throws",
+                          "dom.download refuses any other id"),
+    }
+    for suite, names in named.items():
+        text = (NODE_DIR / suite).read_text(encoding="utf-8")
+        for name in names:
+            assert f'test("{name}"' in text, f"{suite}: {name}"
 
 
 @pytest.mark.parametrize("suite", SUITES)

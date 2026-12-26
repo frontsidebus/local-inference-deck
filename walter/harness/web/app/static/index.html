@@ -12,6 +12,9 @@
 <link rel="preload" href="/static/fonts/orbitron-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/css/inspect.css">
+<link rel="stylesheet" href="/static/css/v2.css">
+<link rel="stylesheet" href="/static/css/files.css">
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
@@ -36,6 +39,9 @@
       <div id="budget-pill" class="pill pill-wait" role="status" hidden>
         <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">BUDGET —</span>
       </div>
+      <div id="models-pill" class="pill pill-degraded" role="status" hidden>
+        <span class="pill-dot" aria-hidden="true"></span><span class="pill-text"></span>
+      </div>
       <div id="status-pill" class="pill pill-wait" role="status" aria-live="polite">
         <span class="pill-dot" aria-hidden="true"></span><span class="pill-text">CONNECTING</span>
       </div>
@@ -52,5 +58,6 @@
     <noscript><p class="note">The harness needs JavaScript.</p></noscript>
   </main>
 </div>
+<svg id="svg-ns" aria-hidden="true" class="hidden"></svg>
 </body>
 </html>

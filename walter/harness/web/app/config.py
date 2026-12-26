@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from .contracts import USER_ID_RE
 
 EDGE_SECRET_MIN_CHARS = 32
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
 ENGINES = ("native", "dev")
 
 
@@ -43,6 +43,7 @@ class Config:
     external_token_dir: Path  # /run/secrets
     egress_private_allow: frozenset[str]
     searxng_url: str | None = None  # the deployment's own SearXNG instance (11.5)
+    metrics_token_file: Path | None = None  # METRICS_TOKEN_FILE: the scrape token of /metrics and /readyz (7.8)
 
 
 def _words(value: str) -> list[str]:
@@ -76,7 +77,7 @@ def dev_identity(config: Config) -> tuple[str, bool] | None:
 def check(config: Config) -> None:
     """The rules a Config must meet however it was built. Raises SystemExit."""
     host, _, port = config.bind.rpartition(":")
-    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+    if not host or not (port.isascii() and port.isdigit()) or not 0 < int(port) < 65536:
         raise SystemExit("BIND must be host:port")
     if config.engine not in ENGINES:
         raise SystemExit("HARNESS_ENGINE must be native or dev")
@@ -126,6 +127,13 @@ def read_edge_secret(config: Config) -> str:
     if any(ord(c) < 0x21 or ord(c) > 0x7E or c in ';,"\\' for c in secret):
         raise SystemExit(f"EDGE_AUTH_FILE: {path} must be printable ASCII without spaces, quotes, ';' or ','")
     return secret
+
+
+def read_metrics_token(config: Config) -> str | None:
+    """The bearer token of /metrics and /readyz (7.8), or None when the two routes are off: no
+    METRICS_TOKEN_FILE, a file that cannot be read, or one shorter than the edge secret must be."""
+    token = read_token(config.metrics_token_file)
+    return token if len(token) >= EDGE_SECRET_MIN_CHARS else None
 
 
 def read_token(path: Path | None) -> str:
@@ -188,6 +196,7 @@ def load(environ: Mapping[str, str]) -> Config:
         external_token_dir=path("EXTERNAL_TOKEN_DIR", "/run/secrets"),
         egress_private_allow=frozenset(_words(text("EGRESS_PRIVATE_ALLOW"))),
         searxng_url=text("SEARXNG_URL").rstrip("/") or None,
+        metrics_token_file=optional_path("METRICS_TOKEN_FILE"),
     )
     check(config)
     read_edge_secret(config)

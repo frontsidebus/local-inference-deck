@@ -34,6 +34,10 @@
 #   /srv/harness/secrets/searxng/env            0400  root:root        one line SEARXNG_SECRET=<openssl rand -hex 32>,
 #                                                                      read by docker compose (env_file); only when
 #                                                                      HARNESS_SEARXNG is set too
+#   /srv/monitoring/secrets/harness-metrics.token 0400 65534:65534     openssl rand -hex 32: the scrape token of the
+#                                                                      app's /metrics and /readyz, as Prometheus
+#                                                                      reads it. Never the edge secret
+#   /srv/harness/secrets/app/metrics.token      0440  root:10004       copy, for the app (METRICS_TOKEN_FILE)
 # Created later by other tools (listed for the inventory; not touched here):
 #   /srv/gateway/keys/<name>.key                0600  root:root        gateway/provision-keys.py (LiteLLM /key/generate)
 #   /srv/gateway/.env  HOST_INFERENCE_KEY                        copied by hand from the hypervisor's inference
@@ -124,6 +128,7 @@ if [[ -n $_w_harness ]]; then
       chown root:10004 "$DESTDIR/srv/harness/secrets/app"; chown root:10005 "$DESTDIR/srv/harness/secrets/mcp"
     fi
     if [[ -d $DESTDIR/srv/harness/secrets/searxng ]]; then chmod 0700 "$DESTDIR/srv/harness/secrets/searxng"; fi
+    chmod 0700 "$DESTDIR/srv/monitoring/secrets"      # gs_file made the scrape token there
   }
   gs_file /srv/harness/secrets/app/edge-auth 0440 root 10004 gs_rand_hex 32
   gs_file /srv/harness/secrets/mcp/mcp-telemetry.token 0440 root 10005 gs_rand_hex 32
@@ -135,6 +140,11 @@ if [[ -n $_w_harness ]]; then
   if [[ -n $_w_search && $_w_search != CHANGEME ]]; then
     gs_file /srv/harness/secrets/searxng/env 0400 root root _w_searxng_env
   fi
+  # The scrape token of the app's /metrics and /readyz: a value of its own, never the edge secret (Prometheus
+  # must not hold what forges identities). The copy Prometheus mounts is the original, because /srv/monitoring is
+  # in the backups and /srv/harness/secrets is not: after a restore the app's copy is made again from it.
+  gs_file /srv/monitoring/secrets/harness-metrics.token 0400 65534 65534 gs_rand_hex 32
+  gs_copy /srv/monitoring/secrets/harness-metrics.token /srv/harness/secrets/app/metrics.token 0440 root 10004
   [[ $DRY_RUN == 1 ]] || _w_harness_dirs
   unset -f _w_harness_dirs
   if [[ $DRY_RUN != 1 ]]; then

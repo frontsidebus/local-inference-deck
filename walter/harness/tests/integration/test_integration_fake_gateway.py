@@ -196,3 +196,272 @@ def test_integration_fake_gateway_prices_frontier_models_only_and_reports_the_ke
     assert seen["last"] == 1 and seen["requests"][0]["model"] == "coder" and seen["requests"][0]["user"] == "u_1"
     assert seen["requests"][0]["messages"][-1]["content"] == "hi" and "stream" in seen["requests"][0]["fields"]
     assert later["requests"] == []
+
+
+# --- version 2: the two new rows, the round of a swarm member, the three switches (section 15.3) ---------
+MEMBER_AGENT = "spark-web-harness/0.2.0 (turn=t_00000000000000aa; run=r_00000000000000bb; role=worker; step=1; attempt=1; trace={trace}; swarm=s_00000000000000cc; round={round})"
+TRACE = "ab" * 16
+
+
+class Ticks:
+    """A clock that only the test moves, and a sleep that moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture()
+def gateway(demo_module, asgi_transport):
+    """run(coroutine function taking (client, ticks, app)) over a fresh fake gateway with an injected clock."""
+    module = demo_module("fake_gateway")
+
+    def run(body):
+        ticks = Ticks()
+        app = module.create_app(clock=ticks, sleep=ticks.sleep)
+
+        async def go():
+            async with httpx.AsyncClient(transport=asgi_transport(app), base_url="http://gateway.test") as client:
+                return await body(client, ticks, app)
+
+        return asyncio.run(go())
+
+    run.module = module
+    return run
+
+
+def chat(client, model="coder", text="hi", **headers):
+    return client.post("/v1/chat/completions", headers={**AUTH, **headers},
+                       json={"model": model, "stream": True, "messages": user(text)})  # fmt: skip
+
+
+def content(response) -> str:
+    out = []
+    for line in response.text.splitlines():
+        if line.startswith("data: {"):
+            for choice in json.loads(line[len("data: "):])["choices"]:
+                out.append(choice["delta"].get("content") or "")
+    return "".join(out)
+
+
+def test_integration_fake_model_ends_with_the_verdict_line(ask):
+    for verdict in ("approve", "reject", "abstain"):
+        _, deltas, finish, _ = ask("coder", user(f"Review this plan.\n!verdict {verdict}\nYour angle: clarity"))
+        text = text_of(deltas)
+        assert finish == "stop" and text.splitlines()[-1] == f"VERDICT: {verdict}", text
+        assert len([d for d in deltas if d.get("reasoning_content")]) == 2
+    _, deltas, _, _ = ask("coder", user("!verdict maybe"))
+    assert text_of(deltas) == "Echo: !verdict maybe", "a verdict the engine does not know is plain text"
+    # the engine reads the verdict with its own expression: the fake's line must match it
+    from web_harness import contracts
+
+    assert contracts.VERDICT_RE.findall(text_of(ask("coder", user("!verdict reject"))[1])) == ["reject"]
+
+
+def test_integration_fake_model_tool_results_come_before_a_verdict(ask):
+    messages = user("!verdict approve") + [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "found"},
+    ]  # fmt: skip
+    assert text_of(ask("coder", messages, [TOOL])[1]) == "Report: found"  # first match wins: the row for role tool
+
+
+def test_integration_fake_model_writes_n_lines(ask):
+    _, deltas, finish, usage = ask("coder", user("Write the log.\n!long 250"))
+    lines = text_of(deltas).splitlines()
+    assert finish == "stop" and len(lines) == 250 and lines[0] == "line 1 of 250" and lines[-1] == "line 250 of 250"
+    assert len([d for d in deltas if d.get("content")]) > 1 and usage["completion_tokens"] > 250
+    assert text_of(ask("coder", user("!long 1"))[1]) == "line 1 of 1\n"
+    assert text_of(ask("coder", user("!long"))[1]) == "Echo: !long"
+
+
+def test_integration_fake_model_round_of_a_swarm_member_picks_the_stage(gateway):
+    """One text makes a critic reject in round 1 and approve in round 2 (the loop of acceptance step A5 b):
+    a member starts every run without an assistant message, so its round counts the stages."""
+    text = "Review the draft.\n!verdict reject\n!then\n!verdict approve"
+
+    async def body(client, ticks, app):
+        said = {}
+        for round_no in (1, 2, 3):
+            agent = MEMBER_AGENT.format(trace=TRACE, round=round_no)
+            said[round_no] = content(await chat(client, text=text, **{"User-Agent": agent}))
+        said["root"] = content(await chat(client, text=text))
+        said["unstaged"] = content(await chat(client, text="!verdict reject", **{"User-Agent": MEMBER_AGENT.format(trace=TRACE, round=2)}))
+        return said
+
+    said = gateway(body)
+    assert said[1].endswith("VERDICT: reject") and said[2].endswith("VERDICT: approve")
+    assert said["root"].endswith("VERDICT: reject"), "without a round the first stage is obeyed"
+    assert said[3].endswith("VERDICT: approve") or said[3].endswith("VERDICT: reject"), "past the last stage the text decides"
+    assert said["unstaged"].endswith("VERDICT: reject"), "a text without !then is the same in every round"
+
+
+def test_integration_fake_gateway_records_user_agent_traceparent_and_arrival_time(gateway):
+    async def body(client, ticks, app):
+        agent = MEMBER_AGENT.format(trace=TRACE, round=1)
+        await chat(client, **{"User-Agent": agent, "traceparent": f"00-{TRACE}-00000000000000bb-01"})
+        ticks.now += 7.5
+        await chat(client)
+        return (await client.get("/demo/requests", headers=AUTH)).json()["requests"], agent
+
+    (first, second), agent = gateway(body)
+    assert first["user_agent"] == agent and first["traceparent"] == f"00-{TRACE}-00000000000000bb-01"
+    assert second["traceparent"] is None
+    assert first["ts"] == 1000.0 and second["ts"] == 1007.5 and (first["n"], second["n"]) == (1, 2)
+
+
+def test_integration_fake_gateway_down_answers_503_or_429_without_a_body_and_only_for_that_model(gateway):
+    async def body(client, ticks, app):
+        out = {}
+        for how in ("error", "429"):
+            switched = await client.post("/demo/down", headers=AUTH, json={"model": "coder-fast", "down": True, "how": how})
+            assert switched.status_code == 200 and switched.json()["down"] == {"coder-fast": how}
+            out[how] = await chat(client, model="coder-fast")
+            out[how + "-other"] = await chat(client, model="coder")
+        default = await client.post("/demo/down", headers=AUTH, json={"model": "coder-fast", "down": True})
+        out["default"] = default.json()["down"]
+        await client.post("/demo/down", headers=AUTH, json={"model": "coder-fast", "down": False})
+        out["up"] = await chat(client, model="coder-fast")
+        out["seen"] = (await client.get("/demo/requests", headers=AUTH)).json()["requests"]
+        return out
+
+    out = gateway(body)
+    assert out["error"].status_code == 503 and out["error"].content == b""
+    assert out["429"].status_code == 429 and out["429"].content == b"" and "retry-after" not in out["429"].headers
+    assert out["error-other"].status_code == 200 and out["429-other"].status_code == 200
+    assert out["default"] == {"coder-fast": "error"}
+    assert out["up"].status_code == 200 and content(out["up"]) == "Echo: hi"
+    assert [q["model"] for q in out["seen"]].count("coder-fast") == 3, "a refused request is in the log all the same"
+
+
+def test_integration_fake_gateway_hang_never_answers_until_the_client_gives_up(gateway):
+    async def body(client, ticks, app):
+        await client.post("/demo/down", headers=AUTH, json={"model": "coder-fast", "down": True, "how": "hang"})
+        request = asyncio.ensure_future(chat(client, model="coder-fast"))
+        done, _ = await asyncio.wait({request}, timeout=0.5)
+        answered_early = bool(done)
+        request.cancel()  # the client gives up
+        await asyncio.gather(request, return_exceptions=True)
+        other = await chat(client, model="coder")
+        seen = (await client.get("/demo/requests", headers=AUTH)).json()["requests"]
+        return answered_early, other.status_code, [q["model"] for q in seen]
+
+    answered_early, other, models = gateway(body)
+    assert answered_early is False and other == 200 and models == ["coder-fast", "coder"]
+
+
+def test_integration_fake_gateway_slow_takes_the_delay_on_the_injected_sleep(gateway):
+    async def body(client, ticks, app):
+        switched = await client.post("/demo/slow", headers=AUTH, json={"model": "coder", "delay_s": 2})
+        await chat(client)
+        await chat(client, model="coder-fast")
+        await chat(client)
+        after = list(ticks.slept)
+        await client.post("/demo/slow", headers=AUTH, json={"model": "coder", "delay_s": 0})
+        await chat(client)
+        return switched.json(), after, list(ticks.slept), ticks.now
+
+    switched, after, slept, now = gateway(body)
+    assert switched["slow"] == {"coder": 2.0}
+    assert after == [2.0, 2.0] and slept == [2.0, 2.0] and now == 1004.0, "only the slowed model waits, and only while it is slowed"
+
+
+def test_integration_fake_gateway_drop_closes_every_chat_connection_for_that_long(gateway):
+    async def body(client, ticks, app):
+        switched = await client.post("/demo/drop", headers=AUTH, json={"seconds": 20})
+        errors = []
+        for _ in range(2):
+            try:
+                await chat(client)
+            except httpx.TransportError as exc:  # what the engine sees: a connection error, not a status
+                errors.append(type(exc).__name__)
+            ticks.now += 9.0
+        other = (await client.get("/v1/model/info", headers=AUTH)).status_code  # only chat connections are dropped
+        logged = (await client.get("/demo/requests", headers=AUTH)).json()["requests"]
+        ticks.now += 2.5
+        answered = await chat(client)
+        return switched.json()["drop_s"], errors, other, logged, answered.status_code
+
+    drop_s, errors, other, logged, answered = gateway(body)
+    assert drop_s == 20.0 and errors == ["RemoteProtocolError", "RemoteProtocolError"]
+    assert other == 200 and logged == [], "a dropped connection never reached the gateway's log"
+    assert answered == 200
+
+
+def test_integration_fake_gateway_switches_need_the_key_and_a_well_formed_body(gateway):
+    async def body(client, ticks, app):
+        out = []
+        for path, good in (("/demo/down", {"model": "coder", "down": True}), ("/demo/slow", {"model": "coder", "delay_s": 1}),
+                           ("/demo/drop", {"seconds": 1})):  # fmt: skip
+            out.append((await client.post(path, json=good)).status_code)
+            out.append((await client.post(path, json=good, headers={"Authorization": "Bearer other"})).status_code)
+        for path, bad in (("/demo/down", {"model": "no-such-model", "down": True}), ("/demo/down", {"model": "coder", "down": "yes"}),
+                          ("/demo/down", {"model": "coder", "down": True, "how": "slowly"}), ("/demo/slow", {"model": "coder", "delay_s": -1}),
+                          ("/demo/slow", {"model": "coder", "delay_s": True}), ("/demo/drop", {"seconds": "long"}),
+                          ("/demo/drop", {"seconds": 100000}), ("/demo/drop", [1])):  # fmt: skip
+            out.append((await client.post(path, json=bad, headers=AUTH)).status_code)
+        return out, (await chat(client)).status_code
+
+    codes, still = gateway(body)
+    assert codes == [401] * 6 + [400] * 8 and still == 200, "a refused switch changes nothing"
+
+
+def test_integration_fake_gateway_protocol_closes_a_chat_connection_while_dropping(gateway):
+    """Under uvicorn the drop is made below the app: an app that sends nothing would be answered 500."""
+    import uvicorn
+    from uvicorn.server import ServerState
+
+    class Wire:
+        def __init__(self):
+            self.closed = False
+            self.written = b""
+
+        def close(self):
+            self.closed = True
+
+        def write(self, data):
+            self.written += data
+
+        def is_closing(self):
+            return self.closed
+
+        def get_extra_info(self, name, default=None):
+            return default
+
+        def pause_reading(self):
+            pass
+
+        def resume_reading(self):
+            pass
+
+    async def body(client, ticks, app):
+        config = uvicorn.Config(app, http=gateway.module.dropping_protocol(app), log_level="warning")
+        config.load()
+        chat_line = b"POST /v1/chat/completions HTTP/1.1\r\nHost: gateway.test\r\nContent-Length: 2\r\n\r\n{}"
+        await client.post("/demo/drop", headers=AUTH, json={"seconds": 5})
+        outcomes = []
+        for data, later in ((chat_line, 0.0), (b"GET /healthz HTTP/1.1\r\nHost: gateway.test\r\n\r\n", 0.0), (chat_line, 6.0)):
+            ticks.now += later
+            protocol, wire = config.http_protocol_class(config=config, server_state=ServerState(), app_state={}), Wire()
+            protocol.connection_made(wire)
+            protocol.data_received(data)
+            for _ in range(20):
+                await asyncio.sleep(0)
+                if wire.written:
+                    break
+            outcomes.append((wire.closed and not wire.written, wire.written[:12]))
+            protocol.connection_lost(None)
+        return outcomes
+
+    dropped, health, later = gateway(body)
+    assert dropped == (True, b""), "a chat connection is closed without a byte"
+    assert health[1] == b"HTTP/1.1 200", "another route is served while chat connections are dropped"
+    assert later[0] is False and later[1].startswith(b"HTTP/1.1 "), "after the time chat is answered again"

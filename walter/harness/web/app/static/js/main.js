@@ -1,12 +1,14 @@
 /* Web harness - vanilla JS modules, no dependencies, no build step. */
 
 import * as api from "./api.js";
-import { $, el, fill, setClass, setHidden, setText } from "./dom.js";
+import { $, el, fill, nobodyFocused, setClass, setHidden, setText } from "./dom.js";
 import { usd } from "./fmt.js";
-import { budgetState, createStore, parseHash } from "./state.js";
+import { modelsOff } from "./reduce.js";
+import { budgetState, createStore, latest, parseHash } from "./state.js";
 import * as admin from "./views/admin.js";
 import { createChat } from "./views/chat.js";
 import { createSidebar } from "./views/sidebar.js";
+import { holdText, modelsOffText } from "./words.js";
 
 const CATALOGUE_MS = 60000;
 const LIST_MS = 30000;
@@ -56,10 +58,30 @@ function drawBudget() {
     "Your estimated spend of the last 24 hours against the daily cap. Ceiling per turn: " + usd(l.turn_cost_usd) + ". All amounts are estimates.");
 }
 
+/* Shown to every user while a model of the index is held or down, so nobody wonders why a task is slower
+   today or ran on another model: "coder-fast is off; workers use coder". */
+function drawModels() {
+  const pill = $("#models-pill");
+  const off = modelsOff(store.get().catalogue);
+  setHidden(pill, !off.length);
+  if (!off.length) return;
+  const why = off.map((m) => {
+    const wait = typeof m.retry_in_s === "number" && m.retry_in_s > 0 ? "; it is tried again in " + Math.ceil(m.retry_in_s) + " s" : "";
+    return m.id + ": " + (m.hold ? "switched off by an admin (" + holdText(m.hold) + ")" : "not answering" + wait) +
+      (m.instead ? ". Workers that would run on it use " + m.instead + "." : ".");
+  });
+  setPill(pill, "pill-degraded", modelsOffText(off), why.join(" "));
+}
+
+/* read every minute, at a turn's end, when the tab is looked at again and after a change of a team or a hold */
+const readCatalogue = latest(() => api.get("/api/v1/catalogue"), (catalogue) => {
+  offline = false;
+  store.set({ catalogue });
+});
+
 async function refreshCatalogue() {
   try {
-    store.set({ catalogue: await api.get("/api/v1/catalogue") });
-    offline = false;
+    await readCatalogue();
   } catch (e) {
     offline = e && e.code === "signed_out" ? "signed_out" : e && e.code === "network" ? "network" : offline;
   }
@@ -74,7 +96,12 @@ const chat = createChat({
   refreshCatalogue,
 });
 
+/* `focus`: the reader went to another address, and the keyboard goes along to the view, once it is there. It
+   is taken from nobody: a view can take seconds to load, and a reader who went to a field meanwhile is
+   writing there. So it moves only while it is on nothing or still on the link that was used; and a new chat
+   has put it into its message box. */
 async function show(focus) {
+  const used = document.activeElement;
   const route = parseHash();
   const mine = ++generation;
   const me = store.get().me;
@@ -102,9 +129,11 @@ async function show(focus) {
       setClass(root, "view-chat");
       fill(root, chat.node);
     }
-    await chat.open(route.id);
+    await chat.open(route.id, route.query);
   }
-  if (focus && mine === generation) root.focus({ preventScroll: true });
+  if (!focus || mine !== generation || (route.view === "chat" && !route.id)) return;
+  const at = document.activeElement;
+  if (nobodyFocused() || (at === used && at.tagName === "A")) root.focus({ preventScroll: true });
 }
 
 async function boot() {
@@ -127,6 +156,7 @@ async function boot() {
   setHidden(v, !who);
   setHidden($("#nav-admin"), !(me.user && me.user.is_admin));
   store.subscribe(drawBudget);
+  store.subscribe(drawModels);
   await refreshCatalogue();
   sidebar.refresh();
   window.addEventListener("hashchange", () => show(true));

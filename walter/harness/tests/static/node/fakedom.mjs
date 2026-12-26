@@ -1,12 +1,25 @@
 /* A small stand-in for the DOM, enough to run the views under node: elements with attributes, children,
    text, listeners and the handful of properties the views touch. It has no parser of any kind, so a view
-   that tried to build markup from a string would simply not work here. */
+   that tried to build markup from a string would simply not work here.
+
+   Elements have a namespace: createElement makes HTML elements (tagName in upper case), createElementNS
+   keeps the name as given, as a browser does for SVG. The page's hidden <svg id="svg-ns">, from which
+   dom.js reads the SVG namespace, is installed with the document. Every setAttribute and removeAttribute
+   is counted in `writes`, so a test can tell that a second render of the same picture wrote nothing. */
+
+export const HTML_NS = "http://www.w3.org/1999/xhtml";
+export const SVG_NS = "http://www.w3.org/2000/svg";
+
+/* attribute and text writes since the last reset(), over every element */
+export const writes = { count: 0, reset() { this.count = 0; } };
 
 class TextNode {
   constructor(text) { this.nodeType = 3; this.data = String(text); this.parentNode = null; }
   get textContent() { return this.data; }
   get nextSibling() { return sibling(this, 1); }
+  get previousSibling() { return sibling(this, -1); }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  replaceData(at, count, text) { writes.count++; this.data = this.data.slice(0, at) + text + this.data.slice(at + count); }
 }
 
 function sibling(node, step) {
@@ -15,13 +28,24 @@ function sibling(node, step) {
   return p.childNodes[p.childNodes.indexOf(node) + step] || null;
 }
 
+/* A node that leaves the document takes the keyboard focus with it, as in a browser: the focused element
+   is nobody (the body) from then on, also when the same node is put back a moment later. */
+function unfocus(node) {
+  const doc = globalThis.document;
+  const at = doc && doc.activeElement;
+  if (!at || node.nodeType !== 1) return;
+  for (let n = at; n; n = n.parentNode) if (n === node) { doc.activeElement = null; return; }
+}
+
 const REFLECTED_BOOL = ["hidden", "disabled"];
 const REFLECTED_TEXT = ["title", "id"];
 
 export class Element {
-  constructor(tag) {
+  constructor(tag, namespace = HTML_NS) {
     this.nodeType = 1;
-    this.tagName = String(tag).toUpperCase();
+    this.namespaceURI = namespace;
+    this.localName = namespace === HTML_NS ? String(tag).toLowerCase() : String(tag);
+    this.tagName = namespace === HTML_NS ? String(tag).toUpperCase() : String(tag);
     this.attributes = new Map();
     this.childNodes = [];
     this.parentNode = null;
@@ -46,19 +70,36 @@ export class Element {
       });
     }
   }
-  setAttribute(k, v) { this.attributes.set(k, String(v)); }
+  setAttribute(k, v) { writes.count++; this.attributes.set(k, String(v)); }
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
   hasAttribute(k) { return this.attributes.has(k); }
-  removeAttribute(k) { this.attributes.delete(k); }
+  getAttributeNames() { return [...this.attributes.keys()]; }
+  removeAttribute(k) { writes.count++; this.attributes.delete(k); }
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
   get firstChild() { return this.childNodes[0] || null; }
+  get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get firstElementChild() { return this.children[0] || null; }
   get nextSibling() { return sibling(this, 1); }
+  get previousSibling() { return sibling(this, -1); }
+  get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+  get dataset() {
+    const out = {};
+    for (const [k, v] of this.attributes) {
+      if (k.startsWith("data-")) out[k.slice(5).replace(/-([a-z])/g, (_m, c) => c.toUpperCase())] = v;
+    }
+    return out;
+  }
+  contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
+  matches(sel) { return matcher(sel)(this); }
+  closest(sel) { const is = matcher(sel); for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (is(n)) return n; return null; }
   get className() { return this.getAttribute("class") || ""; }
   get classList() {
     const el = this;
     const read = () => el.className.split(/\s+/).filter(Boolean);
     return {
       contains: (c) => read().includes(c),
+      add(...cs) { el.setAttribute("class", [...new Set([...read(), ...cs])].join(" ")); },
+      remove(...cs) { el.setAttribute("class", read().filter((c) => !cs.includes(c)).join(" ")); },
       toggle(c, on) {
         const set = new Set(read());
         const want = on === undefined ? !set.has(c) : !!on;
@@ -74,12 +115,18 @@ export class Element {
     return node;
   }
   append(...kids) { for (const k of kids) this.childNodes.push(this._adopt(k)); }
+  appendChild(kid) { this.append(kid); return kid; }
+  prepend(...kids) { const first = this.firstChild; for (const k of kids) this.insertBefore(k, first); }
+  before(...kids) { if (this.parentNode) for (const k of kids) this.parentNode.insertBefore(k, this); }
+  after(...kids) { if (this.parentNode) { const next = this.nextSibling; for (const k of kids) this.parentNode.insertBefore(k, next); } }
+  replaceWith(...kids) { if (this.parentNode) { this.before(...kids); this.remove(); } }
   removeChild(kid) {
     const i = this.childNodes.indexOf(kid);
-    if (i >= 0) { this.childNodes.splice(i, 1); kid.parentNode = null; }
+    if (i >= 0) { this.childNodes.splice(i, 1); kid.parentNode = null; unfocus(kid); }
     return kid;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  replaceChild(kid, old) { this.insertBefore(kid, old); return this.removeChild(old); }
   insertBefore(kid, ref) {
     const node = this._adopt(kid);
     const i = ref ? this.childNodes.indexOf(ref) : -1;
@@ -87,12 +134,12 @@ export class Element {
     return node;
   }
   replaceChildren(...kids) {
-    for (const c of this.childNodes) c.parentNode = null;
+    for (const c of this.childNodes) { c.parentNode = null; unfocus(c); }
     this.childNodes = [];
     this.append(...kids);
   }
   get textContent() { return this.childNodes.map((n) => n.textContent).join(""); }
-  set textContent(v) { this.replaceChildren(...(v === "" || v == null ? [] : [String(v)])); }
+  set textContent(v) { writes.count++; this.replaceChildren(...(v === "" || v == null ? [] : [String(v)])); }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   dispatch(type, event = {}) {
     const e = { type, target: this, preventDefault() { e.defaultPrevented = true; }, ...event };
@@ -100,15 +147,30 @@ export class Element {
     return e;
   }
   click() { if (!this.disabled) return this.dispatch("click"); }
-  focus() { this.focused++; }
+  focus() {
+    this.focused++;
+    const doc = globalThis.document;
+    if (!doc) return;
+    doc.activeElement = this;
+    for (const fn of (doc.listeners && doc.listeners.focusin) || []) fn({ type: "focusin", target: this });
+  }
+  blur() { if (globalThis.document && globalThis.document.activeElement === this) globalThis.document.activeElement = null; }
+  getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   scrollIntoView() { this.scrolledIntoView++; }
   querySelector(sel) { return findAll(this, matcher(sel))[0] || null; }
   querySelectorAll(sel) { return findAll(this, matcher(sel)); }
 }
+/* A control that is switched off loses the keyboard too, a moment later (a browser takes it at the next
+   frame), and does not get it back by being switched on again. */
+function switchedOff(node) {
+  const doc = globalThis.document;
+  if (!doc || doc.activeElement !== node) return;
+  Promise.resolve().then(() => { if (node.disabled && doc.activeElement === node) doc.activeElement = null; });
+}
 for (const name of REFLECTED_BOOL) {
   Object.defineProperty(Element.prototype, name, {
     get() { return this.attributes.has(name); },
-    set(v) { if (v) this.attributes.set(name, ""); else this.attributes.delete(name); },
+    set(v) { if (v) { this.attributes.set(name, ""); if (name === "disabled") switchedOff(this); } else this.attributes.delete(name); },
   });
 }
 for (const name of REFLECTED_TEXT) {
@@ -118,15 +180,30 @@ for (const name of REFLECTED_TEXT) {
   });
 }
 
+/* Selectors: compounds of a tag, #id, .class and [attr] or [attr="value"], joined by spaces (descendant). */
+function compound(part) {
+  const tests = [];
+  const rest = part.replace(/\[([A-Za-z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, (_m, name, a, b, c) => {
+    const value = a ?? b ?? c;
+    tests.push((el) => (value === undefined ? el.hasAttribute(name) : el.getAttribute(name) === value));
+    return "";
+  });
+  for (const m of rest.matchAll(/([#.]?)([A-Za-z0-9_-]+|\*)/g)) {
+    const [, kind, name] = m;
+    if (kind === "#") tests.push((el) => el.id === name);
+    else if (kind === ".") tests.push((el) => el.classList.contains(name));
+    else if (name !== "*") tests.push((el) => el.tagName.toLowerCase() === name.toLowerCase());
+  }
+  return (el) => tests.every((t) => t(el));
+}
+
 function matcher(sel) {
-  const parts = sel.trim().split(/\s+/);
-  const one = (el, part) => (part[0] === "#" ? el.id === part.slice(1)
-    : part[0] === "." ? el.classList.contains(part.slice(1)) : el.tagName === part.toUpperCase());
+  const parts = sel.trim().split(/\s+/).map(compound);
   return (el) => {
-    if (!one(el, parts[parts.length - 1])) return false;
+    if (!parts[parts.length - 1](el)) return false;
     let p = el.parentNode;
     for (let i = parts.length - 2; i >= 0; i--) {
-      while (p && !one(p, parts[i])) p = p.parentNode;
+      while (p && !(p.nodeType === 1 && parts[i](p))) p = p.parentNode;
       if (!p) return false;
       p = p.parentNode;
     }
@@ -142,7 +219,9 @@ export function findAll(node, pred) {
   return out;
 }
 export const byClass = (node, cls) => findAll(node, (e) => e.classList.contains(cls));
-export const byTag = (node, tag) => findAll(node, (e) => e.tagName === tag.toUpperCase());
+export const byTag = (node, tag) => findAll(node, (e) => e.tagName.toLowerCase() === tag.toLowerCase());
+export const byAttr = (node, name, value) =>
+  findAll(node, (e) => (value === undefined ? e.hasAttribute(name) : e.getAttribute(name) === String(value)));
 
 /* The text a reader gets: hidden subtrees left out */
 export function shownText(node) {
@@ -151,14 +230,25 @@ export function shownText(node) {
   return node.childNodes.map(shownText).join(node.tagName === "DIV" || node.tagName === "SECTION" ? "\n" : "");
 }
 
-/* Installs document, window, location and history. Returns the document. */
-export function install() {
+/* Installs document, window, location and history. Returns the document. `svgRoot: false` leaves out the
+   page's <svg id="svg-ns"> (boot.test.mjs builds it from the real index.html instead). */
+export function install({ svgRoot = true } = {}) {
   const body = new Element("body");
   const html = new Element("html");
   html.append(body);
+  if (svgRoot) {
+    const probe = new Element("svg", SVG_NS);   // what the HTML parser makes of <svg> in the page
+    probe.id = "svg-ns";
+    probe.setAttribute("class", "hidden");
+    body.append(probe);
+  }
   const windowListeners = {};
   const document = {
     createElement: (tag) => new Element(tag),
+    createElementNS: (namespace, tag) => new Element(tag, namespace),
+    createTextNode: (text) => new TextNode(text),
+    getElementById: (id) => findAll(html, (e) => e.id === id)[0] || null,
+    activeElement: null,
     body,
     documentElement: html,
     hidden: false,

@@ -14,6 +14,8 @@
 #
 # Secrets are files, never values in this file or in .env:
 #   ./secrets/app  ->  /run/secrets of app            litellm-key, edge-auth, mcp-*.token
+#                                                    and, optionally, metrics.token: the scrape token of
+#                                                    /metrics and /readyz (without it both answer 404)
 #   ./secrets/mcp  ->  /run/secrets of the servers    mcp-traces.token, mcp-telemetry.token
 # The directories are mounted, not the files, so the project starts before a key exists.
 #   ./secrets/searxng/env  ->  the environment of searxng: one line, SEARXNG_SECRET=<value>. SearXNG takes
@@ -66,6 +68,9 @@ services:
       # Set (with the profile "search"), web search is on by default and uses this instance, which the
       # search provider alone may reach: the address does NOT belong in EGRESS_PRIVATE_ALLOW (env.example).
       SEARXNG_URL: "${SEARXNG_URL:-}"
+      # Optional: the scrape token of /metrics and /readyz, at least 32 characters, and never the edge
+      # secret. While the file does not exist both routes answer 404 and everything else works (README.md).
+      METRICS_TOKEN_FILE: /run/secrets/metrics.token
     volumes:
       - ./state:/state
       - harness-secrets:/secrets

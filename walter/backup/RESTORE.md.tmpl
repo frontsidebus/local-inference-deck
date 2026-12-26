@@ -139,7 +139,9 @@ sudo docker compose up -d app
 
 Not in any backup, on purpose: `/srv/harness/secrets` (run `walter/deploy.sh`: it recreates the key copy
 and generates new tokens and a new edge secret, which must then be delivered to the edge again with
-`covenant/deploy.sh --set-edge-auth --force`; `mcp-ext-*.token` files are installed by hand again) and the
+`covenant/deploy.sh --set-edge-auth --force`; `mcp-ext-*.token` files are installed by hand again; the
+scrape token `metrics.token` is copied again from `/srv/monitoring/secrets/harness-metrics.token`, which
+is in `config.tar.zst`, so Prometheus and the app agree without a step of yours) and the
 volume `harness_harness-secrets` (secrets entered in the admin UI: enter them again).
 <!-- @@endif@@ -->
 

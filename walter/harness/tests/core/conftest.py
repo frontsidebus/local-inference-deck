@@ -2,6 +2,7 @@
 toolbox and an injected clock. Nothing here touches a network."""
 
 import asyncio
+import copy
 import json
 import string
 import threading
@@ -42,6 +43,11 @@ ROUTES = [
     ("POST", "/api/v1/admin/search/test"),
     ("GET", "/api/v1/admin/model-index"),
     ("GET", "/api/v1/admin/audit"),
+    ("GET", "/api/v1/teams"),
+    ("PUT", "/api/v1/teams/night-review"),
+    ("DELETE", "/api/v1/teams/night-review"),
+    ("GET", "/api/v1/admin/routing"),
+    ("POST", "/api/v1/admin/routing/hold"),
 ]
 IDS = {"cid": "c_00000000000000aa", "tid": "t_00000000000000aa", "aid": "a_00000000000000aa", "kid": "k_00000000000000aa"}
 
@@ -70,9 +76,13 @@ def make_engine_class():
             self.gate.set()
             self.hold_at: str | None = None  # an event type; None holds before every event
             self.crash_at: str | None = None
+            self.crash_when = None  # (index, event) -> bool: raise before that event
+            self.hold_when = None  # (index, event) -> bool: hold before that event while the gate is closed
             self.refuse = None
             self.checked: list[dict] = []
             self.requests: list[dict] = []
+            self.bad_teams: dict[str, str] = {}  # team name on the wire -> the validator's first problem
+            self.described: list[dict] = []
 
         def set_cost(self, cost_usd: float) -> None:
             for events in self._transcripts.values():
@@ -87,10 +97,22 @@ def make_engine_class():
             self.requests.append(request)
             return await super().run_turn(request, emit, control)
 
+        def describe_team(self, spec: dict) -> dict:
+            from web_harness.contracts import HarnessError
+
+            self.described.append(spec)
+            if spec.get("name") in self.bad_teams:
+                raise HarnessError("bad_team", self.bad_teams[spec["name"]])
+            return super().describe_team(spec)
+
         async def _pause(self, index, event, control) -> None:
-            if self.crash_at == event["type"]:
+            if self.crash_at == event["type"] or (self.crash_when is not None and self.crash_when(index, event)):
                 raise RuntimeError("scripted crash")
-            if self.hold_at is None or self.hold_at == event["type"]:
+            if self.hold_when is not None:
+                held = self.hold_when(index, event)
+            else:
+                held = self.hold_at is None or self.hold_at == event["type"]
+            if held:
                 while not self.gate.is_set() and not control.cancelled.is_set():
                     await asyncio.sleep(0.005)
             await asyncio.sleep(0)
@@ -172,13 +194,176 @@ def make_toolbox_class():
     return FakeToolbox
 
 
-class Harness:
-    """One app, entered as a TestClient, so its background tasks live across requests."""
+class FakeFiles:
+    """A file store for the core's tests, over the store's hooks (16.3): it knows the files a test adds,
+    resolves a turn's attachments, and writes `turn_files` from `files.attached` in the event's transaction."""
 
-    def __init__(self, tmp_path, *, env=None, engine=None, toolbox=None, clock=None, fakes=True):
+    port = None
+
+    def __init__(self, store, turns=None):
+        self.store, self.turns = store, turns
+        self.infos: dict[str, tuple[str, str, dict]] = {}  # file id -> (user, conversation, FileInfo)
+        self.locked: list[bool] = []  # was the start lock held at each resolve
+        store.on_event("files.attached", self._attached)
+
+    def add(self, user_id: str, cid: str, name: str, classes=("external",), *, now: float = T0) -> dict:
+        from web_harness.contracts import new_id
+
+        info = {"file_id": new_id("file"), "name": name, "origin": "upload", "kind": "markdown", "version": 1,
+                "chars": 1840, "lines": 52, "classes": sorted(classes)}  # fmt: skip
+        with self.store.tx() as db:
+            db.execute(
+                "INSERT INTO files (id, conversation_id, user_id, origin, name, kind, classes, version, state, created, "
+                "updated) VALUES (?, ?, ?, 'upload', ?, 'markdown', ?, 1, 'live', ?, ?)",
+                (info["file_id"], cid, user_id, name, json.dumps(info["classes"]), now, now),
+            )
+        self.infos[info["file_id"]] = (user_id, cid, info)
+        return info
+
+    def delete(self, file_id: str) -> None:
+        with self.store.tx() as db:
+            db.execute("UPDATE files SET state = 'deleted' WHERE id = ?", (file_id,))
+        del self.infos[file_id]
+
+    async def resolve(self, user_id: str, cid: str, file_ids: list[str]) -> list[dict]:
+        from web_harness.contracts import HarnessError
+
+        self.locked.append(bool(self.turns is not None and self.turns.start_lock.locked()))
+        out = []
+        for file_id in file_ids:
+            held = self.infos.get(file_id)
+            if held is None or held[:2] != (user_id, cid):
+                raise HarnessError("not_found", "not found")
+            out.append(dict(held[2]))
+        return out
+
+    async def manifest(self, user_id: str, cid: str) -> list[dict]:
+        return [dict(info) for user, conversation, info in self.infos.values() if (user, conversation) == (user_id, cid)]
+
+    async def turn_attachments(self, user_id: str, cid: str) -> dict[str, list[dict]]:
+        rows = self.store.rows(
+            "SELECT tf.turn_id, tf.info, f.state FROM turn_files tf JOIN files f ON f.id = tf.file_id "
+            "JOIN turns t ON t.id = tf.turn_id WHERE t.conversation_id = ? AND t.user_id = ? ORDER BY tf.rowid",
+            (cid, user_id),
+        )
+        out: dict[str, list[dict]] = {}
+        for row in rows:
+            out.setdefault(row["turn_id"], []).append({**json.loads(row["info"]), "state": row["state"]})
+        return out
+
+    def _attached(self, db, event, *, seq, turn_id, cid, user_id, ts) -> None:
+        for entry in event["files"]:
+            db.execute(
+                "INSERT INTO turn_files (turn_id, file_id, version, inline, info) VALUES (?, ?, ?, ?, ?)",
+                (turn_id, entry["file_id"], entry["version"], entry["inline"], json.dumps(entry)),
+            )
+
+
+def reduce_turn(events: list[dict]) -> dict:
+    """The Turn object a client builds from the wire events: the reference for the equality of 7.4. An
+    optional key of version 2 that an event lacks is null (8.3)."""
+    turn: dict = {"runs": [], "user": None, "swarms": [], "trace_id": None, "swarm": None, "notices": [], "hits": []}
+    runs: dict[str, dict] = {}
+    tools: dict[str, dict] = {}
+    swarms: dict[str, dict] = {}
+    for e in events:
+        kind = e["type"]
+        if kind == "turn.started":
+            turn.update(id=e["turn_id"], mode=e["mode"], model=e["model"], trace_id=e.get("trace_id"), swarm=e.get("swarm"))
+        elif kind == "run.started":
+            run = {"id": e["run_id"], "parent_run_id": e["parent_run_id"], "role": e["role"],
+                   "task_type": e["task_type"], "goal": e["goal"], "delegate_call_id": e["delegate_call_id"],
+                   "model_requested": e["model"], "model_answered": None, "fallback": False, "status": "running",
+                   "reason": None, "steps": 0, "usage": {}, "cost_usd": None, "items": [],
+                   "selection": e.get("selection"), "timing": None, "swarm_id": e.get("swarm_id"),
+                   "member": e.get("member"), "round": e.get("round"), "after": e.get("after"),
+                   "max_steps": e.get("max_steps")}  # fmt: skip
+            runs[e["run_id"]] = run
+            turn["runs"].append(run)
+        elif kind == "model.failover":
+            runs[e["run_id"]].update(model_requested=e["to"], selection=e["selection"])
+        elif kind == "message.completed":
+            if e["role"] == "user":
+                turn["user"] = {"id": e["message_id"], "text": e["text"], "attachments": []}
+            else:
+                runs[e["run_id"]]["items"].append({
+                    "kind": "message", "id": e["message_id"], "text": e["text"], "reasoning": e["reasoning"],
+                    "model": e["model"], "fallback_from": e["fallback_from"], "synthetic": e["synthetic"],
+                    "finish_reason": e["finish_reason"], "usage": e["usage"], "cost_usd": e["cost_usd"],
+                    "timing": e.get("timing"),
+                })  # fmt: skip
+        elif kind == "notice":
+            turn["notices"].append({k: e[k] for k in ("level", "code", "message", "run_id")})
+        elif kind == "limit.hit":
+            turn["hits"].append({k: e[k] for k in ("scope", "run_id", "limit", "value", "max")})
+        elif kind == "files.attached":
+            turn["user"]["attachments"] = [dict(f) for f in e["files"]]
+        elif kind == "tool.started":
+            tool = {"kind": "tool", "id": e["tool_call_id"], "call_id": e["call_id"], "name": e["name"],
+                    "server": e["server"], "arguments": e["arguments"], "decision": e["decision"], "status": "running",
+                    "preview": "", "result_chars": 0, "truncated": False, "data_class": None, "error": None,
+                    "approval": None, "child_run_id": None, "duration_ms": 0,
+                    "rule": e.get("rule"), "timing": None, "artifact": None}  # fmt: skip
+            tools[e["tool_call_id"]] = tool
+            runs[e["run_id"]]["items"].append(tool)
+        elif kind == "approval.resolved":
+            tools[e["tool_call_id"]]["approval"] = {"decision": e["decision"], "by": e["by"]}
+        elif kind == "tool.completed":
+            tools[e["tool_call_id"]].update({k: e[k] for k in ("status", "preview", "result_chars", "truncated",
+                                                               "data_class", "error", "child_run_id", "duration_ms")})  # fmt: skip
+            tools[e["tool_call_id"]]["timing"] = e.get("timing")
+            if e.get("artifact") is not None:  # a call closed for the engine names none: what was written stays
+                tools[e["tool_call_id"]]["artifact"] = {k: e["artifact"].get(k) for k in ("file_id", "name", "version")}
+        elif kind == "artifact.written":
+            tools[e["tool_call_id"]]["artifact"] = {k: e[k] for k in ("file_id", "name", "version")}
+        elif kind == "swarm.started":
+            swarm = {"id": e["swarm_id"], "run_id": e["run_id"], "tool_call_id": e["tool_call_id"], "name": e["name"],
+                     "pattern": e["pattern"], "members": e["members"], "rounds_max": e["rounds_max"],
+                     "runs_max": e["runs_max"], "status": "running", "stop_reason": None, "rounds": 0, "runs": 0,
+                     "verdict": None, "tally": None, "usage": {}, "cost_usd": None}  # fmt: skip
+            swarms[e["swarm_id"]] = swarm
+            turn["swarms"].append(swarm)
+        elif kind == "swarm.completed":
+            swarms[e["swarm_id"]].update({k: e[k] for k in ("status", "stop_reason", "rounds", "runs", "verdict",
+                                                            "tally", "usage", "cost_usd")})  # fmt: skip
+        elif kind == "run.completed":
+            runs[e["run_id"]].update({k: e[k] for k in ("status", "reason", "steps", "usage", "cost_usd",
+                                                        "model_answered", "fallback")})  # fmt: skip
+            runs[e["run_id"]]["timing"] = e.get("timing")
+        elif kind == "turn.completed":
+            turn.update({k: e[k] for k in ("status", "reason", "usage", "cost_usd", "cost_known", "fallback")})
+    return turn
+
+
+def without_times(turn: dict) -> dict:
+    """A Turn without what is outside the equality of 7.4: the times, and the state of an attachment."""
+    out = copy.deepcopy(turn)
+    out.pop("started", None), out.pop("ended", None)
+    for entry in (out.get("user") or {}).get("attachments") or []:
+        entry.pop("state", None)
+    return out
+
+
+class Harness:
+    """One app, entered as a TestClient, so its background tasks live across requests.
+
+    The file store, the metrics registry and the journal belong to other modules: the core is tested with
+    its stand-ins for them (16.3), whether or not those modules exist, unless a test asks for `modules`."""
+
+    def __init__(self, tmp_path, *, env=None, engine=None, toolbox=None, clock=None, fakes=True, modules=False):
+        from web_harness import api
         from web_harness import config as config_module
         from web_harness.main import create_app
 
+        optional_module = api.optional_module
+        if not modules:
+            api.optional_module = lambda name: None
+        try:
+            self._build(tmp_path, env, engine, toolbox, clock, fakes, config_module, create_app)
+        finally:
+            api.optional_module = optional_module
+
+    def _build(self, tmp_path, env, engine, toolbox, clock, fakes, config_module, create_app) -> None:
         self.tmp_path = tmp_path
         edge = tmp_path / "edge-auth"
         if not edge.exists():
@@ -193,6 +378,7 @@ class Harness:
         self.clock = clock or Clock()
         if fakes:
             self.engine = engine or make_engine_class()()
+            self.engine._clock = self.clock  # the app's clock, as an engine the app builds gets it
             self.toolbox = toolbox or make_toolbox_class()()
             self.app = create_app(self.config, engine=self.engine, toolbox=self.toolbox, clock=self.clock)
         else:
@@ -203,10 +389,13 @@ class Harness:
         self.client.__enter__()
 
     def close(self) -> None:
-        gate = getattr(self.engine, "gate", None)
-        if gate is not None:
-            gate.set()
-        self.client.__exit__(None, None, None)
+        # The shutdown ends a held turn by itself. Opening the gate first would let the engine play on until then.
+        try:
+            self.client.__exit__(None, None, None)
+        finally:
+            gate = getattr(self.engine, "gate", None)
+            if gate is not None:
+                gate.set()
 
     # --- requests ------------------------------------------------------------------------------------
     @staticmethod
@@ -297,9 +486,22 @@ class Harness:
         assert r.status_code == 201, r.text
         return r.json()["id"]
 
-    def start(self, cid: str, text="What does the handbook say?", user="alice", client_id=None):
+    def start(self, cid: str, text="What does the handbook say?", user="alice", client_id=None, **more):
         client_id = client_id or f"client-{time.monotonic_ns()}"
-        return self.post(f"/api/v1/conversations/{cid}/turns", {"text": text, "client_id": client_id}, user)
+        return self.post(f"/api/v1/conversations/{cid}/turns", {"text": text, "client_id": client_id, **more}, user)
+
+    def fake_files(self) -> FakeFiles:
+        """Put a file store in the stand-in's place, for the tests of what the core does with one."""
+        files = FakeFiles(self.core.store, self.core.turns)
+        self.core.files = self.core.turns.files = files
+        return files
+
+    def run_swarm(self, cid: str, text="Review the attached design note.", user="alice", swarm=None,
+                  **more) -> tuple[str, list[dict]]:  # fmt: skip
+        """Start a swarm turn (the third transcript: it asks for no approval) and see it through."""
+        r = self.start(cid, text, user, swarm=swarm or {"team": "review-panel"}, **more)
+        assert r.status_code == 202, r.text
+        return r.json()["turn_id"], self.wait_done(r.json()["turn_id"])
 
     def events(self, tid: str) -> list[dict]:
         state = self.core.hub._turns.get(tid)
@@ -387,6 +589,16 @@ def sse():
 @pytest.fixture
 def edge_secret() -> str:
     return EDGE_SECRET
+
+
+@pytest.fixture
+def reduce():
+    return reduce_turn
+
+
+@pytest.fixture
+def strip_times():
+    return without_times
 
 
 @pytest.fixture

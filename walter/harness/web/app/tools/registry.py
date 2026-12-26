@@ -20,7 +20,8 @@ from ..contracts import EXTERNAL, HarnessError, ToolAdminError, limit, worst_cla
 from . import builtin as builtin_mod
 from . import netguard
 from .mcp_client import McpCallError, McpClient, McpTimeout, McpUnavailable
-from .schema import DESCRIPTION_ADMIN_MAX, definition_hash, exposed_names, unique_exposed
+from .schema import (DESCRIPTION_ADMIN_MAX, RESERVED_TOOL_NAMES, definition_hash, exposed_names, has_invisible,
+                     unique_exposed)  # fmt: skip
 from .websearch import write_private
 
 log = logging.getLogger("web_harness.tools")
@@ -32,9 +33,9 @@ NAME_MAX = 80
 SLUG_MAX = 24
 HEADER_VALUE_MAX = 4096
 _HEADER_NAMES = ("authorization", "x-api-key")
-_HEADER_RE = re.compile(r"^X-[A-Za-z0-9-]{1,40}-(Key|Token)$", re.IGNORECASE)
-_HEADER_VALUE_RE = re.compile(r"^[\x20-\x7e]{1,4096}$")
-_SLUG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$")
+_HEADER_RE = re.compile(r"^X-[A-Za-z0-9-]{1,40}-(Key|Token)\Z", re.IGNORECASE)
+_HEADER_VALUE_RE = re.compile(r"^[\x20-\x7e]{1,4096}\Z")
+_SLUG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?\Z")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 POLICIES = ("auto", "ask")
 ONBOARDED = "onboarded"
@@ -151,6 +152,8 @@ class Registry:
         for tool in item.get("tools") or ():
             if tool.get("policy") not in POLICIES or tool.get("status") not in ("ok", "changed", "missing"):
                 raise ValueError("tool")
+            if str(tool["exposed_as"]) in RESERVED_TOOL_NAMES:  # only the harness and the engine own these (11.1)
+                raise ValueError("reserved tool name")
             server.tools.append({
                 "name": str(tool["name"]), "exposed_as": str(tool["exposed_as"]),
                 "description": str(tool["description"]), "input_schema": dict(tool["input_schema"]),
@@ -352,14 +355,17 @@ class Registry:
         """The tools of a server that may be offered: {"tool", "exposed", "description", "input_schema",
         "policy", "data_class"}. For an onboarded server: enabled tools with an approved definition."""
         if server.kind == ONBOARDED:
-            return [{"tool": t["name"], "exposed": t["exposed_as"], "description": t["description"],
-                     "input_schema": t["input_schema"], "policy": t["policy"], "data_class": EXTERNAL}
-                    for t in server.tools if t["enabled"] and t["status"] == "ok"]  # fmt: skip
-        names = exposed_names(server.slug, [t["name"] for t in server.tools])
-        return [{"tool": t["name"], "exposed": names[t["name"]], "description": t["description"],
-                 "input_schema": t["input_schema"], "policy": "auto",
-                 "data_class": builtin_mod.data_class(server.kind, server.slug, t["name"])}
-                for t in server.tools]  # fmt: skip
+            entries = [{"tool": t["name"], "exposed": t["exposed_as"], "description": t["description"],
+                        "input_schema": t["input_schema"], "policy": t["policy"], "data_class": EXTERNAL}
+                       for t in server.tools if t["enabled"] and t["status"] == "ok"]  # fmt: skip
+        else:
+            names = exposed_names(server.slug, [t["name"] for t in server.tools])
+            entries = [{"tool": t["name"], "exposed": names[t["name"]], "description": t["description"],
+                        "input_schema": t["input_schema"], "policy": "auto",
+                        "data_class": builtin_mod.data_class(server.kind, server.slug, t["name"])}
+                       for t in server.tools]  # fmt: skip
+        # no MCP tool is exposed under a name of the harness or the engine, however it got that name
+        return [entry for entry in entries if entry["exposed"] not in RESERVED_TOOL_NAMES]
 
     @staticmethod
     def _tool_object(record: dict) -> dict:
@@ -409,7 +415,7 @@ class Registry:
     # ---- admin --------------------------------------------------------------------------------------
     @staticmethod
     def _check_name(name) -> str:
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > NAME_MAX or _CONTROL.search(name):
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > NAME_MAX or _CONTROL.search(name) or has_invisible(name):
             raise ToolAdminError("bad_server", f"the name must be 1 to {NAME_MAX} characters")
         return name.strip()
 

@@ -20,8 +20,8 @@ from ..contracts import EgressDenied
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 
 MAX_URL_CHARS = 2000
-_LABEL_RE = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
-_NUMERIC_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
+_LABEL_RE = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)\Z")
+_NUMERIC_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)\Z")
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 

@@ -73,7 +73,27 @@ test("no images and no markup from the text", () => {
   assert.ok(!tags(out).includes("img"));
   assert.ok(!tags(out).includes("script"));
   assert.match(all(out), /<script>alert\(1\)<\/script> <img src=x onerror=alert\(1\)>/, "angle brackets stay text");
-  assert.deepEqual(anchors(out).map((a) => a.href), ["https://example.com/x.png"], "an image is at most a link, with its host");
+  assert.deepEqual(anchors(out), [], "an image is not even a link");
+});
+
+test("image syntax stays text", () => {
+  for (const tainted of [false, true]) {
+    const out = render("Look: ![a chart](https://example.com/x.png?d=secret) and ![](https://example.com/y.png).\n\n- ![in a list](https://example.com/z.png)\n\n# ![in a heading](https://example.com/h.png)", tainted);
+    assert.ok(!tags(out).includes("img"));
+    assert.deepEqual(anchors(out), [], "neither a picture nor an anchor to it");
+    assert.ok(!tags(out).includes("span"), "its address is not handed to link() at all");
+    const said = all(out);
+    assert.match(said, /Look: !\[a chart\]\(https:\/\/example\.com\/x\.png\?d=secret\) and !\[\]\(https:\/\/example\.com\/y\.png\)\./);
+    assert.match(said, /!\[in a list\]\(https:\/\/example\.com\/z\.png\)/);
+    assert.match(said, /!\[in a heading\]\(https:\/\/example\.com\/h\.png\)/);
+  }
+  // an exclamation mark before an ordinary link is still a link, and a link after an image is one too
+  const mixed = render("Wow! [docs](https://docs.example.com/a) ![x](https://example.com/x.png) [more](https://example.com/b)");
+  assert.deepEqual(anchors(mixed).map((a) => a.href), ["https://docs.example.com/a", "https://example.com/b"]);
+  // the escaped opener an artifact is stored with (9.12) reads as the same text
+  const stored = render("!\\[x](https://example.com/x.png)", true);
+  assert.deepEqual(anchors(stored), []);
+  assert.ok(!tags(stored).includes("img"));
 });
 
 test("only the subset's elements and attributes are ever built", () => {

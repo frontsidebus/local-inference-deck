@@ -431,7 +431,7 @@ def test_descriptions_and_schemas_are_reduced_for_the_model_but_not_for_the_admi
     obj, offered = asyncio.run(go())
     assert obj["tools"][0]["description"] == description and obj["tools"][0]["input_schema"] == schema
     spec = offered[0]
-    assert len(spec["description"]) == 1024 and spec["description"].startswith("Line one.  [2J  ddd")
+    assert len(spec["description"]) == 1024 and spec["description"].startswith("Line one.[2J ddd")
     assert spec["parameters"]["properties"]["q"] == {"type": "string", "maxLength": 50}
     assert spec["parameters"]["properties"]["mode"]["type"] == "string" and spec["parameters"]["required"] == ["q"]
     assert "$defs" not in spec["parameters"] and "additionalProperties" not in spec["parameters"]

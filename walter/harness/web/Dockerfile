@@ -14,6 +14,9 @@ RUN python -m venv /venv \
 FROM ${BASE}
 ENV PATH=/venv/bin:$PATH PYTHONPATH=/srv PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /venv /venv
+# The whole package: the python modules, schema.sql and migrations/ (the store's migration ladder), fixtures/
+# and static/ with its js/, css/ and fonts/. There is no .dockerignore next to this file and there must be
+# none that names any of them; the RUN below stops the build when the copy is not complete.
 COPY app/ /srv/web_harness/
 # /secrets is where the named volume for UI-entered secrets is mounted: a fresh named volume takes its
 # ownership and mode from this directory (10004, 0700). /state is the mount point of the state directory.
@@ -22,6 +25,12 @@ RUN addgroup -S -g 10004 harness && adduser -S -D -H -u 10004 -G harness harness
  && chown 10004:10004 /secrets /state \
  && chmod 0700 /secrets \
  && chmod 0750 /state \
+ && test -f /srv/web_harness/schema.sql \
+ && test -f /srv/web_harness/migrations/001_v1.sql \
+ && test -f /srv/web_harness/migrations/002_v2.sql \
+ && test -f /srv/web_harness/static/index.html \
+ && test -d /srv/web_harness/static/js \
+ && test -d /srv/web_harness/static/css \
  && find /srv -name '__pycache__' -prune -exec rm -rf {} + \
  && python -m compileall -q /srv /venv/lib/python3.13/site-packages
 USER 10004:10004

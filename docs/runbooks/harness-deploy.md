@@ -41,6 +41,9 @@ from `site.env`; never paste a secret into a command line or a chat.
 | 7 | both | verification probes pass |
 | 8 | Walter (optional) | an external MCP connection's token installed |
 
+A deployment that already runs version 1 of the harness needs none of the steps above again: go to
+[Version 2 on an existing deployment](#version-2-on-an-existing-deployment).
+
 Order matters: **Walter before Covenant** (the edge never serves a site whose backend does not exist),
 and **step 5 before the site can serve**: until the edge holds the secret, `covenant/deploy.sh` keeps
 `80-harness` on its ACME-only stub. Read
@@ -99,12 +102,14 @@ sudo walter/deploy.sh --site-env ~/walter.env --dry-run --skip-packages
 
 The dry run should show, for the harness:
 - `secrets[walter]: would create /srv/harness/secrets/app/edge-auth`, the MCP tokens and, with web
-  search, `secrets/searxng/env`;
+  search, `secrets/searxng/env`; and `would create /srv/monitoring/secrets/harness-metrics.token` with
+  its copy `/srv/harness/secrets/app/metrics.token` (the scrape token of the app's `/metrics`);
 - `/srv/harness/*`: `compose.yaml`, the two build contexts `build/web` and `build/mcp`,
   `config/model-index.toml` and, with web search, `config/searxng/settings.yml`;
 - the `ufw` line for 3500 (edge on `wg0`) and `PORTS="$PORTS 3500"`; **no** line for 3510, 3511 or 3520;
-- a changed `prometheus.yml` (one more probe target), `spark-backup.sh` and `RESTORE.md`, so
-  **monitoring** is recreated;
+- a changed `prometheus.yml` (one more probe target and the scrape job `harness`), a changed
+  `/srv/monitoring/compose.yaml` (Prometheus mounts the scrape token), `spark-alerts.yml` (the alert
+  `HarnessTargetDown`), `spark-backup.sh` and `RESTORE.md`, so **monitoring** is recreated;
 - near the end `harness key` and `harness` (`rebuild: yes`, `up -d --force-recreate --build`).
 
 Read it for non-harness changes as in the [digest runbook, step 5](digest-deploy.md#5-walter-deploy-and-seed).
@@ -186,6 +191,10 @@ deploy again.
 | Walter | `sudo stat -c '%a %U:%g %n' /srv/harness/secrets /srv/harness/secrets/app /srv/harness/secrets/app/*` | `700 root:0`, `750 root:10004`, every file `440 root:10004` |
 | Walter | `sudo cmp /srv/gateway/keys/orchestrator.key /srv/harness/secrets/app/litellm-key && echo same` | `same` |
 | Walter | `sudo docker logs harness-app-1 2>&1 \| tail -20` | no `warning` about a missing gateway key or edge secret |
+| Walter | `sudo stat -c '%a %u:%g' /srv/monitoring/secrets/harness-metrics.token` and `sudo cmp /srv/monitoring/secrets/harness-metrics.token /srv/harness/secrets/app/metrics.token && echo same` | `400 65534:65534`; `same` |
+| Walter (must fail) | `curl -s -o /dev/null -w '%{http_code}\n' http://${BACKEND_WG_IP}:3500/metrics` and the same with `-H "Authorization: Bearer $(printf %064d 0)"` | `401` twice: the scrape routes want their own token (`404` instead means the app found no token file: look at its log) |
+| Walter | `sudo sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /srv/monitoring/secrets/harness-metrics.token)" \| curl -sS -K - http://${BACKEND_WG_IP}:3500/readyz'` | one JSON object with `"store": "ok"` and `"key": "present"` (the token goes through a pipe, never a command line) |
+| Walter | `curl -s 'http://127.0.0.1:9090/api/v1/query' --data-urlencode 'query=up{job="harness"}' \| grep -o '"value":\[[^]]*\]'` | the value `"1"`: Prometheus scrapes `/metrics` with the token |
 | Walter | `sudo ufw status \| grep 3500` | one rule: from `${EDGE_WG_IP}` on `wg0`. Nothing for 3510, 3511, 3520 |
 | Walter | `grep -n '^PORTS' /usr/local/sbin/docker-user-rules.sh` | the existing line(s) and `PORTS="$PORTS 3500"` |
 | workstation (must fail) | `curl -m5 http://${BACKEND_LAN_IP}:3500/healthz` | refused or timeout |
@@ -197,7 +206,9 @@ deploy again.
 | anywhere | `curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://${SPARK_HARNESS_HOST}/` | `302` to `https://${SPARK_ID_HOST}/authorize?...` with `client_id=<the step 3 id>` |
 | anywhere | `curl -s -w ' %{http_code}\n' https://${SPARK_HARNESS_HOST}/api/v1/me` | `{"error":"unauthorized"} 401` |
 | anywhere | `curl -s -w ' %{http_code}\n' -H 'X-Forwarded-User: admin' -H 'X-Forwarded-Groups: harness-admins' -H 'X-Harness-Edge-Auth: x' https://${SPARK_HARNESS_HOST}/api/v1/admin/settings` | `{"error":"unauthorized"} 401` |
-| anywhere | `for p in /healthz /dev/login /metrics /api/v1/nope; do curl -s -o /dev/null -w "%{http_code} $p\n" https://${SPARK_HARNESS_HOST}$p; done` | `404` four times |
+| anywhere | `for p in /healthz /dev/login /metrics /readyz /api/v1/nope; do curl -s -o /dev/null -w "%{http_code} $p\n" https://${SPARK_HARNESS_HOST}$p; done` | `404` five times: the edge has no location for the scrape routes |
+| anywhere | `for p in /api/v1/teams /api/v1/admin/routing /api/v1/files/f_0123456789abcdef /api/v1/turns/t_0123456789abcdef/trace /api/v1/conversations/c_0123456789abcdef/files; do curl -s -o /dev/null -w "%{http_code} $p\n" https://${SPARK_HARNESS_HOST}$p; done` | `401` five times: the version 2 locations exist (`404` means the edge still has the version 1 site: deploy Covenant) |
+| anywhere | `head -c 100000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://${SPARK_HARNESS_HOST}/api/v1/conversations/c_0123456789abcdef/files` and the same with `/turns` in place of `/files` | `401` (the upload route takes a body of up to 2 MiB), then `413` (every other route keeps 64k) |
 | anywhere | `curl -s -o /dev/null -w '%{http_code}\n' -X DELETE https://${SPARK_HARNESS_HOST}/api/v1/me` and `... https://${SPARK_HARNESS_HOST}/api/v1/me%0a` | `405`, `400` |
 | anywhere | the other sites' probes in [covenant/README.md](../../covenant/README.md#verify) | the same codes as before |
 | browser | open `https://${SPARK_HARNESS_HOST}`, sign in with a passkey | the chat page; your name top right; the model list shows local and (with the frontier key) frontier models |
@@ -205,10 +216,15 @@ deploy again.
 | browser | leave a long orchestrator turn open for more than two minutes | it keeps streaming; no reconnect banner |
 | browser, admin | open the admin page | it opens. **If it does not**, oauth2-proxy sent no group list: open `https://${SPARK_HARNESS_HOST}/api/v1/me`, put the value of `user.id` (what oauth2-proxy sends as the user) in `HARNESS_ADMINS`, slice, deploy Walter |
 | browser, admin | Admin → MCP servers | `traces` and `telemetry` connected, their tools listed |
+| browser | attach a text file of about 1 MB to a message, send, then open the Files panel and download it | the file uploads (`413` from the edge means the upload location is missing its body limit), is listed, and downloads as an attachment |
+| browser | start a turn with a team, then reload the page and open that turn's agent map and timeline | the map and the timeline of the stored turn appear (they come from `/api/v1/turns/<id>/trace`) |
+| browser | compose a team, `Save as team`, reload | the team is in the team list (`/api/v1/teams`) |
+| browser, admin | Admin → Routing | every model with its state; hold `coder-fast` down and release it again |
 | browser, admin | Admin → Web search → provider `searxng` → Test (only with `HARNESS_SEARXNG`) | results; then `web_search` works in a conversation |
 | browser | a user in neither group | refused at the gate; a user in `${HARNESS_GROUP}` only: no admin page, `403` on `/api/v1/admin/settings` |
 | browser dev tools | response headers of `/` | one `content-security-policy`, one `referrer-policy: no-referrer`, one `x-content-type-options`, one `strict-transport-security` |
 | Grafana | Explore: `probe_success{instance=~".*:3500/healthz"}` | `1` |
+| Grafana | Explore: `up{job="harness"}` and `harness_build_info` | `1`, and one series with the app's version |
 | Walter, after the next nightly backup | `d=$(sudo ls -d ${MODELS_DIR}/backups/2* \| tail -1); sudo ls $d \| grep harness; sudo zstd -dc $d/config.tar.zst \| tar -t \| grep -c srv/harness/secrets` | `harness.db`; `0` |
 
 ## 8. An external MCP connection (optional)
@@ -230,6 +246,100 @@ appears in the admin page as `External: sectel` and its tools are offered in eve
 results are treated as hostile text (the other side's content may be attacker-written); whether a
 conversation that holds such text may still go to frontier models is the setting
 `privacy.hostile_to_frontier`.
+
+## Version 2 on an existing deployment
+
+Version 2 (teams of agents, uploads and files, the agent map and timeline, metrics) adds routes to the
+app. The edge is an allow-list, so **each new route answers 404 through the edge until Covenant is
+deployed from the same commit**, and the app's metrics are collected only once Walter's Prometheus has
+its scrape job and token. Nothing in `site.env` changes and there is no new site key. Walter first,
+then Covenant, as always.
+
+What the two deploys add:
+
+| Where | What | Notes |
+|---|---|---|
+| Covenant, `80-harness` | `~ ^/api/v1/conversations/c_…/files$` (GET, HEAD, POST) | `client_max_body_size 2m` on this location only: an upload is a JSON body with the file's text |
+| | `~ ^/api/v1/conversations/c_…/artifacts$` (POST) | |
+| | `~ ^/api/v1/files/f_…$` (GET, HEAD, PATCH, DELETE); `~ ^/api/v1/files/f_…/content$` (GET, HEAD) | |
+| | `~ ^/api/v1/turns/t_…/trace$` (GET, HEAD) | |
+| | `= /api/v1/teams` (GET, HEAD); `~ ^/api/v1/teams/[a-z][a-z0-9-]{0,23}$` (PUT, DELETE) | |
+| | `= /api/v1/admin/routing` (GET, HEAD); `= /api/v1/admin/routing/hold` (POST) | |
+| | **no** location for `/metrics` or `/readyz` | they are for Walter's Prometheus, behind a token that is not the edge secret |
+| Walter, secrets | `/srv/monitoring/secrets/harness-metrics.token` (0400 65534:65534) and its copy `/srv/harness/secrets/app/metrics.token` (0440 root:10004) | generated once by the deploy, never printed |
+| Walter, harness | `METRICS_TOKEN_FILE=/run/secrets/metrics.token` in the app's environment; the image holds the version 2 code | the stack is rebuilt and recreated |
+| Walter, monitoring | the scrape job `harness` (`${BACKEND_WG_IP}:3500/metrics`, the token as `authorization.credentials_file`), the token mounted into Prometheus, the alert `HarnessTargetDown` | the monitoring stack is recreated |
+
+1. **Before.** If you created `/srv/harness/secrets/app/metrics.token` by hand (the app's README
+   describes that for a deployment without this wiring), delete it: the deploy makes it as a copy of
+   the token Prometheus holds, and it keeps a file that already exists.
+   The app migrates its database when it starts (`harness.db`, schema 1 to 2). A copy first costs
+   nothing (Walter has no `sqlite3` command, so through Python):
+
+   ```bash
+   sudo python3 -c 'import os, sqlite3, sys
+   os.umask(0o077); src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2])
+   src.backup(dst); dst.close()' /srv/harness/state/harness.db /root/harness-v1.db
+   ```
+2. **Walter.**
+
+   ```bash
+   sudo walter/deploy.sh --site-env ~/walter.env --dry-run --skip-packages
+   #   secrets[walter]: would create /srv/monitoring/secrets/harness-metrics.token (0400 65534:65534)
+   #   secrets[walter]: would copy /srv/monitoring/secrets/harness-metrics.token -> /srv/harness/secrets/app/metrics.token ...
+   #   new      /srv/monitoring/compose.yaml, /srv/monitoring/prometheus/prometheus.yml, .../rules/spark-alerts.yml
+   #   new      /srv/harness/compose.yaml and files under /srv/harness/build/web
+   sudo walter/deploy.sh --site-env ~/walter.env --skip-packages
+   #   monitoring      force-recreate
+   #   harness         rebuild: yes ... up -d --force-recreate --build
+   ```
+
+   A turn that is running when the app is recreated is cut and marked interrupted. From here the page
+   is version 2, and until step 3 its file, team, stored-map and routing features show the edge's 404
+   (chat, the live map and timeline, and teams from the model index work already).
+3. **Covenant.** The site file changes and nginx is reloaded; no certificate, secret or oauth2-proxy
+   step.
+
+   ```bash
+   sudo covenant/deploy.sh --env ~/covenant.env --dry-run      # read it: 80-harness changes, nothing else
+   sudo covenant/deploy.sh --env ~/covenant.env
+   ```
+4. **Verify** with the rows of [step 7](#7-verification-probes) that name `/metrics`, `/readyz`, the
+   scrape token, `up{job="harness"}`, the five `401` paths, the two body sizes, and the browser rows for
+   a file, a team, a stored turn's map and Admin → Routing.
+
+Decisions that are yours and that no deploy makes (the design's section 21, items 10 to 13):
+
+- **Slots of the local models.** `slots` of `coder` and `coder-fast` in `walter/harness/model-index.toml`
+  must be the parallel slots their servers really have. The shipped value is 1: the members of a team
+  on one model then run one after the other.
+- **The class of an upload.** Shipped as `external` (an ordinary file may go to the frontier model the
+  user picked). The admin setting `uploads.default_class = confidential` makes every upload local-only
+  unless the user says otherwise.
+- **Game mode.** Measure what a request for `coder-fast` gets while its GPU is switched off (the status
+  and the time to failure) and set `first_byte_s` in the model index from it; Admin → Routing → hold
+  `probe` before switching avoids even the first slow request.
+- **Local-only files and the trace store.** A `confidential` upload never goes to a frontier model, but
+  the gateway's trace store records the prompts of local calls too, and the traces group can read
+  them there.
+
+### The scrape token
+
+It opens `/metrics` and `/readyz` and nothing else: no user's data, no identity. To replace it:
+
+```bash
+sudo mv /srv/monitoring/secrets/harness-metrics.token /srv/monitoring/secrets/harness-metrics.token.old
+sudo rm /srv/harness/secrets/app/metrics.token
+sudo walter/deploy.sh --site-env ~/walter.env --skip-packages         # makes both again
+sudo docker compose -f /srv/monitoring/compose.yaml up -d --force-recreate prometheus
+#   the file is mounted by itself: until this, the running container still holds the old one
+sudo shred -u /srv/monitoring/secrets/harness-metrics.token.old
+```
+
+Run the first three without a pause: a Prometheus that restarts while the file is missing makes
+docker create a directory in its place (remove it, then deploy). The app reads its copy on every
+request and needs no restart. Check with `up{job="harness"}`; the alert `HarnessTargetDown` fires after
+five minutes of failed scrapes.
 
 ## Cut-over: the harness takes the chat name
 
@@ -285,7 +395,8 @@ cd /srv/harness && sudo docker compose down
 ```
 
 Then empty `SPARK_HARNESS_HOST` in every `site.env` and deploy both hosts: the firewall rule for 3500,
-the probe target and the backup step disappear; the deploys leave what exists alone and say so
+the probe target, the scrape job with its alert and token mount, and the backup step disappear; the
+deploys leave what exists alone and say so
 (`harness: off, but /srv/harness/compose.yaml exists`, `harness is off but sites-enabled/80-harness is
 still linked`). Nothing else on either host was changed by this component, so there is nothing else to
 undo: the gateway's keys, budget and configuration are as they were.
@@ -295,6 +406,7 @@ Full removal:
 ```bash
 # Walter (conversations are deleted; copy /srv/harness/state first if you want them)
 cd /srv/harness && sudo docker compose down -v --rmi local && cd / && sudo rm -rf /srv/harness
+sudo rm -f /srv/monitoring/secrets/harness-metrics.token
 # Covenant
 sudo rm -f /etc/nginx/sites-available/80-harness /etc/nginx/sites-available/80-harness-acme
 sudo rm -rf /etc/oauth2-proxy-harness /etc/nginx-secrets /etc/systemd/system/oauth2-proxy-harness.service
@@ -309,6 +421,9 @@ and in Pocket-ID the client `harness` and the two groups.
 - **The app or the MCP servers**: a commit that changes `walter/harness/web` or `walter/harness/mcp`;
   `walter/deploy.sh` rebuilds and recreates the stack. A turn that is running then is cut and marked
   interrupted at the next start.
+- **A new route in the app** needs its location in `covenant/nginx/sites-available/80-harness.tmpl` in
+  the same commit (`covenant/tests/test_harness_site.py` fails otherwise) and a deploy of Covenant after
+  Walter's. `/metrics` and `/readyz` never get one.
 - **SearXNG**: the image is pinned by tag and digest in `walter/harness/compose.yaml.tmpl`. Its engines
   break when a search site changes, and it has dated builds only: when the admin page's search test
   starts to fail, pull the newest dated tag on a workstation, take the digest from

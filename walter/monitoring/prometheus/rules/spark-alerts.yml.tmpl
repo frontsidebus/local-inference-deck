@@ -63,6 +63,14 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: "LiteLLM /metrics (${BACKEND_WG_IP}:4000) is not scrapeable"
+      # @@if SPARK_HARNESS_HOST@@
+      - alert: HarnessTargetDown
+        expr: up{job="harness"} == 0 or absent(up{job="harness"})
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "web harness /metrics (${BACKEND_WG_IP}:3500) is not scrapeable (app down, or its scrape token differs from Prometheus's copy)"
+      # @@endif@@
       - alert: LlamaServerTargetDown
         expr: up{job="llama-server"} == 0
         for: 2m

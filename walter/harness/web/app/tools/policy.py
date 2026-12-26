@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..contracts import EXTERNAL, HOSTILE, PRIVATE, limit, norm_url
+from ..contracts import CONFIDENTIAL, EXTERNAL, HOSTILE, PRIVATE, SENSITIVE_CLASSES, limit, norm_url
 from .builtin import WEB_FETCH
 
 ASK_EXFILTRATION = "this conversation holds private data; these arguments would leave the system"
 ASK_EGRESS = "the model wants to open a URL that neither you nor a search result gave it"
 ASK_POLICY = "this tool needs approval for every call"
-SENSITIVE = (PRIVATE, HOSTILE)
+# rules 4 and 5: the classes after which nothing may leave the system unseen (v2: `confidential` too)
+SENSITIVE = SENSITIVE_CLASSES
 
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
          "needs_approval", "none")  # fmt: skip
@@ -43,6 +44,8 @@ def _static_denial(ctx: dict, spec: dict, privacy: dict) -> tuple[str, str] | No
     if cls == PRIVATE and not ctx.get("is_admin") and privacy.get("private_tools") != "everyone":
         return "admin_only", "admin_only"
     if ctx.get("frontier_bound"):
+        if cls == CONFIDENTIAL:  # no setting opens it (D22)
+            return "frontier_confidential", "frontier"
         if cls == PRIVATE and not privacy.get("private_to_frontier"):
             return "frontier_private", "frontier"
         if cls == HOSTILE and not privacy.get("hostile_to_frontier"):
@@ -116,8 +119,13 @@ def withhold_reason(ctx: dict, spec: dict, privacy: dict) -> str | None:
 
 
 def frontier_block(taint, privacy: dict) -> str | None:
-    """The first class in the taint that may not go to a frontier model, or None."""
+    """The first class in the taint that may not go to a frontier model, or None.
+
+    `confidential` is answered first and whatever the settings say: nothing in `privacy` is read for it.
+    """
     held = set(taint or ())
+    if CONFIDENTIAL in held:
+        return CONFIDENTIAL
     if PRIVATE in held and not privacy.get("private_to_frontier"):
         return PRIVATE
     if HOSTILE in held and not privacy.get("hostile_to_frontier"):

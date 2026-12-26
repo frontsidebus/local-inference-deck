@@ -64,6 +64,21 @@ scrape_configs:
       - targets: ["${BACKEND_WG_IP}:4000"]
         labels: { instance: walter }
 
+  # @@if SPARK_HARNESS_HOST@@
+  # The web harness's own /metrics (walter/harness; opt-in): turns, runs, model calls, breaker and queue state,
+  # tools, files. Behind a bearer token of its own, which is not the edge secret; the route is not proxied by
+  # the edge. Every label value is from a closed set (no user, id or text), because every user's model can
+  # read what Prometheus holds through the harness's telemetry tools.
+  - job_name: harness
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/harness-metrics.token
+    static_configs:
+      - targets: ["${BACKEND_WG_IP}:3500"]
+        labels: { instance: walter }
+
+  # @@endif@@
   # Host (hypervisor) gaming-exporter: GPU mode (AI/split/host, switch phase) + gaming VM/guest GPU + GPU1 on the host in host mode (hv_*).
   # Fixed port 9188, reachable only from Walter (host nft table gaming_exporter_guard). Down when the
   # exporter isn't installed on the host, which is fine. 5 s so the telemetry app sees mode switches quickly.

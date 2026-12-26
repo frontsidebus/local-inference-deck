@@ -41,6 +41,10 @@ grafana/build_spark_traces.py        trace store only (SPARK_TRACES_HOST): gener
 grafana-admin-password               root 600 (canonical)
 secrets/  (root 700)                 container copies: grafana-admin-password (uid 472, 0400),
                                      llama-swap-api-key (uid 65534, 0400)
+<!-- @@if SPARK_HARNESS_HOST@@ -->
+                                     harness-metrics.token (uid 65534, 0400): the scrape token of the web
+                                     harness's /metrics; the app holds a copy of it
+<!-- @@endif@@ -->
 ```
 
 Named volumes: `monitoring_prometheus-data` (30 d retention), `monitoring_grafana-data`, `monitoring_llamaswap-sd`.
@@ -64,6 +68,9 @@ Named volumes: `monitoring_prometheus-data` (30 d retention), `monitoring_grafan
 | llama-swap | ${BACKEND_WG_IP}:8080/metrics | Bearer key from `secrets/llama-swap-api-key`. v260 exports host CPU/mem/net/load and per-GPU util/VRAM/temp/power/fan (`llamaswap_*`) |
 | llama-server | 127.0.0.1:<port> of each **ready** model | file_sd written by `llamaswap-sd`, label `model`. Exports `llamacpp:*` (tokens, tokens/s, requests processing/deferred, decode calls) |
 | litellm | ${BACKEND_WG_IP}:4000/metrics/ | unauthenticated (`require_auth_for_metrics_endpoint: false` + `callbacks: [..., "prometheus"]` in litellm.yaml); reachable only from the backend and the edge, and the edge nginx does not expose it |
+<!-- @@if SPARK_HARNESS_HOST@@ -->
+| harness | ${BACKEND_WG_IP}:3500/metrics | the web harness (`harness_*`: turns, runs, model calls, breaker and queue state, tools, files). Bearer token from `secrets/harness-metrics.token`, a value of its own and not the edge secret; the edge has no location for the route. Every label value is from a closed set (no user, id or text): every user's model can read these series through the harness's telemetry tools. Alert `HarnessTargetDown` |
+<!-- @@endif@@ -->
 | hypervisor | ${HYPERVISOR_BRIDGE_IP}:9188/metrics, every 5 s | host `gaming-exporter` (`hv_*`: GPU mode (AI/game/host) and switch phase, gaming VM, guest GPU, GPU1 on the host in host mode). Only Walter may reach it (host nft table `gaming_exporter_guard`). Down when the exporter isn't installed on the host, which is fine; deliberately no alert |
 | blackbox-http / -401 | chat/id health (public, 2xx), api /v1/models (public, must be 401), LiteLLM/Open WebUI/Pocket-ID/llama-swap health (internal) | TLS expiry from `probe_ssl_earliest_cert_expiry` |
 
@@ -95,6 +102,12 @@ read-only in the UI, so edit the files instead.
 **Key rotation:**
 - llama-swap key changed: `sudo install -m 400 -o 65534 -g 65534 /etc/llama-swap/api-key secrets/llama-swap-api-key`.
   Prometheus re-reads it on every scrape, and the sidecar re-reads it on every poll.
+<!-- @@if SPARK_HARNESS_HOST@@ -->
+- web harness scrape token: move `secrets/harness-metrics.token` aside, delete
+  `/srv/harness/secrets/app/metrics.token`, run `walter/deploy.sh` (it makes both again), then
+  `docker compose up -d --force-recreate prometheus`: the file is mounted by itself, so the running container
+  still holds the old one. The app reads its copy on every request.
+<!-- @@endif@@ -->
 - Grafana admin password: the `__FILE` env only applies when the DB is first created. To change it later:
   `sudo cat grafana-admin-password | sudo docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin`, then
   re-copy it into `secrets/` (uid 472, 0400).

@@ -13,7 +13,7 @@ SEARCH_QUERY_MAX = 400
 FETCH_URL_MAX = 2000
 FETCH_CHARS_MIN, FETCH_CHARS_MAX = 500, 20_000
 
-RESERVED_SLUGS = ("web", "harness", "traces", "telemetry")
+RESERVED_SLUGS = ("web", "harness", "traces", "telemetry", "files")  # v2: `files` (11.1)
 EXTERNAL_PREFIX = "ext-"
 SELECTOR_WEB, SELECTOR_ONBOARDED, SELECTOR_EXTERNAL = "web", "mcp:onboarded", "mcp:external"
 

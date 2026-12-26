@@ -1,8 +1,9 @@
 """A turn's life with an injected engine that replays the golden transcripts: start, limits, the event
-stream, stop, approvals."""
+stream, stop, approvals, and a conversation that is deleted while its turn starts (6.2)."""
 
 import asyncio
 import json
+import sqlite3
 import threading
 
 from web_harness import contracts
@@ -23,7 +24,7 @@ def test_post_turn_answers_202_and_the_stream_url(h):
     h.wait_done(tid)
     turn = h.get(f"/api/v1/turns/{tid}").json()
     assert set(turn) == {"id", "conversation_id", "status", "reason", "usage", "cost_usd", "cost_known", "fallback",
-                         "started", "ended"}  # fmt: skip
+                         "started", "ended", "trace_id"}  # fmt: skip
     assert turn["status"] == "completed" and turn["conversation_id"] == cid and turn["cost_usd"] == 0.04512
 
 
@@ -58,7 +59,9 @@ def test_the_request_the_engine_gets(h):
         "text": "second question", "taint": ["external", "internal"],
         "options": {"web": False, "servers": ["docs"]},
         "cost_ceiling_usd": 1.0,
+        "trace_id": request["trace_id"], "swarm": None, "teams": [], "attachments": [], "files": [],
     }  # fmt: skip
+    assert contracts.TRACE_ID_RE.match(request["trace_id"])
     assert h.engine.checked[-1] == request  # check_turn saw the same request before the turn started
 
 
@@ -308,7 +311,11 @@ def test_sse_framing_and_content(h, sse):
     for e in events:
         assert e["turn_id"] == tid and isinstance(e["ts"], float)
         contracts.check_event(e)
-        assert set(e) == {"seq", "ts", "turn_id", "type", *contracts.EVENT_KEYS[e["type"]]}  # nothing else on the wire
+        # nothing else on the wire: the type's keys, and of the optional keys of version 2 (8.3) only the
+        # trace id the core made for this turn
+        contracts.check_event_strict(e)
+        extra = set(e) - {"seq", "ts", "turn_id", "type", *contracts.EVENT_KEYS[e["type"]]}
+        assert extra == ({"trace_id"} if e["type"] == "turn.started" else set()) and "private" not in e
     user = next(e for e in events if e["type"] == "message.completed")
     assert user["role"] == "user" and user["text"] == "What about retention?"
 
@@ -639,3 +646,141 @@ def test_an_engine_that_returns_early_or_emits_rubbish(h):
     events = h.wait_done(tid)
     assert [e["type"] for e in events] == ["turn.started", "turn.completed"] and events[-1]["status"] == "failed"
     assert h.get(f"/api/v1/turns/{tid}").json()["status"] == "failed"
+
+
+SWARM = {"team": "review-panel"}
+
+
+# --- a conversation deleted while its turn starts (6.2) ---------------------------------------------------
+def test_a_conversation_deleted_while_its_turn_starts_runs_no_turn(h):
+    """The awaits of a start stand between the look at the conversation and the turn's row. A DELETE that
+    lands there waits for the start, then stops the turn it finds: nothing of the turn outlives the
+    conversation, and no turn runs in a deleted one."""
+    cid = h.conversation()
+    files = h.fake_files()
+    manifest = files.manifest
+    core = h.core
+
+    async def scenario():
+        inside, go = asyncio.Event(), asyncio.Event()
+
+        async def slow_manifest(user_id, conversation_id):
+            inside.set()
+            await go.wait()
+            return await manifest(user_id, conversation_id)
+
+        files.manifest = slow_manifest
+        start = asyncio.ensure_future(h.asgi("POST", f"/api/v1/conversations/{cid}/turns",
+                                             {"text": "review", "client_id": "race-1", "swarm": SWARM}))  # fmt: skip
+        await asyncio.wait_for(inside.wait(), 5)  # the start holds the lock and has read the conversation
+        delete = asyncio.ensure_future(h.asgi("DELETE", f"/api/v1/conversations/{cid}"))
+        await asyncio.sleep(0.05)
+        waited = not delete.done()  # no active turn yet, and still it does not delete under the start
+        go.set()
+        (status, body), (deleted, _) = await start, await delete
+        assert waited
+        if status == 202:
+            await h.ended(body["turn_id"])
+        return status, deleted
+
+    status, deleted = h.on_loop(scenario)
+    assert deleted == 204 and status == 202
+    assert h.get(f"/api/v1/conversations/{cid}").status_code == 404
+    (turn,) = core.store.rows("SELECT id, status FROM turns WHERE conversation_id = ?", (cid,))
+    assert turn["status"] == "cancelled"  # stopped by the delete, as a turn that was already running is
+    assert core.turns.active_turn(cid) is None
+    # after the delete nothing of the turn is written any more
+    last = core.store.rows("SELECT MAX(ended) AS ended FROM runs WHERE turn_id = ?", (turn["id"],))[0]["ended"]
+    deleted_at = core.store.rows("SELECT deleted FROM conversations WHERE id = ?", (cid,))[0]["deleted"]
+    assert deleted_at is not None and (last is None or last <= deleted_at)
+
+
+def test_a_turn_cannot_start_in_a_conversation_that_was_deleted_first(h):
+    cid = h.conversation()
+    core = h.core
+
+    async def scenario():
+        async with core.turns.start_lock:  # something else is starting: both requests queue behind it
+            delete = asyncio.ensure_future(h.asgi("DELETE", f"/api/v1/conversations/{cid}"))
+            await asyncio.sleep(0.02)
+            start = asyncio.ensure_future(h.asgi("POST", f"/api/v1/conversations/{cid}/turns",
+                                                 {"text": "review", "client_id": "race-2"}))  # fmt: skip
+            await asyncio.sleep(0.02)
+            assert not delete.done() and not start.done()
+        return (await delete)[0], (await start)[0]
+
+    assert h.on_loop(scenario) == (204, 404)
+    assert core.store.rows("SELECT 1 FROM turns") == []
+
+
+def test_delete_still_stops_a_running_turn_and_answers_once_it_ended(h):
+    cid = h.conversation()
+    h.engine.hold_at = "tool.completed"
+    h.engine.gate.clear()
+    tid = h.start(cid, "to be deleted").json()["turn_id"]
+    h.wait_event(tid, "approval.requested")
+    assert h.request("DELETE", f"/api/v1/conversations/{cid}").status_code == 204
+    assert not h.core.turns.is_running(tid)
+    assert h.core.store.rows("SELECT status FROM turns WHERE id = ?", (tid,))[0]["status"] == "cancelled"
+    # the lock is free again: the user's next turn elsewhere starts
+    h.engine.gate.set()
+    other = h.conversation()
+    assert h.run_turn(other)[1][-1]["status"] == "completed"
+
+
+# --- a store that refuses the end of a turn (6.2) ------------------------------------------------------------
+class FullDisk:
+    """An effect that refuses the given event types while `on`, as a full disk does."""
+
+    def __init__(self, store, *kinds):
+        self.on, self.refused = True, 0
+        for kind in kinds:
+            store.on_event(kind, self)
+
+    def __call__(self, db, event, **_ids) -> None:
+        if self.on:
+            self.refused += 1
+            raise sqlite3.OperationalError("database or disk is full")
+
+
+def test_a_turn_whose_end_the_store_refused_is_closed_when_it_works_again(h):
+    disk = FullDisk(h.core.store, "turn.completed")
+    h.core.turns.close_retry_s = 0.02
+    cid = h.conversation(mode="orchestrator")
+    tid = h.start(cid, "first").json()["turn_id"]
+    h.wait_for(lambda: h.get(f"/api/v1/turns/{tid}").json()["status"] == "failed")  # nobody asked for it
+    assert disk.refused >= 1 and not h.core.turns.is_running(tid) and not h.core.turns._unclosed
+    turn = h.get(f"/api/v1/turns/{tid}").json()
+    assert turn["reason"] == "internal error" and turn["ended"] is not None and turn["cost_known"] is False
+
+
+def test_an_unclosed_turn_is_closed_before_the_next_one_starts(h):
+    """Everything the core emits to close the turn is refused; the next turn finds it closed, and its
+    history alternates."""
+    disk = FullDisk(h.core.store, "tool.completed", "message.completed", "run.completed", "turn.completed")
+    disk.on = False
+    h.core.turns.close_retry_s = 3600.0  # the background does not come first
+    cid = h.conversation(mode="orchestrator")
+    h.engine.hold_at = "tool.completed"
+    h.engine.gate.clear()
+    tid = h.start(cid, "first").json()["turn_id"]
+    h.wait_event(tid, "tool.started")
+    disk.on = True
+    h.engine.gate.set()
+    h.wait_for(lambda: not h.core.turns.is_running(tid))
+    assert h.get(f"/api/v1/turns/{tid}").json()["status"] == "running"
+
+    # while the store refuses the closing itself, no turn starts after the open one
+    close, h.core.store.close_turn = h.core.store.close_turn, lambda *a: disk(None, None)
+    h.clock.advance(1)
+    assert h.start(cid, "too early").status_code == 500
+    h.core.store.close_turn = close
+    disk.on = False
+    h.run_turn(cid, "second")
+    first, second = h.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    assert (first["id"], first["status"], second["status"]) == (tid, "failed", "completed")
+    assert {run["status"] for run in first["runs"]} == {"failed"}
+    assert all(i["status"] != "running" for run in first["runs"] for i in run["items"] if i["kind"] == "tool")
+    assert first["cost_usd"] == 0.0232  # the one priced call it had made
+    assert [m["role"] for m in h.core.store.history(cid)] == ["user", "assistant"] * 2
+    assert h.engine.requests[-1]["history"][1]["content"] == contracts.closing_message("internal error")["content"]

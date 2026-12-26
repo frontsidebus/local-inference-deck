@@ -14,6 +14,8 @@ DEFAULTS = {
     "privacy.private_tools": "admins", "privacy.private_to_frontier": False, "privacy.hostile_to_frontier": False,
     "search.provider": "off", "search.searxng_url": "", "search.max_results": 5, "search.daily_calls": 200,
     "search.fetch_enabled": False, "search.fetch_max_chars": 20_000, "search.blocked_domains": [],
+    "limits.workers_parallel": 4, "limits.swarm_rounds": 2, "files.user_quota_mb": 50, "retention.journal_days": 30,
+    "swarm.allow_local_root": True, "files.enabled": True, "uploads.default_class": "external",
 }  # fmt: skip
 
 
@@ -31,9 +33,12 @@ def test_the_schema_is_the_table_of_section_13(h):
         "limits.turn_cost_usd": (0.01, 10.0),
         "limits.user_daily_cost_usd": (0.01, 100.0), "search.max_results": (1, 10), "search.daily_calls": (1, 10_000),
         "search.fetch_max_chars": (500, 20_000),
+        "limits.workers_parallel": (1, 8), "limits.swarm_rounds": (1, 4), "files.user_quota_mb": (10, 1_000),
+        "retention.journal_days": (1, 365),
     }  # fmt: skip
     assert body["schema"]["search.provider"]["enum"] == ["off", "searxng", "tavily"]
     assert body["schema"]["privacy.private_tools"]["enum"] == ["admins", "everyone"]
+    assert body["schema"]["uploads.default_class"]["enum"] == ["external", "confidential"]  # never a lower class
     for setting, name in contracts.SETTING_LIMITS.items():  # defaults and hard maxima come from contracts.LIMITS
         default, hard = contracts.LIMITS[name]
         assert body["schema"][setting]["default"] == default and body["schema"][setting]["max"] == hard
@@ -65,6 +70,8 @@ BAD = [
     ("search.blocked_domains", ["https://ads.example.com"]), ("search.blocked_domains", ["ads example.com"]),
     ("search.blocked_domains", [5]), ("search.blocked_domains", [f"h{i}.example.com" for i in range(201)]),
     ("no.such.key", 1), ("limits.turn_wall_s", 10),
+    ("limits.steps", 10**400), ("limits.steps", -(10**400)),  # a JSON integer has no bound; a float has one
+    ("limits.turn_cost_usd", 10**400), ("limits.user_daily_cost_usd", -(10**400)),
 ]  # fmt: skip
 
 

@@ -148,3 +148,24 @@ def test_chunks_without_choices_or_with_odd_values_are_harmless(assemble):
                                  delta({"content": None, "reasoning_content": "", "tool_calls": None,
                                         "thinking_blocks": [None, "x"], "provider_specific_fields": None})])  # fmt: skip
     assert deltas == [] and asm.raw() == {"role": "assistant", "content": None} and asm.usage is None
+
+
+def test_started_says_whether_anything_of_an_answer_arrived():
+    """Failover (9.10) moves a call only while nothing of its answer was received."""
+    from web_harness.engine.assemble import Assembler
+
+    def chunk(delta, **more):
+        return {"choices": [{"index": 0, "delta": delta, **more}]}
+
+    asm = Assembler()
+    assert asm.started is False
+    asm.feed({"id": "x", "model": "coder", "choices": []})  # a chunk that carries nothing
+    asm.feed(chunk({"role": "assistant", "content": ""}))
+    asm.feed({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 0}})
+    assert asm.started is False
+    asm.feed(chunk({"content": "H"}))
+    assert asm.started is True
+    for delta in ({"reasoning_content": "Hm."}, {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "t", "arguments": ""}}]}):
+        asm = Assembler()
+        asm.feed(chunk(delta))
+        assert asm.started is True

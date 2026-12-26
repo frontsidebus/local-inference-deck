@@ -44,7 +44,10 @@ def test_the_request_the_gateway_gets(kit):
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}]  # fmt: skip
     agent = call["headers"]["user-agent"]
     run_id = h.one("run.started")["run_id"]
-    assert agent == f"spark-web-harness/{h.contracts.VERSION} (turn=t_00000000000000aa; run={run_id}; role=root)"
+    # v2: the step and the attempt as well; the trace id only when the request has one (9.1)
+    assert agent == (f"spark-web-harness/{h.contracts.VERSION} (turn=t_00000000000000aa; run={run_id}; role=root; "
+                     "step=1; attempt=1)")  # fmt: skip
+    assert "traceparent" not in call["headers"]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     date = time.strftime("%Y-%m-%d", time.gmtime(kit.T0))
     assert body["messages"][1]["content"] == f"[context: date {date}]\n\nHello"
@@ -153,7 +156,9 @@ def test_one_tool_call_with_fragmented_arguments(kit):
     assert done == {"type": "tool.completed", "run_id": started["run_id"], "tool_call_id": started["tool_call_id"],
                     "status": "ok", "preview": '{"status":"ok"}', "result_chars": 15, "truncated": False,
                     "data_class": "internal", "duration_ms": 96, "error": None, "child_run_id": None,
+                    "timing": {"queue_ms": 0, "approval_ms": 0, "exec_ms": 96}, "artifact": None,
                     "private": {"result": '{"status":"ok"}'}}  # fmt: skip
+    assert (started["rule"], started["step"]) == ("none", 1)
     first = h.of("message.completed")[1]
     assert first["tool_calls"] == [{"id": "call_1", "name": "telemetry__snapshot"}] and first["replay"] is False
     assert h.one("taint.changed")["taint"] == ["internal"] and h.result["taint"] == ["internal"]
@@ -413,7 +418,9 @@ def test_the_single_reference_scenario_has_the_shape_of_the_golden_transcript(ki
         skip = {"run_id", "message_id", "tool_call_id", "approval_id", "duration_ms", "expires"}
         return {k: v for k, v in event.items() if k not in skip}
 
-    # not only the shape: with the same inputs the engine writes the transcript's own payloads
+    # not only the shape: with the same inputs the engine writes the transcript's own payloads. The
+    # transcript is a version 1 stream; what version 2 adds to its events are optional keys (8.3).
     deltas = h.contracts.DELTA_TYPES
-    assert [comparable(e) for e in events if e["type"] not in deltas] == \
+    assert [comparable(kit.v1(e, h.contracts)) for e in events if e["type"] not in deltas] == \
         [comparable(e) for e in golden if e["type"] not in deltas]
+    assert any(set(e) - set(kit.v1(e, h.contracts)) for e in events)  # and it does add them

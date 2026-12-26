@@ -1,5 +1,5 @@
 /* A safe Markdown subset to DOM nodes: paragraphs, headings, lists, quotes, rules, code spans and fences,
-   emphasis and links. No images, no raw markup, no tables.
+   emphasis and links. No images (`![alt](address)` is shown as it was written), no raw markup, no tables.
 
    The module builds nodes only through the element factory it is given, h(tag, attrs, ...kids), where a
    kid is a string (text) or a node. It never reads the document, so it runs anywhere.
@@ -70,6 +70,18 @@ function inline(h, text, opts, depth = 0, dead = {}) {
       }
       dead[fence] = true;
       buf += fence; i += run; continue;
+    }
+
+    // image syntax stays text, whole: no picture is ever loaded, and its address is not made a link either
+    if (c === "!" && text[i + 1] === "[" && !dead["]("]) {
+      const close = text.indexOf("](", i + 2);
+      const end = close < 0 ? -1 : text.indexOf(")", close + 2);
+      const label = close < 0 ? "" : text.slice(i + 2, close);
+      if (end >= 0 && !label.includes("[") && !label.includes("\n")) {
+        buf += text.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
     }
 
     if (c === "[" && !dead["]("]) {
