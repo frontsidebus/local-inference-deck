@@ -20,8 +20,14 @@ HOST = "harness.example.com"
 APP = REPO / "walter/harness/web/app"
 EDGE_AUTH = "/etc/nginx-secrets/harness-edge-auth.conf"
 IDS = {"cid": "c_0123456789abcdef", "tid": "t_0123456789abcdef", "aid": "a_0123456789abcdef",
-       "kid": "k_0123456789abcdef", "slug": "sectel-2", "tool": "search_calls", "path:path": "js/app.js"}
+       "kid": "k_0123456789abcdef", "slug": "sectel-2", "tool": "search_calls", "path:path": "js/app.js",
+       "fid": "f_0123456789abcdef", "name": "review-2"}
 SSE = "^/api/v1/turns/t_[0-9a-f]{16}/events$"
+UPLOAD = "^/api/v1/conversations/c_[0-9a-f]{16}/files$"
+# Routes of the app that the edge must never serve: the backend's healthcheck, the development login, and the
+# two scrape routes, which have a bearer token of their own instead of the edge secret (ARCHITECTURE.md 7.8).
+NOT_PROXIED = ("/healthz", "/dev/login", "/metrics", "/readyz")
+N_LOCATIONS = 23                  # proxied locations: 14 of version 1, 9 of version 2 (ARCHITECTURE.md 15.2)
 
 
 @pytest.fixture(scope="module")
@@ -48,9 +54,11 @@ def verdict(site, method, path):
 def app_routes():
     """(path, method) of every route the app declares, production and development."""
     out = []
-    for name, prefix in (("api.py", ""), ("api_admin.py", "/api/v1/admin")):
+    for name, prefix in (("api.py", ""), ("api_admin.py", "/api/v1/admin"), ("api_files.py", ""),
+                         ("api_observe.py", "")):
         text = (APP / name).read_text()
-        for m in re.finditer(r'\b[Rr]oute\("(/[^"]*)",\s*\w+,\s*(?:methods=)?\["(\w+)"\]', text):
+        # the handler is a name or one call (`handler(core, trace)`)
+        for m in re.finditer(r'\b[Rr]oute\("(/[^"]*)",\s*(?:\w+\([^()]*\)|\w+),\s*(?:methods=)?\["(\w+)"\]', text):
             out.append((prefix + m.group(1), m.group(2)))
     return out
 
@@ -63,7 +71,7 @@ def test_renders_only_its_own_variables_and_proxies_only_the_app(site):
     assert "${" not in site and "@@" not in site
     assert site.count(f"server_name {HOST};") == 2
     wg, port = example_value("BACKEND_WG_IP"), example_value("HARNESS_PORT")
-    assert port == "3500" and site.count(f"proxy_pass http://{wg}:{port}$uri$is_args$args;") == 14
+    assert port == "3500" and site.count(f"proxy_pass http://{wg}:{port}$uri$is_args$args;") == N_LOCATIONS
     assert not re.search(r"proxy_pass http://(?!127\.0\.0\.1:4183|" + re.escape(f"{wg}:{port}") + r")", site)
     # the app's side services are loopback on Walter: the edge has no route to them
     for port in ("3510", "3511", "3520", "4000", "3400", "7280"):
@@ -75,7 +83,7 @@ def test_renders_only_its_own_variables_and_proxies_only_the_app(site):
 
 def test_every_backend_location_needs_a_session_names_its_methods_and_carries_the_secret(site):
     locs = backend(site)
-    assert len(locs) == 14
+    assert len(locs) == N_LOCATIONS
     for mod, pat, body in locs:
         assert "auth_request /oauth2/auth;" in body, pat
         assert allowed_methods(body), pat
@@ -101,7 +109,7 @@ def test_identity_reaches_the_app_only_from_auth_request(site):
     assert "auth_request_set $auth_user  $upstream_http_x_auth_request_user;" in tls
     assert "auth_request_set $auth_email $upstream_http_x_auth_request_email;" in tls
     assert "auth_request_set $auth_groups $upstream_http_x_auth_request_groups;" in tls
-    assert len(re.findall(r"\$auth_(user|email|groups)\b", tls)) == 3 + 3 * 14
+    assert len(re.findall(r"\$auth_(user|email|groups)\b", tls)) == 3 + 3 * N_LOCATIONS
     for mod, pat, body in backend(site):
         set_ = dict(re.findall(r"proxy_set_header\s+([\w-]+)\s+(\S+);", body))
         assert set_["X-Forwarded-User"] == "$auth_user" and set_["X-Forwarded-Email"] == "$auth_email", pat
@@ -119,18 +127,23 @@ def test_identity_reaches_the_app_only_from_auth_request(site):
 
 
 def test_the_site_serves_exactly_the_routes_the_app_has(site):
-    """Every production route of the app (walter/harness/web/app/api.py, api_admin.py) passes the edge with the
-    methods it takes and with no other. /healthz is the backend's healthcheck and /dev/login exists only in
-    development mode: neither is reachable."""
+    """Every production route of the app (walter/harness/web/app/api.py, api_admin.py, api_files.py,
+    api_observe.py) passes the edge with the methods it takes and with no other. /healthz is the backend's
+    healthcheck, /dev/login exists only in development mode, /metrics and /readyz are for the backend's own
+    Prometheus: none of the four is reachable."""
     routes = app_routes()
-    assert len(routes) == 29 and ("/healthz", "GET") in routes and ("/dev/login", "GET") in routes
+    assert len(routes) == 44 and all((path, "GET") in routes for path in NOT_PROXIED)
+    # every declaration was read (one this parser cannot see would go unchecked), and no other module has routes
+    calls = {p.name: len(re.findall(r'\b[Rr]oute\(\s*"/[^"]*",', p.read_text())) for p in APP.rglob("*.py")}
+    assert {n for n, c in calls.items() if c} == {"api.py", "api_admin.py", "api_files.py", "api_observe.py"}
+    assert sum(calls.values()) == len(routes)
     by_path = {}
     for path, method in routes:
         by_path.setdefault(path, set()).add(method)
     for path, methods in by_path.items():
         url = concrete(path)
-        if path in ("/healthz", "/dev/login"):
-            for m in ("GET", "HEAD", "POST"):
+        if path in NOT_PROXIED:
+            for m in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
                 assert verdict(site, m, url) == 404, (m, path)
             continue
         want = methods | ({"HEAD"} if "GET" in methods else set())
@@ -144,6 +157,19 @@ def test_the_site_serves_exactly_the_routes_the_app_has(site):
 
 @pytest.mark.parametrize("path", [
     "/healthz", "/dev/login", "/dev", "/index.html", "/favicon.ico", "/metrics", "/api", "/api/", "/api/v1",
+    "/readyz", "/metrics/", "/readyz/", "/metrics/x", "/api/v1/metrics", "/api/v1/readyz", "/Metrics",
+    "/api/v1/conversations/c_0123456789abcdef/files/", "/api/v1/conversations/c_0123456789abcdef/files/x",
+    "/api/v1/conversations/c_0123456789abcdef/file", "/api/v1/conversations/f_0123456789abcdef/files",
+    "/api/v1/conversations/c_0123456789abcdef/artifacts/", "/api/v1/conversations/c_0123456789abcdef/artifact",
+    "/api/v1/files", "/api/v1/files/", "/api/v1/files/f_0123456789abcde", "/api/v1/files/f_0123456789abcdef0",
+    "/api/v1/files/F_0123456789ABCDEF", "/api/v1/files/c_0123456789abcdef", "/api/v1/files/f_0123456789abcdef/",
+    "/api/v1/files/f_0123456789abcdef/content/", "/api/v1/files/f_0123456789abcdef/raw",
+    "/api/v1/files/f_0123456789abcdef/content/1", "/api/v1/files/../admin/routing/x",
+    "/api/v1/turns/t_0123456789abcdef/trace/", "/api/v1/turns/t_0123456789abcdef/traces",
+    "/api/v1/turns/c_0123456789abcdef/trace", "/api/v1/teams/", "/api/v1/teams/Review", "/api/v1/teams/2review",
+    "/api/v1/teams/-review", "/api/v1/teams/my.review", "/api/v1/teams/a/b", "/api/v1/teams/a b",
+    "/api/v1/teams/" + "a" * 25, "/api/v1/teams/review/", "/api/v1/admin/routing/", "/api/v1/admin/routing/hold/",
+    "/api/v1/admin/routing/coder", "/api/v1/admin/routing/hold/coder", "/api/v1/routing",
     "/api/v1/", "/api/v2/me", "/api/v1/me/", "/api/v1/me.json", "/api/v1/admin", "/api/v1/admin/",
     "/api/v1/admin/settings/", "/api/v1/admin/audit/x", "/api/v1/admin/search", "/api/v1/admin/search/secret/x",
     "/api/v1/conversations/", "/api/v1/conversations/c_0123456789abcde", "/api/v1/conversations/c_0123456789abcdef0",
@@ -167,7 +193,9 @@ def test_a_path_the_app_does_not_have_is_not_proxied(site, method, path):
 
 @pytest.mark.parametrize("path", ["/api/v1/me\n", "/api/v1/me\r\n", "/api/v1/me\x00", "/static/a\nb", "/\n",
                                   "/api/v1/conversations\n", "/api/v1/admin/mcp/servers/sectel/tools/x\n",
-                                  "/api/v1/turns/t_0123456789abcdef/events\n", "/api/v1/me\x7f", "/static/\t"])
+                                  "/api/v1/turns/t_0123456789abcdef/events\n", "/api/v1/me\x7f", "/static/\t",
+                                  "/api/v1/conversations/c_0123456789abcdef/files\n", "/api/v1/teams/review\n",
+                                  "/api/v1/files/f_0123456789abcdef/content\n", "/api/v1/admin/routing/hold\n"])
 def test_a_control_character_in_the_path_is_refused_before_any_location(site, path):
     """`$` in a location regex also matches before a final newline, and a prefix location matches anything: without
     the server-level check a path ending in %0A would reach the app's request line through $uri."""
@@ -258,6 +286,71 @@ def test_bodies_are_small_and_turns_are_rate_limited(site):
         assert site.count(f"zone={zone}:1m") == 1
     others = "".join(p.read_text() for p in (COV / "nginx").rglob("*.tmpl") if "harness" not in p.name)
     assert "harness" not in others and "4183" not in others
+
+
+def test_only_the_upload_location_takes_a_larger_body_and_it_is_the_apps_own_limit(site):
+    """An upload is a JSON body with the file's text (ARCHITECTURE.md 7.7): that one location takes the app's
+    UPLOAD_BODY_BYTES, and every other location keeps the server's 64k."""
+    contracts = (APP / "contracts.py").read_text()
+    limit = int(re.search(r'"UPLOAD_BODY_BYTES": \(([\d_]+), None\),', contracts).group(1))
+    assert limit == 2 * 1024 * 1024                                         # nginx reads `2m` as 2 * 1024 * 1024
+    by = {pat: body for mod, pat, body in locations(site)}
+    upload = by[UPLOAD]
+    assert re.findall(r"client_max_body_size (\S+);", upload) == ["2m"]
+    assert allowed_methods(upload) == {"GET", "HEAD", "POST"}
+    assert "limit_req zone=harness_req burst=60 nodelay;" in upload        # the per-user upload limit is the app's
+    assert re.findall(r"^\s*client_max_body_size (\S+);", site, re.M) == ["64k", "2m"]
+    for pat, body in by.items():
+        if pat != UPLOAD:
+            assert "client_max_body_size" not in body, pat
+    # saving an answer names a message and holds no text: it keeps the small limit
+    assert "^/api/v1/conversations/c_[0-9a-f]{16}/artifacts$" in by
+
+
+def test_the_scrape_routes_have_no_location(site):
+    """/metrics and /readyz are behind a bearer token of their own, not the edge secret, and are scraped on the
+    backend. A location for either would put them behind the gate with the edge secret attached, and every
+    signed-in user could then try tokens against them: the site must not name them at all."""
+    code = re.sub(r"#.*", "", site)
+    assert "metrics" not in code and "readyz" not in code and "healthz" not in code
+    for path in ("/metrics", "/readyz"):
+        assert ts.select(locations(site), path)[0] == "/"                   # the catch-all, which is 404
+        for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+            assert verdict(site, method, path) == 404, (method, path)
+    # the app does have them, without the edge's checks: that is why the edge must not
+    observe = (APP / "api_observe.py").read_text()
+    assert 'Route("/metrics", metrics, methods=["GET"])' in observe
+    assert 'Route("/readyz", readyz, methods=["GET"])' in observe
+    # no proxied location lets a client's Authorization through, so the scrape token cannot be tried through
+    # another path either
+    for mod, pat, body in backend(site):
+        assert 'proxy_set_header Authorization "";' in body, pat
+
+
+def test_version_2_routes_have_the_locations_and_methods_of_the_design(site):
+    """The table of ARCHITECTURE.md 15.2, row by row."""
+    want = {
+        ("~", "^/api/v1/conversations/c_[0-9a-f]{16}/files$"): {"GET", "HEAD", "POST"},
+        ("~", "^/api/v1/conversations/c_[0-9a-f]{16}/artifacts$"): {"POST"},
+        ("~", "^/api/v1/files/f_[0-9a-f]{16}$"): {"GET", "HEAD", "PATCH", "DELETE"},
+        ("~", "^/api/v1/files/f_[0-9a-f]{16}/content$"): {"GET", "HEAD"},
+        ("~", "^/api/v1/turns/t_[0-9a-f]{16}/trace$"): {"GET", "HEAD"},
+        ("=", "/api/v1/teams"): {"GET", "HEAD"},
+        ("~", "^/api/v1/teams/[a-z][a-z0-9-]{0,23}$"): {"PUT", "DELETE"},
+        ("=", "/api/v1/admin/routing"): {"GET", "HEAD"},
+        ("=", "/api/v1/admin/routing/hold"): {"POST"},
+    }
+    have = {(mod, pat): allowed_methods(body) for mod, pat, body in backend(site)}
+    for key, methods in want.items():
+        assert have.get(key) == methods, key
+    assert len(have) == N_LOCATIONS
+    # the patterns are the app's own: a team name and a file id as the app defines them
+    contracts = (APP / "contracts.py").read_text()
+    assert 'TEAM_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}\\Z")' in contracts  # \Z: the app also refuses a trailing newline
+    assert 'FILE_ID_RE = re.compile(r"^f_[0-9a-f]{16}$")' in contracts
+    # a download is never rewritten here: the app's own sandbox CSP and Content-Disposition reach the browser
+    content = dict((pat, body) for mod, pat, body in backend(site))["^/api/v1/files/f_[0-9a-f]{16}/content$"]
+    assert "proxy_hide_header" not in content and "Content-Disposition" not in content
 
 
 def test_port_80_is_acme_and_redirect_only(site):

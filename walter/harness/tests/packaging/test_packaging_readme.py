@@ -26,7 +26,7 @@ def test_packaging_readme_names_every_environment_variable_of_15_2(harness_dir, 
             "MCP_TRACES_TOKEN_FILE", "MCP_TELEMETRY_URL", "MCP_TELEMETRY_TOKEN_FILE", "EXTERNAL_MCP",
             "EGRESS_PRIVATE_ALLOW", "DEV_IDENTITY", "HARNESS_ENGINE", "DEV_DELAY_S", "CONSOLE_URL",
             "HARNESS_KEY_ALIAS", "TOKEN_FILE", "TELEMETRY_URL", "PROM_URL", "SEARXNG_URL", "GRANIAN_HOST",
-            "GRANIAN_PORT", "BIND_ADDRESS", "FORCE_OWNERSHIP", "SEARXNG_SECRET"} == names
+            "GRANIAN_PORT", "BIND_ADDRESS", "FORCE_OWNERSHIP", "SEARXNG_SECRET", "METRICS_TOKEN_FILE"} == names
     readme = _readme(harness_dir)
     documented = set(re.findall(r"`([A-Z][A-Z0-9_]{2,})`", readme))
     assert names <= documented, f"README.md does not name: {sorted(names - documented)}"
@@ -59,10 +59,38 @@ def test_packaging_readme_says_how_to_run_tests_and_demo_and_what_the_status_is(
         assert word in readme, word
 
 
+def test_packaging_readme_tells_a_user_how_to_work_with_teams_files_and_a_held_model(harness_dir):
+    def section(heading):
+        return _readme(harness_dir).split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+
+    for heading, needles in {
+        "Working with a team": ("`Custom`", "one message", "Save as team", "`my.<name>`", "`Edit`", "`Delete`", "`Items`",
+                                "quorum", "angle", "only in a saved", "fan-out", "one worker per item", "panel",
+                                "draft and critique", "pipeline"),
+        "Working with files": ("`Attach`", "From this conversation", "an ordinary file", "local models only",
+                               "written by an attacker", "`Download`", "`Download raw`", "`Save as file`", "**Files**"),
+        "Taking a model away, and bringing it back": ("`fallback`", "review-panel", "choose another model", "five minutes"),
+        "Reading what a turn did": ("cyan", "did not", "solid red"),
+    }.items():
+        block = section(heading)
+        for needle in needles:
+            assert needle in block, (heading, needle)
+
+
+def test_packaging_readme_says_which_tasks_have_no_model_but_coder(harness_dir):
+    """The README's table of what a hold of `coder` stops is the shipped index's."""
+    import tomllib
+
+    tasks = tomllib.loads((harness_dir / "model-index.toml").read_text(encoding="utf-8"))["tasks"]
+    row = next(l for l in _readme(harness_dir).splitlines() if l.startswith("| `coder` | the tasks "))
+    named = row.split("the tasks ", 1)[1].split(" name no other model", 1)[0]
+    assert set(re.findall(r"`([a-z]+)`", named)) == {t for t, spec in tasks.items() if spec["models"] == ["coder"]}
+
+
 def test_packaging_readme_lists_every_owner_item_of_section_21(harness_dir, section):
     spec_items = re.findall(r"^[0-9]+\. \*\*", section("21"), re.M)
     block = _readme(harness_dir).split("## Blocked on the owner", 1)[1]
-    assert len(re.findall(r"^[0-9]+\. \*\*", block, re.M)) == len(spec_items) == 8
+    assert len(re.findall(r"^[0-9]+\. \*\*", block, re.M)) == len(spec_items) == 13
 
 
 def test_packaging_readme_lists_every_gap_of_section_19(harness_dir, section):

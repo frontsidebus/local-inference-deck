@@ -209,14 +209,24 @@ def test_the_delay_is_between_events_and_a_stop_cuts_it_short():
 def test_catalogue_check_turn_and_model_index():
     engine = DevEngine(0)
     catalogue = asyncio.run(engine.catalogue())
-    assert set(catalogue) == {"models", "orchestrator", "tasks", "budget"}
+    assert set(catalogue) == {"models", "orchestrator", "tasks", "swarms", "budget"}
     assert [m["id"] for m in catalogue["models"]] == ["coder", "frontier/claude-fable-5-2"]
     for model in catalogue["models"]:
-        assert set(model) == {"id", "label", "route", "provider", "roles", "available", "reason", "price"}
-    golden = load_transcript("orchestrator")
-    task_types = [e["task_type"] for e in golden if e["type"] == "run.started" and e["role"] == "worker"]
-    assert [t["type"] for t in catalogue["tasks"]] == task_types
-    assert {t["type"]: t["model"] for t in catalogue["tasks"]} == {"logs": "coder", "research": "coder-fast"}
+        assert set(model) == {"id", "label", "route", "provider", "roles", "available", "reason", "price",
+                              "capabilities", "slots", "health"}  # fmt: skip
+        assert model["health"] == {"state": "up", "retry_in_s": None, "hold": None}
+    # the task types of its fixtures: the orchestrator transcript's workers, then the swarm transcript's members
+    task_types = []
+    for mode in ("orchestrator", "swarm"):
+        for e in load_transcript(mode):
+            if e["type"] == "run.started" and e["role"] == "worker" and e["task_type"] not in task_types:
+                task_types.append(e["task_type"])
+    assert [t["type"] for t in catalogue["tasks"]] == task_types == ["logs", "research", "review"]
+    assert {t["type"]: t["model"] for t in catalogue["tasks"]} == {"logs": "coder", "research": "coder-fast", "review": "coder"}
+    for task in catalogue["tasks"]:
+        assert set(task) == {"type", "model", "description", "models", "effective", "needs", "spread", "tools_group",
+                             "local_root_only"}  # fmt: skip
+        assert task["models"][0] == task["model"] and task["effective"] == "coder"
     assert set(catalogue["budget"]) == {"spend_usd", "soft_usd", "known"}
     assert engine.check_turn({"mode": "single", "model": "anything", "text": "x" * 10**6}) is None  # refuses nothing
     assert set(engine.model_index()) == {"index", "problems"}

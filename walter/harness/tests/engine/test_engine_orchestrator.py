@@ -81,6 +81,7 @@ def test_the_orchestrator_reference_scenario_has_the_shape_of_the_golden_transcr
         out = {}
         for e in stream:
             if e["type"] not in h.contracts.DELTA_TYPES:
+                e = kit.v1(e, h.contracts)  # the transcript is a version 1 stream: no optional key (8.3)
                 out.setdefault(alias.get(e.get("run_id"), "turn"), []).append({k: v for k, v in e.items() if k not in skip})
         return out
 
@@ -129,7 +130,7 @@ def test_what_the_orchestrator_and_a_worker_are_sent(kit):
     names = [t["function"]["name"] for t in body["tools"]]
     assert names == SELECTORS["mcp:telemetry"] + SELECTORS["mcp:traces"] and "delegate" not in names
     worker = h.one("run.started", role="worker")
-    assert worker_call["headers"]["user-agent"].endswith(f"run={worker['run_id']}; role=worker)")
+    assert worker_call["headers"]["user-agent"].endswith(f"run={worker['run_id']}; role=worker; step=1; attempt=1)")
     assert (worker["model"], worker["task_type"], worker["goal"]) == ("coder", "logs", "Check the alerts.")
     ctx = h.toolbox.list_ctx[0]
     assert ctx["selectors"] == ["mcp:telemetry", "mcp:traces", "mcp:external"] and ctx["interactive"] is False
@@ -181,21 +182,30 @@ def test_delegates_run_in_parallel_up_to_workers_parallel(kit):
         task = asyncio.ensure_future(h.turn(mode="orchestrator", model=kit.FABLE))
         for _ in range(200):
             await asyncio.sleep(0)
-        running = len(h.of("run.started", role="worker"))
+        started = len(h.of("run.started", role="worker"))
+        working = len([e for e in h.of("run.tools") if e["offered"] != ["delegate"]])
+        waiting = [(e["waiting_for"], e["model"], e["position"]) for e in h.of("run.waiting")]
         active = h.gateway.active
         gate.set()
         await asyncio.wait_for(task, 5)
         await h.engine.aclose()
-        return h, running, active
+        return h, started, working, waiting, active
 
-    h, running, active = asyncio.run(go(2))
+    h, started, working, waiting, active = asyncio.run(go(2))
     kit.well_formed(h.events, h.contracts)
-    assert (running, active) == (2, 2)  # the others wait
+    # v2 (9.5): every worker exists at once, with its model and its goal; the ones over the limit say what
+    # they wait for, and how many are served before them
+    assert (started, working, active) == (4, 2, 2)
+    assert waiting == [("worker_slot", "coder", 2), ("worker_slot", "coder", 3)]
     assert len(h.of("run.completed", status="completed")) == 5
     reports = [m["content"] for m in h.gateway.calls[-1]["body"]["messages"] if m["role"] == "tool"]
     assert [r.splitlines()[1] for r in reports] == [f"report {i}" for i in range(4)]  # in the order of the calls
-    _, running, active = asyncio.run(go(3))
-    assert (running, active) == (3, 3)
+    for worker in h.of("run.started", role="worker"):  # run.started, [run.waiting], run.tools: the order of 8.3
+        kinds = [e["type"] for e in h.events if e.get("run_id") == worker["run_id"]]
+        assert kinds[:2] in (["run.started", "run.tools"], ["run.started", "run.waiting"])
+        assert kinds[1] == "run.tools" or kinds[2] == "run.tools"
+    _, started, working, waiting, active = asyncio.run(go(3))
+    assert (started, working, active, len(waiting)) == (4, 3, 3, 1)
 
 
 def test_the_worker_model_comes_from_the_index_with_its_fallbacks(kit):
@@ -228,8 +238,8 @@ def test_worker_default_is_the_last_resort(kit, tmp_path):
     index = tmp_path / "model-index.toml"
     text = kit.INDEX_FILE.read_text(encoding="utf-8")
     index.write_text(text.replace('worker_default = "coder"', 'worker_default = "coder-fast"', 1)
-                     .replace('[tasks.review]\ndescription = "Review a text, plan or piece of code critically."\nmodel = "coder"',
-                              '[tasks.review]\ndescription = "Review."\nmodel = "frontier/gpt-6-luna"\nfallback = "coder"'),
+                     .replace('[tasks.review]\ndescription = "Review a text, plan or piece of code critically."\nmodels = ["coder"]',
+                              '[tasks.review]\ndescription = "Review."\nmodels = ["frontier/gpt-6-luna", "coder", "coder-fast"]'),
                      encoding="utf-8")  # fmt: skip
     script = by_goal(kit, [kit.say(calls=[delegate("d1", "review", "Review it.")]), kit.say("Done.")],
                      {"Review it.": [kit.say("Reviewed.")]})  # fmt: skip
@@ -406,8 +416,8 @@ def test_the_workers_taint_is_the_parents_at_the_moment_of_the_call(kit):
 def test_a_frontier_worker_is_denied_for_a_blocked_taint(kit, tmp_path):
     index = tmp_path / "model-index.toml"
     index.write_text(kit.INDEX_FILE.read_text(encoding="utf-8").replace(
-        'description = "Review a text, plan or piece of code critically."\nmodel = "coder"',
-        'description = "Review."\nmodel = "frontier/claude-haiku-5-5"'), encoding="utf-8")  # fmt: skip
+        'description = "Review a text, plan or piece of code critically."\nmodels = ["coder"]',
+        'description = "Review."\nmodels = ["frontier/claude-haiku-5-5"]'), encoding="utf-8")  # fmt: skip
     script = by_goal(kit, [kit.say(calls=[delegate("d1", "logs", "Read traces.")]),
                            kit.say(calls=[delegate("d2", "review", "Review them."), delegate("d3", "code", "Code.")]),
                            kit.say("Done.")],
@@ -471,8 +481,8 @@ def test_a_workers_known_urls_are_the_users_and_its_own_search_results(kit):
 def test_two_parallel_frontier_workers_cannot_jointly_pass_the_ceiling(kit, tmp_path):
     index = tmp_path / "model-index.toml"
     index.write_text(kit.INDEX_FILE.read_text(encoding="utf-8").replace(
-        'description = "Review a text, plan or piece of code critically."\nmodel = "coder"',
-        'description = "Review."\nmodel = "frontier/claude-opus-5-6"'), encoding="utf-8")  # fmt: skip
+        'description = "Review a text, plan or piece of code critically."\nmodels = ["coder"]',
+        'description = "Review."\nmodels = ["frontier/claude-opus-5-6"]'), encoding="utf-8")  # fmt: skip
 
     async def go():
         gate = asyncio.Event()
@@ -509,7 +519,7 @@ def test_stop_cancels_every_worker(kit):
         goals = ["goal A", "goal B", "goal C"]
         script = by_goal(kit, [kit.say("Delegating.", calls=[delegate(f"d{i}", "code", g) for i, g in enumerate(goals)])],
                          {g: [kit.say("Partial report text.", piece=4, gate=(3, gate))] for g in goals})  # fmt: skip
-        h = kit.Harness(script, toolbox=box(kit))
+        h = kit.Harness(script, toolbox=box(kit), limits={"WORKERS_PARALLEL": 2})
         task = asyncio.ensure_future(h.turn(mode="orchestrator", model=kit.FABLE))
         for _ in range(200):
             await asyncio.sleep(0)
@@ -522,11 +532,17 @@ def test_stop_cancels_every_worker(kit):
     kit.well_formed(h.events, h.contracts)
     assert h.result["status"] == "cancelled" and h.gateway.active == 0
     workers = h.of("run.started", role="worker")
-    assert len(workers) == 2  # the third was still waiting for a slot and never started
-    assert [e["status"] for e in h.of("run.completed")] == ["cancelled"] * 3
+    assert len(workers) == 3  # v2: the third exists while it waits for its slot (9.5), and is closed like the others
+    assert [e["status"] for e in h.of("run.completed")] == ["cancelled"] * 4
     assert [e["status"] for e in h.of("tool.completed")].count("cancelled") == 3
-    for worker in workers:
+    queued = h.one("run.waiting")
+    assert queued["run_id"] == workers[2]["run_id"] and queued["waiting_for"] == "worker_slot"
+    assert [e["type"] for e in h.events if e.get("run_id") == queued["run_id"]] == \
+        ["run.started", "run.waiting", "run.completed"]  # it never got its slot: no tool list, no call
+    assert h.one("run.completed", run_id=queued["run_id"])["steps"] == 0
+    for worker in workers[:2]:
         partial = h.one("message.completed", run_id=worker["run_id"])
         assert partial["text"] == "Part" + "ial " and partial["replay"] is False
     assert h.types()[-3:] == ["message.completed", "run.completed", "turn.completed"]
     assert h.of("message.completed")[-1]["synthetic"] is True
+    assert h.scheduler.snapshot()["models"].get("coder", {"runs": 0})["runs"] == 0  # no admission leaks

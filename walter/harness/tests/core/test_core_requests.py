@@ -1,4 +1,5 @@
-"""Methods, content type, cross-site checks, body limits, security headers, static files."""
+"""Methods, content type, cross-site checks, body limits, security headers, static files, and text in a
+request that is no Unicode text (7.1)."""
 
 import json
 
@@ -192,12 +193,14 @@ def test_a_missing_static_directory_is_a_404_not_a_crash(h, tmp_path):
 
 def test_catalogue_merges_engine_toolbox_and_core(h):
     body = h.get("/api/v1/catalogue").json()
-    assert set(body) == {"models", "orchestrator", "tasks", "defaults", "tools", "budget", "limits"}
+    assert set(body) == {"models", "orchestrator", "tasks", "swarms", "files", "defaults", "tools", "budget", "limits"}
     assert [m["id"] for m in body["models"]] == ["coder", "frontier/claude-fable-5-2"]
-    assert [t["type"] for t in body["tasks"]] == ["logs", "research"]
+    assert [t["type"] for t in body["tasks"]] == ["logs", "research", "review"]
     assert body["defaults"] == {"mode": "single", "model": "coder"}
     assert body["limits"] == {"turn_cost_usd": 1.0, "user_daily_cost_usd": 5.0, "user_spent_today_usd": 0.0,
-                              "steps": 12, "turn_wall_s": 900}  # fmt: skip
+                              "steps": 12, "turn_wall_s": 900, "worker_steps": 12, "delegations": 8,
+                              "workers_parallel": 4, "swarm_rounds": 2, "team_goal_chars": 4000,
+                              "teams_per_user": 20}  # fmt: skip
     assert body["tools"]["web"] == {"provider": "searxng", "fetch": True}
     # a non-admin sees no URL, no detail, and no disabled onboarded server
     assert body["tools"]["servers"] == [
@@ -221,3 +224,28 @@ def test_list_conversations_pages_by_updated(h):
     assert [c["id"] for c in rest["conversations"]] == [ids[2], ids[1], ids[0]] and rest["more"] is False
     assert h.get("/api/v1/conversations?limit=abc").status_code == 400
     assert h.get("/api/v1/conversations?before=yesterday").status_code == 400
+
+
+# --- text that is no Unicode text (7.1) -------------------------------------------------------------------
+def raw_post(h, method: str, path: str, raw: bytes):
+    return h.client.request(method, path, headers={**h.headers(), "Content-Type": "application/json"}, content=raw)
+
+
+@pytest.mark.parametrize("swarm", [
+    b'{"team":"research-map","items":["a\\ud800b","c"]}',
+    b'{"pattern":"map","roles":["review"],"items":["a\\ud800b","c"]}',
+    b'{"pattern":"map","roles":["re\\udfffview"],"items":["a"]}',
+    b'{"team":"review\\ud800panel"}',
+])  # fmt: skip
+def test_a_lone_surrogate_in_the_swarm_option_is_400_like_one_in_the_text(h, swarm):
+    cid = h.conversation()
+    path = f"/api/v1/conversations/{cid}/turns"
+    r = raw_post(h, "POST", path, b'{"text":"go","client_id":"x1","swarm":' + swarm + b"}")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request", r.text
+    same = raw_post(h, "POST", path, b'{"text":"g\\ud800o","client_id":"x2"}')
+    assert same.status_code == 400 and same.json()["error"]["code"] == "bad_request"
+    assert h.engine.requests == [] and h.core.store.rows("SELECT 1 FROM turns") == []
+    # a pair is a character, and passes
+    ok = raw_post(h, "POST", path, b'{"text":"go","client_id":"x3","swarm":{"team":"review-panel","items":["\\ud83d\\ude00"]}}')
+    assert ok.status_code == 202, ok.text
+    h.wait_done(ok.json()["turn_id"])

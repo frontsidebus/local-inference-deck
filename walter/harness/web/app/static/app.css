@@ -44,6 +44,8 @@ body {
 .mono { font-family: var(--f-mono); }
 .muted { color: var(--cp-muted); }
 [hidden] { display: none !important; }
+/* the empty svg the SVG factory reads its namespace from (dom.js); never shown */
+.hidden { display: none !important; }
 
 /* ---------- background: grid + scanlines ---------- */
 .bg-grid, .bg-scan { position: fixed; inset: 0; pointer-events: none; z-index: 0; }
@@ -263,6 +265,9 @@ input[aria-invalid="true"] { border-color: var(--cp-magenta); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
 .panel > .toolbar { margin-top: 10px; }
 a.btn { display: inline-block; text-decoration: none; }
+/* a file's download control (dom.download), and what stands in for it when the id is not a file's */
+.dl { font-size: 11px; }
+.dl-none { color: var(--cp-muted); }
 .check { display: inline-flex; align-items: center; gap: 8px; font: 12px/1.2 var(--f-mono); color: var(--cp-text); padding: 7px 0; }
 .check input { accent-color: var(--cp-cyan); width: 14px; height: 14px; }
 .note.warn { color: var(--cp-yellow); }

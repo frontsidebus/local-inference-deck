@@ -29,6 +29,17 @@ export function secs(v) {
 /* milliseconds, as stored: "840 ms", "12.4 s", "3m" */
 export const ms = (v) => (v == null || Number.isNaN(Number(v)) ? "—" : secs(Number(v) / 1000));
 
+/* a file's size: "103 B", "1.8 kB", "1.0 MB" */
+export function bytes(v) {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return "—";
+  if (v < 1000) return Math.round(v) + " B";
+  if (v < 1e6) return (v / 1e3).toFixed(1) + " kB";
+  return (v / 1e6).toFixed(1) + " MB";
+}
+
+/* generation speed of a call (timing.completion_tps): "73.2 tok/s"; "" when it was not measured */
+export const tps = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v.toFixed(1) + " tok/s" : "");
+
 export function usd(v) {
   if (v == null) return "—";
   if (v === 0) return "$0";

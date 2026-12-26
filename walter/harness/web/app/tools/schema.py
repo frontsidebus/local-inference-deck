@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 
+from ..contracts import ENGINE_TOOLS, strip_invisible
+
 NAME_MAX = 64
 DESCRIPTION_MODEL_MAX = 1024
 DESCRIPTION_ADMIN_MAX = 4096
@@ -16,8 +18,14 @@ KEPT = ("type", "properties", "required", "items", "enum", "description", "minim
 _TYPES = ("object", "array", "string", "integer", "number", "boolean", "null")
 _COMBINERS = ("oneOf", "anyOf", "allOf")
 _NAME_BAD = re.compile(r"[^A-Za-z0-9_-]")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
-RESERVED_TOOL_NAMES = ("web_search", "web_fetch", "delegate")
+_LINE_SEPARATORS = {0x2028: "\n", 0x2029: "\n"}  # U+2028 and U+2029, which `strip_invisible` would drop
+# names only the harness and the engine may give a model; no MCP tool is ever exposed under one (11.1)
+RESERVED_TOOL_NAMES = tuple(dict.fromkeys(("web_search", "web_fetch", "delegate", *ENGINE_TOOLS)))
+
+
+def _hashed(full: str, reduced: str, width: int = 6) -> str:
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()
+    return f"{reduced[: NAME_MAX - width - 1]}_{digest[:width]}"
 
 
 def exposed_name(slug: str, tool: str) -> str:
@@ -27,6 +35,8 @@ def exposed_name(slug: str, tool: str) -> str:
     if len(name) > NAME_MAX:
         digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:6]
         name = f"{name[: NAME_MAX - 7]}_{digest}"
+    if name in RESERVED_TOOL_NAMES:  # `<slug>__<tool>` cannot spell one today; this holds if the form changes
+        name = _hashed(full, name)
     return name
 
 
@@ -44,7 +54,7 @@ def unique_exposed(slug: str, tool: str, taken) -> str:
     reduced = _NAME_BAD.sub("_", full)
     for width in range(6, 33):
         name = f"{reduced[: NAME_MAX - width - 1]}_{digest[:width]}"
-        if name not in taken:
+        if name not in taken and name not in RESERVED_TOOL_NAMES:
             break
     return name
 
@@ -59,10 +69,18 @@ def exposed_names(slug: str, tools: list[str]) -> dict[str, str]:
 
 
 def clean_text(text, limit: int) -> str:
-    """A third party's text for display: a string, without control or bidi characters, cut at `limit`."""
+    """A third party's text for a model or the page: a string without the characters that do not show
+    (`contracts.strip_invisible`; tab and newline stay, line ends become LF), cut at `limit`.
+    The two Unicode line separators become LF as well: a line a third party starts with one is a line, and
+    is seen as one by whatever reads the text by lines after this."""
     if not isinstance(text, str):
         return ""
-    return _CONTROL.sub(" ", text)[:limit]
+    return strip_invisible(text.translate(_LINE_SEPARATORS))[0][:limit]
+
+
+def has_invisible(text: str) -> bool:
+    """Whether `clean_text` would change the text: a name that holds such a character is refused."""
+    return strip_invisible(text.translate(_LINE_SEPARATORS))[0] != text
 
 
 def definition_hash(name: str, description: str, input_schema) -> str:

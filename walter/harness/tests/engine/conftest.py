@@ -34,6 +34,41 @@ class Clock:
         await asyncio.sleep(0)
 
 
+class _VirtualLoop(asyncio.SelectorEventLoop):
+    """An event loop whose time is virtual: where a real one would sleep until its next timer, it is there."""
+
+    def __init__(self):
+        super().__init__()
+        self._virtual = 1000.0
+        select = self._selector.select
+
+        def jump(timeout=None):
+            assert timeout is not None, "nothing is left that could wake this loop"
+            self._virtual += max(0.0, timeout)
+            return select(0)
+
+        self._selector.select = jump
+
+    def time(self):
+        return self._virtual
+
+
+class VirtualClock:
+    """The time of the loop that `run_virtual` runs: an injected clock for tests in which several waits, each
+    with its own end, pass side by side. `asyncio.sleep` in a script then takes its time."""
+
+    def __call__(self) -> float:
+        return asyncio.get_running_loop().time()
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+
+def run_virtual(coroutine):
+    with asyncio.Runner(loop_factory=_VirtualLoop) as runner:
+        return runner.run(coroutine)
+
+
 # --- replies of the fake gateway ----------------------------------------------------------------------
 def usage_obj(prompt=10, completion=5, cached=0, reasoning=0, cost=None):
     out = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion,
@@ -77,9 +112,12 @@ def chunks_for(text="", reasoning="", calls=(), finish=None, usage=None, piece=1
 class Reply:
     """One scripted answer of the gateway."""
 
-    def __init__(self, status=200, chunks=None, headers=None, done=True, gate=None, break_after=None, raises=None):
+    def __init__(self, status=200, chunks=None, headers=None, done=True, gate=None, break_after=None, raises=None,
+                 hang=None, silent=False):  # fmt: skip
         self.status, self.chunks, self.headers = status, chunks or [], dict(headers or {})
         self.done, self.gate, self.break_after, self.raises = done, gate, break_after, raises
+        self.silent = silent  # the response headers, then no chunk until the client's idle time-out
+        self.hang = hang  # an asyncio.Event: no response header before it is set (a model that says nothing)
 
 
 def say(text="", **kw):
@@ -103,6 +141,8 @@ class _Stream(httpx.AsyncByteStream):
         self.open = True
         self.gateway.active += 1
         self.gateway.peak = max(self.gateway.peak, self.gateway.active)
+        if reply.silent:
+            raise httpx.ReadTimeout("no chunk within the idle time-out")
         for number, chunk in enumerate(reply.chunks):
             if reply.break_after is not None and number == reply.break_after:
                 raise httpx.ReadError("the connection broke")
@@ -173,10 +213,14 @@ class FakeGateway:
         script = self.script
         if callable(script):
             reply = script(body, request)
+            if asyncio.iscoroutine(reply):  # a script that takes its time (run_virtual)
+                reply = await reply
         elif isinstance(script, dict):
             reply = script[body["model"]].pop(0)
         else:
             reply = script.pop(0)
+        if reply.hang is not None:
+            await reply.hang.wait()
         if reply.raises is not None:
             raise reply.raises
         if reply.status != 200:
@@ -293,14 +337,24 @@ def request(text="Hello", mode="single", model="coder", **over):
 
 
 class Harness:
-    """An engine on a fake gateway, and what a test wants to look at afterwards."""
+    """An engine on a fake gateway, and what a test wants to look at afterwards.
+
+    `routing=True` gives the gateway client a scheduler and a circuit breaker that know the model index
+    (slots per model, intermittent models, the first-byte bound), as `build_engine` of version 2 does;
+    without it the client makes its own, which hold the process limit alone and never open (the defaults
+    of 9.10). Either way they are `h.scheduler` and `h.health`. `tools` (name -> EngineTool, or a
+    callable(deps) returning that), `files` and `nonce` go into the engine's `deps`, whatever its
+    constructor takes."""
 
     def __init__(self, script=None, *, toolbox=None, settings=None, limits=None, gateway=None, clock=None,
-                 rng=None, index_file=INDEX_FILE, answers=(), on_event=None, fallback_model="coder"):  # fmt: skip
+                 rng=None, index_file=INDEX_FILE, answers=(), on_event=None, fallback_model="coder",
+                 routing=False, tools=None, files=None, nonce=None):  # fmt: skip
         from web_harness import contracts
         from web_harness.engine import NativeEngine
         from web_harness.engine.gateway import Gateway
+        from web_harness.engine.health import ModelHealth
         from web_harness.engine.model_index import load
+        from web_harness.engine.scheduler import Scheduler
 
         self.contracts = contracts
         self.clock = clock or Clock()
@@ -309,37 +363,93 @@ class Harness:
         self.settings = Settings(settings)
         values = {name: contracts.limit(name) for name in contracts.LIMITS}
         values.update(limits or {})
+        self.index = load(index_file)
+        parts = {}
+        if routing:
+            parts = {"scheduler": Scheduler(self.index, total=int(values["GATEWAY_PARALLEL"]), clock=self.clock),
+                     "health": ModelHealth(self.index, self.clock, sleep=self.clock.sleep)}  # fmt: skip
         self.client = Gateway(GATEWAY_URL, GATEWAY_KEY, transport=self.gateway.transport, clock=self.clock,
                               sleep=self.clock.sleep, rng=rng or (lambda: 0.5),
                               parallel=int(values["GATEWAY_PARALLEL"]), per_min=values["GATEWAY_CALLS_PER_MIN"],
-                              retries=int(values["GATEWAY_RETRIES"]))  # fmt: skip
-        self.engine = NativeEngine(gateway=self.client, index=load(index_file), toolbox=self.toolbox,
+                              retries=int(values["GATEWAY_RETRIES"]),
+                              retries_failover=int(values["GATEWAY_RETRIES_FAILOVER"]), **parts)  # fmt: skip
+        self.scheduler, self.health = self.client.scheduler, self.client.health
+        self.engine = NativeEngine(gateway=self.client, index=self.index, toolbox=self.toolbox,
                                    settings=self.settings, fallback_model=fallback_model, user_salt="pepper",
                                    clock=self.clock, limits=limits)  # fmt: skip
+        self.deps = self.engine.deps
+        if files is not None:
+            self.deps.files = files
+        if nonce is not None:
+            self.deps.nonce = nonce if callable(nonce) else (lambda: nonce)
+        if tools is not None:
+            self.deps.tools = dict(tools(self.deps) if callable(tools) else tools)
         self.answers = answers
         self.on_event = on_event
         self.events: list[dict] = []
         self.control = None
         self.result = None
 
+    async def emit(self, event):
+        """Every event an engine emits passes the strict check: no key outside its type's lists (8.3)."""
+        self.contracts.check_event_strict(event)
+        assert "seq" not in event and "ts" not in event and "turn_id" not in event
+        self.events.append(event)
+        if self.on_event is not None:
+            outcome = self.on_event(event, self)
+            if asyncio.iscoroutine(outcome):
+                await outcome
+
     async def turn(self, req=None, **over):
         """Run one turn inside a running loop. Every event is checked against the contract."""
         req = req or request(**over)
         self.control = Control(self.answers, self.clock)
         first = len(self.events)
-
-        async def emit(event):
-            self.contracts.check_event(event)
-            assert "seq" not in event and "ts" not in event and "turn_id" not in event
-            self.events.append(event)
-            if self.on_event is not None:
-                outcome = self.on_event(event, self)
-                if asyncio.iscoroutine(outcome):
-                    await outcome
-
-        self.control.emit = emit
-        self.result = await self.engine.run_turn(req, emit, self.control)
+        self.control.emit = self.emit
+        self.result = await self.engine.run_turn(req, self.emit, self.control)
         return self.events[first:]
+
+    # --- the run loop without the engine's own start of a turn (what engine-root builds on) -----------------
+    def new_turn(self, req=None, **over):
+        """A `loop.Turn` on this harness's deps, emit and a fresh control. Inside a running loop."""
+        from web_harness.engine.loop import Turn
+
+        req = req or request(**over)
+        self.control = Control(self.answers, self.clock)
+        self.control.emit = self.emit
+        limits = self.deps.limits
+        return Turn(self.deps, req, self.emit, self.control, max_steps=int(limits["LIMIT_STEPS"]),
+                    max_delegations=int(limits["LIMIT_DELEGATIONS"]),
+                    max_worker_steps=int(limits["LIMIT_WORKER_STEPS"]),
+                    max_tool_calls=int(limits["LIMIT_TOOL_CALLS"]),
+                    cost_ceiling=float(req.get("cost_ceiling_usd", 1.0)))  # fmt: skip
+
+    def new_root(self, turn, model=None, **over):
+        """A root run on `model` (default: the request's), not yet started."""
+        from web_harness.engine.loop import Run
+
+        chosen = self.index.models[model or turn.request["model"]]
+        fields = dict(id=self.contracts.new_id("run"), role="root", model=chosen, max_steps=turn.max_steps,
+                      started=turn.started, deadline=turn.deadline, interactive=True,
+                      frontier_bound=chosen.frontier, selectors=None,
+                      taint=set(turn.request.get("taint") or []), known_urls=set(turn.user_urls))  # fmt: skip
+        fields.update(over)
+        return Run(**fields)
+
+    async def root_loop(self, turn, root, *, forced_calls=None, toolbox=True, system="You are a test."):
+        """`run_loop` for a root run whose tool list is fixed by `loop.fix_tools`. Emits run.started first."""
+        from web_harness.engine import loop
+
+        await self.emit({"type": "run.started", "run_id": root.id, "parent_run_id": None, "role": "root",
+                         "model": root.model.id, "task_type": None, "goal": None, "delegate_call_id": None})  # fmt: skip
+
+        async def prepare():
+            await loop.fix_tools(turn, root, toolbox=toolbox)
+            root.head = [{"role": "system", "content": system},
+                         {"role": "user", "content": str(turn.request.get("text") or "")}]  # fmt: skip
+
+        await loop.run_loop(turn, root, prepare, forced_calls)
+        return root
 
     def run(self, req=None, **over):
         async def go():
@@ -379,7 +489,7 @@ def well_formed(events, contracts):
     replayed = [e for e in events if e["type"] == "message.completed" and e["replay"]]
     assert [e["role"] for e in replayed] == ["user", "assistant"]
     for event in events:
-        contracts.check_event(event)
+        contracts.check_event_strict(event)
         for key in ("run_id", "message_id", "tool_call_id", "child_run_id"):
             if event.get(key) is not None:
                 assert contracts.ID_RE.match(event[key]), (key, event[key])
@@ -396,11 +506,53 @@ def golden(name):
     return [json.loads(line) for line in (FIXTURES / name).read_text(encoding="utf-8").splitlines()]
 
 
+def v1(event, contracts):
+    """The event as version 1 wrote it: without the optional keys of 8.3. The two version 1 transcripts
+    carry none, so a version 2 stream is compared with them through this."""
+    optional = contracts.EVENT_OPTIONAL.get(event["type"], ())
+    return {k: v for k, v in event.items() if k not in optional}
+
+
+class Tool:
+    """A stand-in engine tool (loop.EngineTool). `decide` and `execute` are callables(turn, run, planned)
+    or fixed values; `offer` a callable(turn, run) or a bool."""
+
+    def __init__(self, name, *, offer=True, decide=None, execute=None, parameters=None):
+        self.spec = {"name": name, "description": f"The engine tool {name}.",
+                     "parameters": parameters or {"type": "object", "properties": {}}}  # fmt: skip
+        self.offer, self._decide, self._execute = offer, decide, execute
+        self.decided: list = []
+        self.executed: list = []
+
+    def offered(self, turn, run):
+        return self.offer(turn, run) if callable(self.offer) else bool(self.offer)
+
+    async def decide(self, turn, run, planned):
+        self.decided.append((run.id, planned.args))
+        answer = self._decide(turn, run, planned) if callable(self._decide) else self._decide
+        if asyncio.iscoroutine(answer):
+            answer = await answer
+        return answer or {"action": "run", "reason": "", "rule": "none"}
+
+    async def execute(self, turn, run, planned):
+        from web_harness.engine.loop import Outcome
+
+        self.executed.append((run.id, planned.args))
+        answer = self._execute(turn, run, planned) if callable(self._execute) else self._execute
+        if asyncio.iscoroutine(answer):
+            answer = await answer
+        if isinstance(answer, Outcome):
+            return answer
+        text = "done" if answer is None else str(answer)
+        return Outcome(status="ok", result=text, content=text, data_class="internal")
+
+
 @pytest.fixture
 def kit():
     return SimpleNamespace(
-        Clock=Clock, FakeGateway=FakeGateway, FakeToolbox=FakeToolbox, Settings=Settings, Control=Control,
+        Clock=Clock, VirtualClock=VirtualClock, run_virtual=run_virtual, FakeGateway=FakeGateway, FakeToolbox=FakeToolbox, Settings=Settings, Control=Control,
         Harness=Harness, Reply=Reply, say=say, fail=fail, chunks_for=chunks_for, delta_chunk=delta_chunk,
         usage_chunk=usage_chunk, usage_obj=usage_obj, spec=spec, result=result, request=request,
-        model_info=model_info, well_formed=well_formed, golden=golden, PRICES=PRICES, FABLE=FABLE, T0=T0,
+        model_info=model_info, well_formed=well_formed, golden=golden, v1=v1, Tool=Tool, PRICES=PRICES,
+        FABLE=FABLE, T0=T0,
         INDEX_FILE=INDEX_FILE, HARNESS=HARNESS, GATEWAY_URL=GATEWAY_URL, GATEWAY_KEY=GATEWAY_KEY)  # fmt: skip

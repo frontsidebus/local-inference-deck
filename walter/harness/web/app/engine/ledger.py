@@ -35,10 +35,13 @@ class Ledger:
         self.known = True  # false once a call's cost had to be estimated
         self._lock = asyncio.Lock()
 
-    async def reserve(self, worst: float) -> bool:
-        """True, and the amount is reserved; or False, and the call must not be made."""
+    async def reserve(self, worst: float, cap: float | None = None) -> bool:
+        """True, and the amount is reserved; or False, and the call must not be made. `cap` is a lower
+        ceiling for this caller (the member runs of a swarm reserve against a share of the turn's, so that
+        the root's synthesis step can still be paid); it never raises the turn's own."""
+        limit = self.ceiling if cap is None else min(self.ceiling, float(cap))
         async with self._lock:
-            if self.spent + self.reserved + worst > self.ceiling:
+            if self.spent + self.reserved + worst > limit:
                 return False
             self.reserved += worst
             return True
@@ -52,3 +55,7 @@ class Ledger:
 
     def would_be(self, worst: float) -> float:
         return self.spent + self.reserved + worst
+
+    def remaining(self) -> float:
+        """ceiling - spent - reserved: what a call could still reserve."""
+        return self.ceiling - self.spent - self.reserved

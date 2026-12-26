@@ -31,6 +31,8 @@ class Pricing:
         self._clock = clock
         self._prices: dict[str, dict] = {}
         self._held: set[str] | None = None  # None: the list was never read
+        self._listed: tuple[str, ...] = ()  # the model names of the last read, in the gateway's order
+        self._read_at: float | None = None  # when the list was last read
         self._next_try: float | None = None
         self._budget: dict = {"spend_usd": None, "soft_usd": None, "known": False}
         self._budget_at: float | None = None
@@ -73,7 +75,23 @@ class Pricing:
                 prices[name] = {"input": cost_in, "output": cost_out,
                                 "cache_read": cache if cache is not None and cache >= 0 else cost_in}  # fmt: skip
             self._held, self._prices = held, prices
+            self._listed = tuple(dict.fromkeys(row["model_name"] for row in rows
+                                               if isinstance(row, dict) and isinstance(row.get("model_name"), str)))  # fmt: skip
+            self._read_at = now
             self._next_try = now + PRICES_TTL_S
+
+    def age_s(self) -> float | None:
+        """Seconds since the model list was last read; None when it never was (`routing().gateway.prices_age_s`)."""
+        return None if self._read_at is None else max(0.0, self._clock() - self._read_at)
+
+    def listed(self) -> tuple[str, ...]:
+        """The models the gateway listed at the last read: the routing view warns of one the index lacks."""
+        return self._listed
+
+    def unlisted(self, index) -> list[str]:
+        """The warnings of 7.2 for every model of the last read that the index does not name."""
+        return [f"the gateway lists {name}, which the index does not name"
+                for name in self._listed if name not in index.models]  # fmt: skip
 
     def price(self, model_id: str) -> dict | None:
         return self._prices.get(model_id)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { load, wire } from "./common.mjs";
+import { contracts, load, wire } from "./common.mjs";
 import { fakeEventSource, settle } from "./fakedom.mjs";
 
 const sse = await load("sse.js");
@@ -39,8 +39,24 @@ test("the stream is opened after the last event seen and read to its end", () =>
 
 test("every event type of the protocol is listened for", () => {
   const h = harness();
-  assert.deepEqual(Object.keys(h.es.last().listeners).sort(), [...new Set(single.map((e) => e.type)), "limit.hit", "notice"].sort());
+  const heard = Object.keys(h.es.last().listeners).sort();
+  assert.deepEqual(heard, [...contracts().event_types].sort());   // 8.3: a type that is not listened for is never delivered
+  for (const type of [...new Set(single.map((e) => e.type)), "limit.hit", "notice"]) assert.ok(heard.includes(type), type);
   h.stream.close();
+});
+
+test("a version 2 stream arrives whole: every new type is delivered, in order", () => {
+  const swarm = wire("turn-swarm");
+  const added = ["run.waiting", "model.failover", "swarm.started", "swarm.progress", "swarm.completed", "files.attached", "artifact.written"];
+  for (const type of added) assert.ok(swarm.some((e) => e.type === type), "the transcript carries " + type);
+  const h = harness();
+  h.es.last().open();
+  for (const e of swarm) h.es.last().emit(e);        // the fake delivers by listener, as EventSource does: by name
+  assert.deepEqual(h.got.map((e) => e.seq), swarm.map((e) => e.seq));
+  assert.deepEqual([...new Set(h.got.map((e) => e.type))].sort(), [...new Set(swarm.map((e) => e.type))].sort());
+  assert.deepEqual(h.got.find((e) => e.type === "run.waiting"), swarm.find((e) => e.type === "run.waiting"), "passed on as sent, optional keys included");
+  assert.ok(h.got.every((e) => !("private" in e)), "the private payload never reaches the browser");
+  assert.equal(h.states.at(-1), "done");
 });
 
 test("an event is passed on once, whichever way the stream resumed", () => {

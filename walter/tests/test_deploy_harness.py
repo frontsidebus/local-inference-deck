@@ -20,7 +20,12 @@ REPO = td.REPO
 HOST = "harness.example.com"
 # every template outside walter/harness that carries an @@if SPARK_HARNESS_HOST@@ block
 HARNESS_TEMPLATES = ("walter/monitoring/prometheus/prometheus.yml.tmpl", "walter/backup/spark-backup.sh.tmpl",
-                     "walter/backup/RESTORE.md.tmpl")
+                     "walter/backup/RESTORE.md.tmpl", "walter/monitoring/compose.yaml.tmpl",
+                     "walter/monitoring/prometheus/rules/spark-alerts.yml.tmpl",
+                     "walter/monitoring/README.md.tmpl")
+# what Prometheus presents to the app's /metrics, and the app's copy of it (ARCHITECTURE.md 7.8, 15.2)
+SCRAPE_FILE = "srv/monitoring/secrets/harness-metrics.token"
+SCRAPE_MOUNT = "./secrets/harness-metrics.token:/etc/prometheus/secrets/harness-metrics.token:ro"
 FIREWALL = ("usr/local/sbin/ufw-rules.sh", "usr/local/sbin/docker-user-rules.sh")
 SEARXNG_IMAGE = ("searxng/searxng:2026.12.22-3d7dbb6a3"
                  "@sha256:56b2e6d3c3d1ba7dc91d85404a84fadf9138e7ccb88bdd55571f2840390354e6")
@@ -70,7 +75,9 @@ def test_harness_off_installs_nothing_and_says_so(tmp_path):
     assert not (root / "srv/harness").exists()
     installed = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
     assert not [p for p in installed if "harness" in p or "searxng" in p]
-    for f in (*FIREWALL, "srv/monitoring/prometheus/prometheus.yml", "usr/local/sbin/spark-backup.sh"):
+    for f in (*FIREWALL, "srv/monitoring/prometheus/prometheus.yml", "usr/local/sbin/spark-backup.sh",
+              "srv/monitoring/compose.yaml", "srv/monitoring/prometheus/rules/spark-alerts.yml",
+              "srv/monitoring/README.md"):
         text = (root / f).read_text()
         assert "3500" not in text and "harness" not in text and "@@" not in text, f
     for port in ("3510", "3511", "3520"):
@@ -130,8 +137,10 @@ def test_harness_off_firewall_is_the_template_without_its_harness_block(tmp_path
 
 
 def test_harness_changes_no_file_of_another_stack(tmp_path):
-    """Turning the harness on adds /srv/harness and changes exactly four other installed files (the two firewall
-    scripts, the probe list, the backup script) plus RESTORE.md. Everything else is byte for byte the same."""
+    """Turning the harness on adds /srv/harness and the scrape token Prometheus presents, and changes exactly six
+    other installed files (the two firewall scripts, the scrape configuration, the monitoring compose file that
+    mounts the token, the alert rules, the backup script) plus RESTORE.md and the monitoring README. Everything
+    else is byte for byte the same."""
     off, on = tmp_path / "off", frontier_root(tmp_path, "on")
     td.deploy(frontier_root(tmp_path, "off"), td.write_env(tmp_path, "site-off.env", FRONTIER_GATEWAY="1"))
     td.deploy(on, harness_env(tmp_path))
@@ -141,10 +150,12 @@ def test_harness_changes_no_file_of_another_stack(tmp_path):
     a, b = files(off), files(on)
     volatile = re.compile(r"(^|/)(\.env|pocket-id\.env|.*secret.*|.*password.*|api-key|privatekey|publickey|wg0\.conf|"
                           r"\.build-hash|fstab(\.bak.*)?)$")
-    assert set(b) - set(a) and all(p.startswith("srv/harness/") for p in set(b) - set(a))
+    new = set(b) - set(a)
+    assert SCRAPE_FILE in new and all(p.startswith("srv/harness/") for p in new - {SCRAPE_FILE})
     assert not set(a) - set(b)
     changed = sorted(p for p in a if not volatile.search(p) and a[p].read_bytes() != b[p].read_bytes())
-    assert changed == ["models/backups/RESTORE.md", "srv/monitoring/prometheus/prometheus.yml",
+    assert changed == ["models/backups/RESTORE.md", "srv/monitoring/README.md", "srv/monitoring/compose.yaml",
+                       "srv/monitoring/prometheus/prometheus.yml", "srv/monitoring/prometheus/rules/spark-alerts.yml",
                        "usr/local/sbin/docker-user-rules.sh", "usr/local/sbin/spark-backup.sh",
                        "usr/local/sbin/ufw-rules.sh"]
 
@@ -212,7 +223,8 @@ def test_harness_compose_is_production_mode_hardened_and_bound_as_designed(tmp_p
         "ADMIN_USERS": "alice 0b7c2d4e-admin", "MCP_TRACES_URL": "http://127.0.0.1:3510/mcp",
         "MCP_TRACES_TOKEN_FILE": "/run/secrets/mcp-traces.token", "MCP_TELEMETRY_URL": "http://127.0.0.1:3511/mcp",
         "MCP_TELEMETRY_TOKEN_FILE": "/run/secrets/mcp-telemetry.token",
-        "EXTERNAL_MCP": "sectel=https://sectel.example.net/mcp", "SEARXNG_URL": "http://127.0.0.1:3520"}
+        "EXTERNAL_MCP": "sectel=https://sectel.example.net/mcp", "SEARXNG_URL": "http://127.0.0.1:3520",
+        "METRICS_TOKEN_FILE": "/run/secrets/metrics.token"}
     # production mode: no development switch in any service's environment, in whatever spelling
     for name, svc in c.items():
         assert not [k for k in svc.get("environment", {}) if k.startswith("DEV_") or k == "HARNESS_ENGINE"], name
@@ -321,6 +333,86 @@ def test_harness_probe_is_one_internal_healthz_target(tmp_path):
     assert not [t for t in public if HOST in t]              # the public name answers a sign-in, not a 200
 
 
+def test_harness_metrics_are_scraped_with_their_own_token(tmp_path):
+    """ARCHITECTURE.md 15.2: one scrape job for the app's address with the token file as
+    authorization.credentials_file. The file is mounted into Prometheus alone, and it is not the edge secret."""
+    root = tmp_path / "root"
+    td.deploy(root, harness_env(tmp_path))
+    prom = yaml.safe_load((root / "srv/monitoring/prometheus/prometheus.yml").read_text())
+    (job,) = [j for j in prom["scrape_configs"] if j["job_name"] == "harness"]
+    assert job == {"job_name": "harness", "metrics_path": "/metrics",
+                   "authorization": {"type": "Bearer",
+                                     "credentials_file": "/etc/prometheus/secrets/harness-metrics.token"},
+                   "static_configs": [{"targets": ["10.100.0.2:3500"], "labels": {"instance": "walter"}}]}
+    # the app's address and nothing else of the stack: the loopback services have no metrics route
+    targets = json.dumps([j.get("static_configs") for j in prom["scrape_configs"]])
+    assert not re.search(r":35(10|11|20)\b", targets) and "/readyz" not in targets
+    # no credential is written into the configuration: a file, and only this job reads it
+    text = (root / "srv/monitoring/prometheus/prometheus.yml").read_text()
+    assert "credentials:" not in text and "bearer_token:" not in text
+    assert text.count("harness-metrics.token") == 1 and "edge-auth" not in text
+    mon = yaml.safe_load((root / "srv/monitoring/compose.yaml").read_text())["services"]
+    assert SCRAPE_MOUNT in mon["prometheus"]["volumes"]
+    for name, svc in mon.items():
+        if name != "prometheus":
+            assert "harness" not in json.dumps(svc), name
+    # the app is told where its copy is, in the directory it already mounts
+    app = services(root)["app"]
+    assert app["environment"]["METRICS_TOKEN_FILE"] == "/run/secrets/metrics.token"
+    assert "./secrets/app:/run/secrets:ro" in app["volumes"]
+    # nothing of the harness's own secrets is mounted into the monitoring stack
+    assert "srv/harness" not in json.dumps(mon) and "/srv/harness" not in text
+
+
+def test_harness_metrics_token_is_made_once_for_prometheus_and_copied_to_the_app(tmp_path):
+    root, env = tmp_path / "root", harness_env(tmp_path)
+    out = td.deploy(root, env)
+    prom, app = root / SCRAPE_FILE, root / "srv/harness/secrets/app/metrics.token"
+    assert mode(prom) == 0o400 and mode(app) == 0o440
+    token = prom.read_text()
+    assert app.read_text() == token and token.strip() not in out
+    assert re.fullmatch(r"[0-9a-f]{64}", token.strip())
+    # the app serves /metrics only with a token of at least the edge secret's minimum length
+    config = (REPO / "walter/harness/web/app/config.py").read_text()
+    assert "return token if len(token) >= EDGE_SECRET_MIN_CHARS else None" in config
+    floor = int(re.search(r"^EDGE_SECRET_MIN_CHARS\s*(?::\s*\w+\s*)?=\s*(\d+)", config, re.M).group(1))
+    assert len(token.strip()) >= floor == 32
+    # never the edge secret: Prometheus must not hold the value that lets a request name its user
+    assert token != (root / "srv/harness/secrets/app/edge-auth").read_text()
+    assert "created /srv/monitoring/secrets/harness-metrics.token (0400 65534:65534)" in out
+    assert "created /srv/harness/secrets/app/metrics.token (0440 root:10004)" in out
+    assert mode(root / "srv/harness/secrets/app") == 0o750 and mode(root / "srv/harness/secrets") == 0o700
+    assert mode(root / "srv/monitoring/secrets") == 0o700
+    # a second run keeps both
+    out = td.deploy(root, env)
+    assert prom.read_text() == token and app.read_text() == token
+    assert "keep    /srv/monitoring/secrets/harness-metrics.token (exists)" in out
+    # after a restore /srv/monitoring is back and /srv/harness/secrets is not: the app's copy is made from
+    # the token Prometheus already holds, so the two never differ
+    app.unlink()
+    td.deploy(root, env)
+    assert app.read_text() == token and prom.read_text() == token
+
+
+def test_harness_metrics_scrape_has_an_alert_and_off_has_neither(tmp_path):
+    root = tmp_path / "root"
+    td.deploy(root, harness_env(tmp_path))
+    rules = yaml.safe_load((root / "srv/monitoring/prometheus/rules/spark-alerts.yml").read_text())
+    (svc,) = [g for g in rules["groups"] if g["name"] == "services"]
+    (alert,) = [r for r in svc["rules"] if r["alert"] == "HarnessTargetDown"]
+    assert alert["expr"] == 'up{job="harness"} == 0 or absent(up{job="harness"})'
+    assert alert["for"] == "5m" and alert["labels"] == {"severity": "warning"}
+    off = tmp_path / "off"
+    td.deploy(off, td.write_env(tmp_path))
+    prom = yaml.safe_load((off / "srv/monitoring/prometheus/prometheus.yml").read_text())
+    assert "harness" not in [j["job_name"] for j in prom["scrape_configs"]]
+    rules = yaml.safe_load((off / "srv/monitoring/prometheus/rules/spark-alerts.yml").read_text())
+    assert not [r for g in rules["groups"] for r in g["rules"] if "arness" in r["alert"]]
+    mon = yaml.safe_load((off / "srv/monitoring/compose.yaml").read_text())["services"]
+    assert SCRAPE_MOUNT not in mon["prometheus"]["volumes"]
+    assert not (off / SCRAPE_FILE).exists()               # a mount of a missing file would become a directory
+
+
 def test_harness_backup_copies_the_database_and_leaves_out_live_files_and_secrets(tmp_path):
     root = tmp_path / "root"
     td.deploy(root, harness_env(tmp_path))
@@ -361,7 +453,8 @@ def test_harness_secrets_are_generated_once_with_their_modes_and_never_printed(t
     out = td.deploy(root, env)
     sec = root / "srv/harness/secrets"
     want = {"app/edge-auth": 0o440, "app/mcp-telemetry.token": 0o440, "app/mcp-traces.token": 0o440,
-            "mcp/mcp-telemetry.token": 0o440, "mcp/mcp-traces.token": 0o440, "searxng/env": 0o400}
+            "mcp/mcp-telemetry.token": 0o440, "mcp/mcp-traces.token": 0o440, "searxng/env": 0o400,
+            "app/metrics.token": 0o440}
     have = {p.relative_to(sec).as_posix(): mode(p) for p in sec.rglob("*") if p.is_file()}
     assert have == want
     values = {}
@@ -376,7 +469,8 @@ def test_harness_secrets_are_generated_once_with_their_modes_and_never_printed(t
     # the app holds a copy of each MCP server's token, and the two servers' tokens differ
     assert values["app/mcp-telemetry.token"] == values["mcp/mcp-telemetry.token"]
     assert values["app/mcp-traces.token"] == values["mcp/mcp-traces.token"]
-    assert len({values["app/edge-auth"], values["mcp/mcp-telemetry.token"], values["mcp/mcp-traces.token"]}) == 3
+    assert len({values["app/edge-auth"], values["mcp/mcp-telemetry.token"], values["mcp/mcp-traces.token"],
+                values["app/metrics.token"]}) == 4
     # the edge secret is what the app accepts and what covenant/deploy.sh --set-edge-auth accepts
     assert re.fullmatch(r"[A-Za-z0-9_-]{32,256}", values["app/edge-auth"].strip())
     assert mode(sec) == 0o700 and mode(sec / "app") == 0o750 and mode(sec / "mcp") == 0o750
@@ -395,13 +489,16 @@ def test_harness_secrets_dry_run_writes_nothing(tmp_path):
     out = td.deploy(root, full_env(tmp_path), "--dry-run")
     assert "would create /srv/harness/secrets/app/edge-auth (0440 root:10004)" in out
     assert "would create /srv/harness/secrets/searxng/env (0400 root:root)" in out
-    assert not (root / "srv/harness").exists()
+    assert "would create /srv/monitoring/secrets/harness-metrics.token (0400 65534:65534)" in out
+    assert "would copy /srv/monitoring/secrets/harness-metrics.token -> /srv/harness/secrets/app/metrics.token" in out
+    assert not (root / "srv/harness").exists() and not (root / SCRAPE_FILE).exists()
 
 
 def test_secrets_spec_generates_nothing_for_the_harness_when_it_is_off(tmp_path):
     root = tmp_path / "root"
     out = td.deploy(root, td.write_env(tmp_path, HARNESS_SEARXNG="1"))
     assert not (root / "srv/harness").exists() and "edge-auth" not in out and "searxng" not in out
+    assert not (root / SCRAPE_FILE).exists() and "metrics.token" not in out
 
 
 def test_secrets_follow_the_deploys_site_env_not_the_operators_default_one(tmp_path, monkeypatch):
@@ -420,7 +517,7 @@ def test_secrets_follow_the_deploys_site_env_not_the_operators_default_one(tmp_p
     td.deploy(root, harness_env(tmp_path))                                     # on; traces and search off
     sec = root / "srv/harness/secrets"
     assert sorted(p.relative_to(sec).as_posix() for p in sec.rglob("*") if p.is_file()) == [
-        "app/edge-auth", "app/mcp-telemetry.token", "mcp/mcp-telemetry.token"]
+        "app/edge-auth", "app/mcp-telemetry.token", "app/metrics.token", "mcp/mcp-telemetry.token"]
     assert 'gs_args=(walter --site-env "$SITE_ENV_FILE")' in (REPO / "walter/deploy.sh").read_text()
 
 
@@ -583,6 +680,9 @@ def test_harness_off_after_on_deletes_nothing_and_says_what_is_left(tmp_path):
     for f in FIREWALL:
         assert "3500" not in (root / f).read_text(), f                        # the edge loses its way in
     assert "3500" not in (root / "srv/monitoring/prometheus/prometheus.yml").read_text()
+    # Prometheus loses the job and the mount; the token itself is a secret and is left where it is
+    assert SCRAPE_MOUNT not in (root / "srv/monitoring/compose.yaml").read_text()
+    assert (root / SCRAPE_FILE).is_file()
 
 
 def test_no_harness_template_reads_a_secret_or_a_development_switch():

@@ -378,7 +378,8 @@ chat name and rollback: [docs/runbooks/harness-deploy.md](../docs/runbooks/harne
 
 1. **Off by default.** With `SPARK_HARNESS_HOST` empty, `deploy.sh` prints one `harness: off` line:
    nothing is installed under `/srv/harness`, the firewall scripts lose their `# >>> harness` blocks, and
-   the probe list and the backup script render as before.
+   the scrape configuration, the alert rules, the monitoring compose file and the backup script render as
+   before.
 2. **Deploy.** Set `SPARK_HARNESS_HOST` (a name no other site serves: the deploy stops otherwise), and
    `HARNESS_SEARXNG` for web search. `deploy.sh` generates the stack's secrets, builds the two images,
    starts `app`, `mcp-telemetry`, `mcp-traces` (with the trace store on) and `searxng` (with the switch),
@@ -394,7 +395,11 @@ chat name and rollback: [docs/runbooks/harness-deploy.md](../docs/runbooks/harne
    else on Walter holds it, so a local process cannot speak for a user.
 5. **Backed up**: a consistent copy of `harness.db` and the rest of `/srv/harness/state`; the secrets are
    not ([RESTORE.md](backup/RESTORE.md.tmpl), section 4b).
-6. **Rollback.** [Runbook](../docs/runbooks/harness-deploy.md#rollback).
+6. **Scraped.** Prometheus has the job `harness` for the app's `/metrics`, with a bearer token of its own
+   (`/srv/monitoring/secrets/harness-metrics.token`; the app's copy is
+   `/srv/harness/secrets/app/metrics.token`). It is not the edge secret, and the edge has no location for
+   `/metrics` or `/readyz`. The alert `HarnessTargetDown` fires when the scrape fails for five minutes.
+7. **Rollback.** [Runbook](../docs/runbooks/harness-deploy.md#rollback).
 
 ## Frontier routes (optional)
 
@@ -553,6 +558,7 @@ Existing values are never overwritten and never printed.
 | Hermes key (optional) | `~${BACKEND_SSH_USER}/.config/spark/hermes.key` | 0600 user | copy of `keys/hermes.key` |
 | digest LiteLLM key | `/srv/digest/secrets/digest-litellm-key` | 0440 root:10001 | copy of `keys/digest.key`, made by `deploy.sh` after provision-keys (never printed; kept if present) |
 | web harness (only when `SPARK_HARNESS_HOST` is set) | `/srv/harness/secrets/app/{edge-auth,mcp-*.token}` (0440 root:10004), `/srv/harness/secrets/mcp/mcp-*.token` (0440 root:10005), `/srv/harness/secrets/searxng/env` (0400 root; with `HARNESS_SEARXNG`) | directories 0750 / 0700 | `openssl rand -hex 32` each, once. `edge-auth` must also be on the edge: `covenant/deploy.sh --set-edge-auth` |
+| web harness scrape token | `/srv/monitoring/secrets/harness-metrics.token` (0400 65534:65534, mounted into Prometheus), `/srv/harness/secrets/app/metrics.token` (0440 root:10004, a copy) | as above | `openssl rand -hex 32`, once: the bearer token of the app's `/metrics` and `/readyz`. Never the edge secret |
 | web harness gateway key | `/srv/harness/secrets/app/litellm-key` | 0440 root:10004 | copy of `keys/orchestrator.key`, made by `deploy.sh` after provision-keys and renewed when that key changes (never printed) |
 | web harness external MCP tokens | `/srv/harness/secrets/app/mcp-ext-<slug>.token` | 0440 root:10004 | **yours**: one per pair in `HARNESS_EXTERNAL_MCP`; never created or changed by a deploy |
 | restic repo password (offsite) | `/etc/spark-restic/password` | 0600 root, dir 0700 | `openssl rand -hex 24` by `offsite-setup.sh`, once. **Owner keeps an offline copy; without it the offsite backups are unrecoverable** |

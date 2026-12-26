@@ -66,7 +66,7 @@ def test_valid_user_ids_pass_as_they_are(h):
 def test_me_shows_the_identity_and_the_email_only_for_display(h):
     body = h.get("/api/v1/me", email="alice.smith@example.com").json()
     assert body == {"user": {"id": "alice", "display": "Alice.smith", "email": "alice.smith@example.com", "is_admin": False},
-                    "version": "0.1.0", "dev": False}  # fmt: skip
+                    "version": "0.2.0", "dev": False}  # fmt: skip
     stored = h.core.store.get_user("alice")
     assert stored["email"] == "alice.smith@example.com" and stored["display"] == "Alice.smith"
 
@@ -132,7 +132,7 @@ def test_dev_login_sets_the_cookie_and_the_cookie_signs_in(harness, edge_secret)
     me = h.client.get("/api/v1/me", headers={"Cookie": f"harness_dev={edge_secret}"})
     assert me.status_code == 200
     assert me.json() == {"user": {"id": "demo", "display": "Demo", "email": None, "is_admin": True},
-                         "version": "0.1.0", "dev": True}  # fmt: skip
+                         "version": "0.2.0", "dev": True}  # fmt: skip
 
 
 def test_dev_login_refuses_a_wrong_token(harness, edge_secret):

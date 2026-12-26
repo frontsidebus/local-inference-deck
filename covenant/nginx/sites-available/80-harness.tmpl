@@ -14,9 +14,11 @@
 # by `covenant/deploy.sh --set-edge-auth` from the value Walter generated. It is in no repository and no
 # template; deploy.sh keeps this site on its ACME-only stub until the file exists.
 #
-# The site is an allow-list of the app's routes (walter/harness/web/app/api.py, api_admin.py); a test
-# compares the two. /healthz and /dev/login are not proxied. proxy_pass sends $uri (the normalized path
-# nginx matched), never the raw request line.
+# The site is an allow-list of the app's routes (walter/harness/web/app/api.py, api_admin.py, api_files.py,
+# api_observe.py); a test compares the two. /healthz and /dev/login are not proxied, and neither are
+# /metrics and /readyz: those two have a bearer token of their own instead of the edge secret, for Walter's
+# Prometheus alone, and must never have a location here. proxy_pass sends $uri (the normalized path nginx
+# matched), never the raw request line.
 #
 # Response headers: the app sends its own Content-Security-Policy, X-Content-Type-Options, Referrer-Policy,
 # X-Frame-Options, Cross-Origin-* and Cache-Control. A second copy from here would be a duplicate, and for
@@ -54,7 +56,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${SPARK_HARNESS_HOST}/privkey.pem;
     include snippets/tls-common.conf;
 
-    client_max_body_size 64k;          # the app's own limit for a JSON body; nothing is uploaded
+    client_max_body_size 64k;          # the app's own limit for a JSON body; only the upload route below has more
 
     add_header X-Robots-Tag "noindex, nofollow" always;
 
@@ -241,6 +243,55 @@ server {
         proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
     }
 
+    # The files of one conversation: the list (GET) and an upload (POST). An upload is a JSON body that holds
+    # the file's text, so this location alone takes a larger body than the server's 64k: the app's own limit
+    # for this route (UPLOAD_BODY_BYTES, 2 MiB). The app counts uploads per user.
+    location ~ "^/api/v1/conversations/c_[0-9a-f]{16}/files$" {
+        if ($request_method !~ ^(GET|HEAD|POST)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+        client_max_body_size 2m;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # Save an answer of the conversation as a file (no model call; the body names a message, it holds no text).
+    location ~ "^/api/v1/conversations/c_[0-9a-f]{16}/artifacts$" {
+        if ($request_method !~ ^(POST)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
     # The event stream of one turn (Server-Sent Events). Nothing may hold an event back: no proxy buffer,
     # no cache, no compression, and an upstream connection of its own that stays open for as long as the
     # turn runs (the app sends a heartbeat comment while nothing happens; a turn is bounded by its wall-clock limit).
@@ -277,6 +328,122 @@ server {
     # Stop a turn; answer one approval.
     location ~ "^/api/v1/turns/t_[0-9a-f]{16}/(stop|approvals/a_[0-9a-f]{16})$" {
         if ($request_method !~ ^(POST)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # The journal of one stored turn, for the agent map and the timeline.
+    location ~ "^/api/v1/turns/t_[0-9a-f]{16}/trace$" {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # The user's own teams: the list.
+    location = /api/v1/teams {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # One team of the user's: create or replace it, delete it. The name is the app's TEAM_NAME_RE.
+    location ~ "^/api/v1/teams/[a-z][a-z0-9-]{0,23}$" {
+        if ($request_method !~ ^(PUT|DELETE)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # One file: its description with a preview (GET), one more class (PATCH), delete.
+    location ~ "^/api/v1/files/f_[0-9a-f]{16}$" {
+        if ($request_method !~ ^(GET|HEAD|PATCH|DELETE)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # A file's text, always as a download: the app sends text/plain, Content-Disposition: attachment and a
+    # sandbox Content-Security-Policy of its own, and nothing here changes a header of the app's.
+    location ~ "^/api/v1/files/f_[0-9a-f]{16}/content$" {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
         auth_request /oauth2/auth;
         error_page 401 = @api_unauthorized;
         limit_req zone=harness_req burst=60 nodelay;
@@ -437,8 +604,55 @@ server {
         proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
     }
 
-    # Everything else is not part of this site: /healthz (Walter's own probe reads it locally), /dev/login
-    # (development mode only, never on this deployment), and any path the app does not have.
+    # Admin: the state of every model's breaker, hold and queue (read; the admin page polls it).
+    location = /api/v1/admin/routing {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # Admin: hold a model down, probe it, or release the hold. The route answers at once: it makes no model call.
+    location = /api/v1/admin/routing/hold {
+        if ($request_method !~ ^(POST)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=harness_req burst=60 nodelay;
+
+        include snippets/proxy-common.conf;
+        include /etc/nginx-secrets/harness-edge-auth.conf;
+        proxy_set_header X-Forwarded-User   $auth_user;
+        proxy_set_header X-Forwarded-Email  $auth_email;
+        proxy_set_header X-Forwarded-Groups $auth_groups;
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        proxy_pass http://${BACKEND_WG_IP}:${HARNESS_PORT}$uri$is_args$args;
+    }
+
+    # Everything else is not part of this site: /healthz (Walter's own probe reads it locally), /metrics and
+    # /readyz (Walter's Prometheus scrapes them locally with their own token), /dev/login (development mode
+    # only, never on this deployment), and any path the app does not have.
     location / {
         return 404;
     }

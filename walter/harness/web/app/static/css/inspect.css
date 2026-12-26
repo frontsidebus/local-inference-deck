@@ -1,0 +1,188 @@
+/* The inspector panel, the agent map and the timeline (js/views/inspector.js, agentmap.js, timeline.js).
+   Colour is a token of app.css or a mix of tokens. An SVG node carries no paint of its own: every fill and
+   stroke is set here, by class. A state is told by a glyph and a line style as well as by a colour. */
+
+/* ---------- the panel ----------
+   Where it stands is the chat view's (css/v2.css, .chat-side): beside the transcript from 1180 px, in its
+   place below. The panel itself fills the room it is given, at any width. */
+.insp { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.insp-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 0 6px; }
+/* inside the chat view's side panel, which has a title and a Close button of its own */
+.chat-side .insp-title, .chat-side .insp-close { display: none; }
+.insp-title { margin: 0; flex: 1 1 auto; min-width: 0; font: 700 12px/1.2 var(--f-head); letter-spacing: .18em; text-transform: uppercase; color: var(--cp-cyan); }
+.insp-turn { flex: 0 1 auto; min-width: 0; max-width: 60%; }
+.insp-close { flex: none; }
+.insp-trace { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 0 0 8px; font: 11px/1.4 var(--f-mono); color: var(--cp-muted); }
+.insp-trace-l { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; }
+.insp-trace-id { color: var(--cp-text); overflow-wrap: anywhere; user-select: all; }
+.insp-copy { flex: none; }
+.insp-copied { margin: 0; }
+.insp-tabs { flex: none; display: flex; gap: 2px; padding: 0; border-bottom: 1px solid var(--cp-border); }
+.insp-tab { cursor: pointer; background: transparent; }
+.insp-body { flex: 1 1 auto; min-width: 0; padding: 10px 0 0; }
+.insp-note { margin: 0 0 8px; }
+.insp-note:empty { display: none; }
+.insp-again { margin: 0 0 10px; }
+.insp-pane { min-width: 0; }
+/* What is said about the selected run, with `Show in the transcript`, stands below the picture and the whole
+   tree; with a handful of runs that is a screen or more further down. It stays at the lower edge of the panel
+   for as long as its own place is below it, so choosing a run always shows what was chosen. */
+.insp-detail { position: sticky; bottom: 0; z-index: 1; max-height: 40vh; overflow: auto; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--cp-border); background: var(--cp-panel-2); box-shadow: 0 -8px 12px -8px var(--cp-bg); }
+.insp-detail-h { margin: 0 0 6px; font: 700 10px/1.2 var(--f-head); letter-spacing: .16em; text-transform: uppercase; color: var(--cp-muted); }
+.insp-detail-p { margin: 0 0 8px; font: 12px/1.5 var(--f-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.insp-cands { margin: 0 0 8px; padding-left: 18px; font: 11px/1.5 var(--f-mono); color: var(--cp-muted); }
+.insp-classes { margin: 0 0 8px; }
+.insp-classes .chip { white-space: normal; }
+.insp-goto { margin-top: 8px; }
+
+/* ---------- the agent map ---------- */
+.amap { min-width: 0; }
+.amap-status { margin: 0 0 6px; min-height: 16px; }
+.amap-empty, .tl-empty { margin: 0; }
+.amap-denied { margin: 6px 0 0; color: var(--cp-yellow); }
+.amap-scroll { overflow: auto; max-height: 62vh; border: 1px solid var(--cp-border); background: var(--cp-bg); scrollbar-color: var(--cp-border) transparent; }
+.amap-svg { display: block; max-width: none; font: 11px/1 var(--f-mono); }
+.amap-groups, .amap-edges, .amap-nodes { pointer-events: auto; }
+.amap-labels { pointer-events: none; }
+
+.gn { cursor: pointer; }
+.gn-box { fill: var(--cp-panel-2); stroke: var(--cp-border); stroke-width: 1.5; }
+.gn.is-selected .gn-box { stroke: var(--cp-cyan); stroke-width: 2.5; }
+.gn-glyph { fill: var(--cp-muted); font-size: 13px; }
+.gn-name { fill: var(--cp-text); font-weight: 700; }
+.gn-model { fill: var(--cp-text); font-size: 10px; }
+.gn-now { fill: var(--cp-cyan); }
+.gn-struck { fill: var(--cp-muted); text-decoration: line-through; }
+.gn-reason { fill: var(--cp-yellow); font-size: 10px; }
+.gn-act { fill: var(--cp-text); font-size: 10px; }
+.gn-stats { fill: var(--cp-muted); font-size: 10px; }
+.gn-ticks { pointer-events: none; }
+.gn-tick { fill: var(--cp-border); }
+.gn-tick.is-done { fill: var(--cp-cyan); }
+.gn-chip { fill: var(--cp-muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+.gn-chip-confidential, .gn-chip-private { fill: var(--cp-magenta); }
+.gn-chip-hostile { fill: var(--cp-red); }
+.gn-chip-external { fill: var(--cp-yellow); }
+.gn-chip-internal { fill: var(--cp-muted); }
+/* the state: a border style and the glyph's colour, beside the glyph itself */
+.gn-planned .gn-box { stroke-dasharray: 6 4; fill: transparent; }
+.gn-queued .gn-box { stroke-dasharray: 2 4; }
+.gn-waiting .gn-box { stroke: var(--cp-yellow); stroke-dasharray: 2 4; }
+.gn-thinking .gn-box, .gn-writing .gn-box, .gn-tool .gn-box { stroke: var(--cp-cyan); }
+.gn-workers .gn-box { stroke: var(--cp-purple); stroke-dasharray: 10 3; }
+.gn-approval .gn-box { stroke: var(--cp-yellow); stroke-width: 2.5; }
+.gn-done .gn-box { stroke: color-mix(in srgb, var(--cp-green) 55%, var(--cp-border)); }
+.gn-failed .gn-box { stroke: var(--cp-red); stroke-width: 2.5; }
+.gn-cancelled .gn-box, .gn-interrupted .gn-box { stroke: var(--cp-muted); stroke-dasharray: 1 3; }
+.gn-limit .gn-box { stroke: var(--cp-yellow); stroke-dasharray: 8 2 2 2; }
+.gn-thinking .gn-glyph, .gn-writing .gn-glyph, .gn-tool .gn-glyph { fill: var(--cp-cyan); }
+.gn-approval .gn-glyph, .gn-waiting .gn-glyph, .gn-limit .gn-glyph { fill: var(--cp-yellow); }
+.gn-workers .gn-glyph { fill: var(--cp-purple); }
+.gn-done .gn-glyph { fill: var(--cp-green); }
+.gn-failed .gn-glyph { fill: var(--cp-red); }
+.gn-more { cursor: default; }
+.gn-more .gn-box { stroke-dasharray: 3 3; fill: transparent; }
+.amap-svg.is-planned .gn { cursor: default; }
+.amap-svg.is-planned .gn-box { stroke-dasharray: 6 4; fill: transparent; }
+
+.ge { pointer-events: none; }
+.ge-line { fill: none; stroke: var(--cp-border); stroke-width: 1.5; }
+.ge-head { fill: var(--cp-border); stroke: none; }
+.ge-cross { fill: var(--cp-red); font-size: 12px; font-weight: 700; }
+.ge-delegate .ge-line { stroke: var(--cp-muted); }
+.ge-delegate .ge-head { fill: var(--cp-muted); }
+.ge-result .ge-line { stroke: var(--cp-green); stroke-dasharray: 2 3; }
+.ge-result .ge-head { fill: var(--cp-green); }
+.ge-handoff .ge-line { stroke: var(--cp-purple); stroke-width: 2; }
+.ge-handoff .ge-head { fill: var(--cp-purple); }
+.ge.is-pending .ge-line { stroke-dasharray: 5 4; opacity: .7; }
+.ge.is-active .ge-line { stroke-width: 2.5; }
+.ge.is-done .ge-line { opacity: .9; }
+.ge.is-failed .ge-line { stroke: var(--cp-red); stroke-dasharray: 1 3; }
+.ge.is-failed .ge-head { fill: var(--cp-red); }
+.ge.is-denied .ge-line { stroke: var(--cp-red); stroke-dasharray: 1 3; }
+
+.gg { pointer-events: none; }
+.gg-box { fill: color-mix(in srgb, var(--cp-purple) 7%, transparent); stroke: var(--cp-purple); stroke-width: 1; stroke-dasharray: 4 3; }
+/* the line of a frame lies over the edges that drop into its members: a rim keeps each letter clear of them */
+.gg-label { fill: var(--cp-purple); font-size: 10px; letter-spacing: .06em; paint-order: stroke; stroke: var(--cp-bg); stroke-width: 5px; stroke-linejoin: round; }
+
+/* the tree list: the map for the keyboard and the screen reader, and the only map at phone width */
+.amap-tree { list-style: none; margin: 10px 0 0; padding: 0; font: 12px/1.5 var(--f-mono); }
+.gt-kids { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--cp-border); }
+.gt { margin: 0; padding: 0; outline: none; }
+.gt-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 6px; cursor: pointer; border: 1px solid transparent; overflow-wrap: anywhere; }
+.gt-row:hover { background: color-mix(in srgb, var(--cp-cyan) 5%, transparent); }
+.gt:focus-visible > .gt-row { border-color: var(--cp-cyan); }
+.gt.is-selected > .gt-row { background: color-mix(in srgb, var(--cp-cyan) 9%, transparent); border-color: var(--cp-border); }
+.gt-glyph { flex: none; width: 14px; text-align: center; color: var(--cp-muted); }
+.gt-text { min-width: 0; }
+.gt-planned > .gt-row, .gt-queued > .gt-row, .gt-cancelled > .gt-row, .gt-interrupted > .gt-row { color: var(--cp-muted); }
+.gt-thinking > .gt-row > .gt-glyph, .gt-writing > .gt-row > .gt-glyph, .gt-tool > .gt-row > .gt-glyph { color: var(--cp-cyan); }
+.gt-approval > .gt-row > .gt-glyph, .gt-waiting > .gt-row > .gt-glyph, .gt-limit > .gt-row > .gt-glyph { color: var(--cp-yellow); }
+.gt-workers > .gt-row > .gt-glyph { color: var(--cp-purple); }
+.gt-done > .gt-row > .gt-glyph { color: var(--cp-green); }
+.gt-failed > .gt-row > .gt-glyph { color: var(--cp-red); }
+.gt-failed > .gt-row { text-decoration: underline wavy var(--cp-red); text-underline-offset: 3px; }
+.gt-more > .gt-row { color: var(--cp-muted); cursor: default; font-style: italic; }
+
+/* ---------- the timeline ---------- */
+.tl { min-width: 0; }
+.tl-sum { margin: 0 0 8px; }
+/* a chip of the summary holds a model's id with its cost and speed: a long one wraps, it is never cut */
+.tl-chip { padding: 3px 7px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.tl-scroll { overflow-x: auto; border: 1px solid var(--cp-border); background: var(--cp-bg); scrollbar-color: var(--cp-border) transparent; }
+.tl-svg { display: block; max-width: none; font: 10px/1 var(--f-mono); }
+.tl-bands, .tl-words, .tl-axis { pointer-events: none; }
+.tl-lanes, .tl-spans { pointer-events: auto; }
+.tl-row { cursor: pointer; }
+.tl-lane { fill: color-mix(in srgb, var(--cp-border) 28%, transparent); }
+.tl-root .tl-lane { fill: color-mix(in srgb, var(--cp-cyan) 7%, transparent); }
+.tl-label { fill: var(--cp-text); }
+.tl-root .tl-label { font-weight: 700; }
+.tl-tick { fill: var(--cp-muted); }
+.tl-band { stroke: none; }
+.tl-band-a { fill: color-mix(in srgb, var(--cp-purple) 14%, transparent); }
+.tl-band-b { fill: color-mix(in srgb, var(--cp-cyan) 10%, transparent); }
+.tl-verdict { fill: var(--cp-text); font-weight: 700; }
+.tl-span { stroke: var(--cp-bg); stroke-width: 1; }
+.tl-model { fill: var(--cp-cyan); }
+.tl-tool { fill: var(--cp-green); }
+.tl-workers { fill: color-mix(in srgb, var(--cp-purple) 18%, transparent); stroke: var(--cp-purple); }
+.tl-approval { fill: var(--cp-yellow); }
+.tl-queue { fill: var(--cp-muted); }
+.tl-wait { fill: color-mix(in srgb, var(--cp-muted) 60%, var(--cp-yellow)); }
+.tl-retry { fill: var(--cp-red); }
+/* after the kinds: whatever it was, it did not succeed. Hollow, so it is not the solid red of a retry's wait. */
+.tl-span.is-failed { fill: color-mix(in srgb, var(--cp-red) 22%, var(--cp-bg)); stroke: var(--cp-red); stroke-width: 1.5; }
+.tl-span.is-running { stroke: var(--cp-text); stroke-dasharray: 2 2; }
+.tl-verdicts { margin: 8px 0 0; color: var(--cp-text); }
+.tl-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; list-style: none; font: 11px/1.5 var(--f-mono); color: var(--cp-muted); }
+.tl-key { display: inline-block; width: 12px; height: 9px; margin-right: 6px; border: 1px solid transparent; }
+.tl-key-queue { background: var(--cp-muted); }
+.tl-key-wait { background: color-mix(in srgb, var(--cp-muted) 60%, var(--cp-yellow)); }
+.tl-key-model { background: var(--cp-cyan); }
+.tl-key-tool { background: var(--cp-green); }
+.tl-key-workers { background: color-mix(in srgb, var(--cp-purple) 18%, transparent); border-color: var(--cp-purple); }
+.tl-key-approval { background: var(--cp-yellow); }
+.tl-key-retry { background: var(--cp-red); }
+.tl-key-failed { background: color-mix(in srgb, var(--cp-red) 22%, var(--cp-bg)); border-color: var(--cp-red); }
+.tl-tools { margin: 8px 0 0; }
+.tl-toggle { letter-spacing: .04em; }
+.tl-table { margin-top: 8px; }
+.tl-tbl td { max-width: 260px; }
+
+/* ---------- narrower windows ---------- */
+@media (max-width: 719px) {
+  /* no room for a drawing: the tree list is the map */
+  .amap-scroll { display: none; }
+  .amap-tree { margin-top: 0; }
+}
+@media (forced-colors: active) {
+  .gn-box, .ge-line, .gg-box { stroke: CanvasText; }
+  .gn-name, .gn-model, .gn-act, .gn-stats, .gn-glyph, .gn-chip, .tl-label, .tl-tick, .tl-verdict, .gg-label { fill: CanvasText; }
+  .tl-span { fill: Highlight; }
+  .tl-span.is-failed { fill: Canvas; stroke: CanvasText; }
+  .tl-legend { display: none; }              /* one colour is left: the table has the kinds in words */
+  .gg-label { stroke: Canvas; }
+}

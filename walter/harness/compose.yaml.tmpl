@@ -18,7 +18,9 @@
 #
 # Secrets are files, never values in this file:
 #   ./secrets/app  ->  /run/secrets of app            litellm-key (a copy of the gateway's orchestrator key),
-#                                                     edge-auth, mcp-*.token, mcp-ext-<slug>.token
+#                                                     edge-auth, mcp-*.token, mcp-ext-<slug>.token,
+#                                                     metrics.token (a copy of the token Prometheus presents
+#                                                     to /metrics: /srv/monitoring/secrets/harness-metrics.token)
 #   ./secrets/mcp  ->  /run/secrets of the servers    mcp-traces.token, mcp-telemetry.token
 #   ./secrets/searxng/env  ->  the environment of searxng: one line, SEARXNG_SECRET=<value> (root 0400; read
 #                              by docker compose as an env_file, because SearXNG takes its key from the
@@ -79,6 +81,10 @@ services:
       # alone may reach this address (it is in no allow-list: web_fetch of it is refused).
       SEARXNG_URL: http://127.0.0.1:3520
       # @@endif@@
+      # The scrape token of /metrics and /readyz, at least 32 characters, and never the edge secret: a value
+      # of its own that Prometheus holds too (scripts/secrets.d/walter.sh makes both copies). While the file
+      # does not exist both routes answer 404 and everything else works (README.md). The edge proxies neither.
+      METRICS_TOKEN_FILE: /run/secrets/metrics.token
     volumes:
       - ./state:/state
       - harness-secrets:/secrets

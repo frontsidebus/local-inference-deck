@@ -1,4 +1,5 @@
-"""The admin routes (section 7.2): settings, MCP servers, web search, the model index, the audit log.
+"""The admin routes (section 7.2): settings, MCP servers, web search, the model index, routing and its
+hold switch, the audit log.
 
 Every route answers 403 `not_admin` without the role. No route returns a secret, and no handler logs a
 body: auth header values and search keys pass straight to the toolbox, which writes them to files.
@@ -13,7 +14,8 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from .api import SLUG_RE, Core, bad_request, fields, handler, json_response, not_found, query_int, read_body, require_admin
-from .contracts import HarnessError
+from .contracts import HOLD_KINDS, HarnessError
+from .settings_schema import MODEL_ID_RE
 
 NAME_MAX_CHARS = 64
 URL_MAX_CHARS = 2048
@@ -22,6 +24,7 @@ QUERY_MAX_CHARS = 400
 TOOL_NAME_MAX_CHARS = 128
 HASH_MAX_CHARS = 64  # a SHA-256 in hex
 AUDIT_DEFAULT, AUDIT_MAX = 200, 1000
+HOLD_OFF = "off"  # the route's word for releasing a hold
 NoneType = type(None)
 
 
@@ -151,6 +154,36 @@ def routes(core: Core) -> list[Route]:
         view = core.engine.model_index()
         return json_response({"index": view.get("index"), "problems": list(view.get("problems") or [])})
 
+    # --- routing (9.10) ------------------------------------------------------------------------------
+    def engine_method(name: str):
+        method = getattr(core.engine, name, None)
+        if method is None:  # an engine of version 1: it has no breaker and no holds
+            raise not_found()
+        return method
+
+    async def routing(request: Request) -> Response:
+        require_admin(request)
+        view = engine_method("routing")
+        await core.turns.follow_holds()  # what is stored never shows a hold the engine has released
+        return json_response(view())
+
+    async def hold_model(request: Request) -> Response:
+        ident = require_admin(request)
+        body = fields(await read_body(request), {"model": str, "hold": str}, required=("model", "hold"))
+        model, hold = body["model"], body["hold"]
+        if not MODEL_ID_RE.match(model):
+            raise bad_request("model is not a model id")
+        if hold != HOLD_OFF and hold not in HOLD_KINDS:
+            raise bad_request("hold must be down, probe or off")
+        hold_in_engine = engine_method("hold_model")
+        async with settings.holds_lock:  # not between the server's look at the engine and its own write
+            # the engine refuses a model the index does not list (400 bad_request) before anything is stored
+            result = hold_in_engine(model, None if hold == HOLD_OFF else hold)
+            # the engine never writes a setting: the holds are stored here, so that a restart keeps them
+            await settings.put_holds(result.get("holds") or {}, ident.user_id)
+        await core.store.a.audit(ident.user_id, "routing.hold", {"model": model, "kind": hold}, core.clock())
+        return json_response(result.get("model"))
+
     async def audit(request: Request) -> Response:
         require_admin(request)
         count = query_int(request, "limit", AUDIT_DEFAULT, 1, AUDIT_MAX)
@@ -171,5 +204,7 @@ def routes(core: Core) -> list[Route]:
         route("/search/secret", put_search_secret, ["PUT"]),
         route("/search/test", test_search, ["POST"]),
         route("/model-index", model_index, ["GET"]),
+        route("/routing", routing, ["GET"]),
+        route("/routing/hold", hold_model, ["POST"]),
         route("/audit", audit, ["GET"]),
     ]

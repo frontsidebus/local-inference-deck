@@ -1,73 +1,31 @@
-"""What the store keeps: the Turn object of 7.4, the shared seq, the history, restarts, titles."""
+"""What the store keeps: the Turn object of 7.4, the shared seq, the history, restarts, titles.
+
+The reference reducer (`reduce`) and `strip_times` are fixtures of this directory."""
 
 import copy
+import json
 
 from web_harness import contracts
 
 TURN_KEYS = {"id", "status", "reason", "mode", "model", "usage", "cost_usd", "cost_known", "fallback", "started",
-             "ended", "user", "runs"}  # fmt: skip
+             "ended", "user", "runs", "trace_id", "swarm", "swarms", "notices", "hits"}  # fmt: skip
 RUN_KEYS = {"id", "parent_run_id", "role", "task_type", "goal", "delegate_call_id", "model_requested", "model_answered",
-            "fallback", "status", "reason", "steps", "usage", "cost_usd", "items"}  # fmt: skip
+            "fallback", "status", "reason", "steps", "usage", "cost_usd", "items",
+            "selection", "timing", "swarm_id", "member", "round", "after", "max_steps"}  # fmt: skip
 MESSAGE_KEYS = {"kind", "id", "text", "reasoning", "model", "fallback_from", "synthetic", "finish_reason", "usage",
-                "cost_usd"}  # fmt: skip
+                "cost_usd", "timing"}  # fmt: skip
 TOOL_KEYS = {"kind", "id", "call_id", "name", "server", "arguments", "decision", "status", "preview", "result_chars",
-             "truncated", "data_class", "error", "approval", "child_run_id", "duration_ms"}  # fmt: skip
-
-
-def reduce(events: list[dict]) -> dict:
-    """The Turn object a client builds from the wire events: the reference for the equality of 7.4."""
-    turn: dict = {"runs": [], "user": None}
-    runs: dict[str, dict] = {}
-    tools: dict[str, dict] = {}
-    for e in events:
-        kind = e["type"]
-        if kind == "turn.started":
-            turn.update(id=e["turn_id"], mode=e["mode"], model=e["model"])
-        elif kind == "run.started":
-            run = {"id": e["run_id"], "parent_run_id": e["parent_run_id"], "role": e["role"],
-                   "task_type": e["task_type"], "goal": e["goal"], "delegate_call_id": e["delegate_call_id"],
-                   "model_requested": e["model"], "model_answered": None, "fallback": False, "status": "running",
-                   "reason": None, "steps": 0, "usage": {}, "cost_usd": None, "items": []}  # fmt: skip
-            runs[e["run_id"]] = run
-            turn["runs"].append(run)
-        elif kind == "message.completed":
-            if e["role"] == "user":
-                turn["user"] = {"id": e["message_id"], "text": e["text"]}
-            else:
-                runs[e["run_id"]]["items"].append({
-                    "kind": "message", "id": e["message_id"], "text": e["text"], "reasoning": e["reasoning"],
-                    "model": e["model"], "fallback_from": e["fallback_from"], "synthetic": e["synthetic"],
-                    "finish_reason": e["finish_reason"], "usage": e["usage"], "cost_usd": e["cost_usd"],
-                })  # fmt: skip
-        elif kind == "tool.started":
-            tool = {"kind": "tool", "id": e["tool_call_id"], "call_id": e["call_id"], "name": e["name"],
-                    "server": e["server"], "arguments": e["arguments"], "decision": e["decision"], "status": "running",
-                    "preview": "", "result_chars": 0, "truncated": False, "data_class": None, "error": None,
-                    "approval": None, "child_run_id": None, "duration_ms": 0}  # fmt: skip
-            tools[e["tool_call_id"]] = tool
-            runs[e["run_id"]]["items"].append(tool)
-        elif kind == "approval.resolved":
-            tools[e["tool_call_id"]]["approval"] = {"decision": e["decision"], "by": e["by"]}
-        elif kind == "tool.completed":
-            tools[e["tool_call_id"]].update({k: e[k] for k in ("status", "preview", "result_chars", "truncated",
-                                                               "data_class", "error", "child_run_id", "duration_ms")})  # fmt: skip
-        elif kind == "run.completed":
-            runs[e["run_id"]].update({k: e[k] for k in ("status", "reason", "steps", "usage", "cost_usd",
-                                                        "model_answered", "fallback")})  # fmt: skip
-        elif kind == "turn.completed":
-            turn.update({k: e[k] for k in ("status", "reason", "usage", "cost_usd", "cost_known", "fallback")})
-    return turn
-
-
-def without_times(turn: dict) -> dict:
-    out = copy.deepcopy(turn)
-    out.pop("started", None), out.pop("ended", None)
-    return out
+             "truncated", "data_class", "error", "approval", "child_run_id", "duration_ms",
+             "rule", "timing", "artifact"}  # fmt: skip
+SWARM_KEYS = {"id", "run_id", "tool_call_id", "name", "pattern", "members", "rounds_max", "runs_max", "status",
+              "stop_reason", "rounds", "runs", "verdict", "tally", "usage", "cost_usd"}  # fmt: skip
 
 
 def check_fields(turn: dict) -> None:
     assert set(turn) == TURN_KEYS
-    assert set(turn["user"]) == {"id", "text"}
+    assert set(turn["user"]) == {"id", "text", "attachments"}
+    for swarm in turn["swarms"]:
+        assert set(swarm) == SWARM_KEYS
     assert set(turn["usage"]) == set(contracts.USAGE_KEYS)
     for run in turn["runs"]:
         assert set(run) == RUN_KEYS
@@ -75,7 +33,7 @@ def check_fields(turn: dict) -> None:
             assert set(item) == (MESSAGE_KEYS if item["kind"] == "message" else TOOL_KEYS), item["kind"]
 
 
-def test_single_turn_reload_equals_the_stream(h):
+def test_single_turn_reload_equals_the_stream(h, reduce, strip_times):
     cid = h.conversation(mode="single", model="coder")
     tid, events = h.run_turn(cid)
     body = h.get(f"/api/v1/conversations/{cid}").json()
@@ -84,7 +42,7 @@ def test_single_turn_reload_equals_the_stream(h):
     assert body["conversation"]["taint"] == ["external"]
     (turn,) = body["turns"]
     check_fields(turn)
-    assert without_times(turn) == reduce(events)
+    assert strip_times(turn) == reduce(events)
     assert turn["started"] <= turn["ended"]
     (run,) = turn["runs"]
     assert [item["kind"] for item in run["items"]] == ["message", "tool", "message"]
@@ -96,12 +54,27 @@ def test_single_turn_reload_equals_the_stream(h):
     assert run["items"][2]["text"].startswith("The handbook says container logs")
 
 
-def test_orchestrator_turn_reload_equals_the_stream(h):
+def test_a_reload_still_has_what_the_turn_was_warned_about(h):
+    """`notice` and `limit.hit` are part of the Turn, with their words: the journal keeps their codes only."""
+    cid = h.conversation(mode="single", model="coder")
+    tid, _ = h.run_turn(cid)
+    (before,) = h.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    assert before["notices"] == [] and before["hits"] == []
+    head = {"level": "warn", "code": "upload_head_only", "message": "only the beginning of app.log is in the prompt", "run_id": None}
+    retry = {"level": "info", "code": "gateway_retry", "message": "trying again", "run_id": before["runs"][0]["id"]}
+    hit = {"scope": "turn", "run_id": None, "limit": "cost", "value": 2.0, "max": 1.0}
+    for seq, event in enumerate([{"type": "notice", **head}, {"type": "limit.hit", **hit}, {"type": "notice", **retry}], 500):
+        h.core.store.apply_event(event, seq=seq, turn_id=tid, conversation_id=cid, user_id="alice", ts=before["ended"])
+    (after,) = h.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    assert after == {**before, "notices": [head, retry], "hits": [hit]}
+
+
+def test_orchestrator_turn_reload_equals_the_stream(h, reduce, strip_times):
     cid = h.conversation(mode="orchestrator", model="frontier/claude-fable-5-2")
     tid, events = h.run_turn(cid)
     (turn,) = h.get(f"/api/v1/conversations/{cid}").json()["turns"]
     check_fields(turn)
-    assert without_times(turn) == reduce(events)
+    assert strip_times(turn) == reduce(events)
     root, logs, research = turn["runs"]  # in the order of run.started
     assert (root["role"], logs["role"], research["role"]) == ("root", "worker", "worker")
     assert (logs["task_type"], logs["model_requested"]) == ("logs", "coder")
@@ -122,7 +95,7 @@ def test_a_stored_taint_only_grows(h):
     tid, events = h.run_turn(cid)
     taint = lambda: h.get(f"/api/v1/conversations/{cid}").json()["conversation"]["taint"]  # noqa: E731
     assert taint() == ["external", "internal"]
-    where = {"turn_id": tid, "conversation_id": cid, "user_id": "alice", "ts": h.clock()}
+    where = {"seq": len(events) + 1, "turn_id": tid, "conversation_id": cid, "user_id": "alice", "ts": h.clock()}
     h.core.store.apply_event({"type": "taint.changed", "taint": ["private"]}, **where)
     assert taint() == ["external", "internal", "private"]
     h.core.store.apply_event({"type": "taint.changed", "taint": []}, **where)
@@ -298,13 +271,103 @@ def test_what_an_interrupted_turn_spent_counts_towards_the_daily_cap(harness):
     assert h3.get(f"/api/v1/conversations/{cid}").json()["turns"][0]["cost_usd"] == 0.6
 
 
+def test_an_interrupted_run_keeps_its_steps_and_who_answered(harness):
+    """What the stream said of an open run is in its row while it runs: a restart at any point leaves the
+    steps and the answering model that a client had counted up to there, never less than the run's items."""
+    h = harness()
+    root, worker = None, None
+    for event in h.engine._transcripts["orchestrator"]:
+        if event["type"] == "run.started":
+            root, worker = root or event["run_id"], event["run_id"]
+        elif event["type"] == "model.info" and event["run_id"] == root:  # the budget breaker answered the root
+            event.update(answered="coder", fallback=True)
+    assert root != worker
+    cid = h.conversation(mode="orchestrator")
+    h.engine.hold_at = "turn.completed"  # recover() is given a copy of every state of the database up to here
+    h.engine.gate.clear()
+    states, store = [], h.core.store
+
+    def copied(db, event, **where):
+        """The runs of the turn as this event leaves them, open ones only."""
+        states.append((event, [dict(r) for r in db.execute("SELECT * FROM runs WHERE turn_id = ?", (where["turn_id"],))]))
+
+    store.on_event("*", copied)
+    tid = h.start(cid).json()["turn_id"]
+    h.wait_for(lambda: any(e["type"] == "run.completed" and e["run_id"] == h.core.hub._turns[tid].root_run for e in h.events(tid)))
+    steps, answered, fallback = {}, {}, {}
+    for event, rows in states:
+        run = event.get("run_id")
+        if event["type"] == "step.started":
+            steps[run] = event["step"]
+        elif event["type"] == "model.info":
+            answered[run], fallback[run] = event["answered"], event["fallback"] or fallback.get(run, False)
+        for row in rows:
+            if row["status"] == "running":
+                assert (row["steps"], row["model_answered"], bool(row["fallback"])) == (
+                    steps.get(row["id"], 0), answered.get(row["id"]), fallback.get(row["id"], False)), event["type"]  # fmt: skip
+    assert max(steps.values()) >= 2 and any(fallback.values())
+
+
+def test_a_restart_leaves_steps_answering_model_and_fallback(harness):
+    h = harness()
+    for event in h.engine._transcripts["single"]:
+        if event["type"] == "model.info":
+            event.update(answered="coder-fast", fallback=True)
+    cid = h.conversation()
+    h.engine.hold_at = "tool.completed"
+    h.engine.gate.clear()
+    tid = h.start(cid, "a question").json()["turn_id"]
+    h.wait_event(tid, "approval.requested")
+    h2 = restart(harness, h)
+    (turn,) = h2.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    (run,) = turn["runs"]
+    assert (run["status"], run["steps"], run["model_answered"], run["fallback"]) == ("interrupted", 1, "coder-fast", True)
+    assert turn["fallback"] is True
+
+
+def test_a_failover_forgets_who_answered_before_it(h):
+    """Like the engine's own `run.completed`: after a failover nobody has answered until the new model does."""
+    store, (cid, tid, run) = h.core.store, ("c_00000000000000f1", "t_00000000000000f1", "r_00000000000000f1")
+    with store.tx() as db:
+        db.execute("INSERT INTO conversations (id, user_id, title, mode, model, options, created, updated) "
+                   "VALUES (?, 'alice', 'x', 'single', 'coder', '{}', 1, 1)", (cid,))  # fmt: skip
+    store.insert_turn(turn_id=tid, cid=cid, user_id="alice", client_id="k", mode="single", model="coder", text="x", now=1.0)
+
+    def apply(seq, event):
+        store.apply_event({"run_id": run, **event}, seq=seq, turn_id=tid, conversation_id=cid, user_id="alice", ts=2.0)
+        return tuple(store.rows("SELECT model_requested, model_answered, steps, fallback FROM runs WHERE id = ?", (run,))[0])
+
+    info = {"type": "model.info", "message_id": "m_00000000000000f1", "requested": "coder", "fallback": False}
+    apply(1, {"type": "run.started", "parent_run_id": None, "role": "root", "task_type": None, "goal": None,
+              "delegate_call_id": None, "model": "coder"})  # fmt: skip
+    assert apply(2, {"type": "step.started", "step": 1}) == ("coder", None, 1, 0)
+    assert apply(3, {**info, "answered": "coder"}) == ("coder", "coder", 1, 0)
+    moved = {"type": "model.failover", "from": "coder", "to": "coder-fast", "reason": "not_answering", "selection": {}}
+    assert apply(4, moved) == ("coder-fast", None, 1, 0)
+    assert apply(5, {**info, "answered": "coder-fast"}) == ("coder-fast", "coder-fast", 1, 0)
+
+
+def test_a_turn_the_core_closes_names_who_answered(h, reduce, strip_times):
+    h.engine.crash_at = "tool.completed"
+    cid = h.conversation()
+    _, events = h.run_turn(cid)
+    (run,) = [e for e in events if e["type"] == "run.completed"]
+    info = [e for e in events if e["type"] == "model.info"][-1]
+    assert run["status"] == "failed" and (run["model_answered"], run["fallback"]) == (info["answered"], info["fallback"])
+    (turn,) = h.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    assert strip_times(turn) == reduce(events)
+
+
 def test_a_turn_without_a_user_message_gets_no_closing_message(harness):
+    """A turn of version 1: nothing holds what the user sent (`user_text` is NULL)."""
     h = harness()
     cid = h.conversation(mode="orchestrator")
     h.engine.hold_at = "run.started"
     h.engine.gate.clear()
     tid = h.start(cid).json()["turn_id"]
     h.wait_event(tid, "turn.started")
+    with h.core.store.tx() as db:
+        db.execute("UPDATE turns SET user_text = NULL WHERE id = ?", (tid,))
     h2 = restart(harness, h)
     (turn,) = h2.get(f"/api/v1/conversations/{cid}").json()["turns"]
     assert turn["status"] == "interrupted" and turn["user"] is None
@@ -331,11 +394,77 @@ def test_a_turn_that_had_answered_keeps_its_answer(harness):
     assert not any(item.get("synthetic") for run in turn["runs"] for item in run["items"])
 
 
-def test_completed_turns_survive_a_restart_unchanged(harness):
+def test_completed_turns_survive_a_restart_unchanged(harness, reduce, strip_times):
     h = harness()
     cid = h.conversation(mode="orchestrator", model="frontier/claude-fable-5-2")
     _, events = h.run_turn(cid)
     before = h.get(f"/api/v1/conversations/{cid}").json()
     h2 = restart(harness, h)
     assert h2.get(f"/api/v1/conversations/{cid}").json() == before
-    assert without_times(before["turns"][0]) == reduce(events)
+    assert strip_times(before["turns"][0]) == reduce(events)
+
+
+def test_a_lone_surrogate_of_a_model_or_a_tool_cannot_end_a_turn(h):
+    """What a model or a tool wrote is made storable once, in the hub: the rows, the events in memory and
+    the stream say the same, with a question mark for what is no character."""
+    half = "half \ud83d"
+    arguments = contracts.display_arguments("artifact_write", '{"name":"a.md","content":"hello","title":"Report \\ud83d"}')
+    assert "\ud83d" in arguments  # the case the hub is there for
+    h.engine._transcripts = copy.deepcopy(h.engine._transcripts)
+    for event in h.engine._transcripts["orchestrator"]:
+        if event["type"] == "tool.started":
+            event["arguments"] = arguments
+        elif event["type"] == "tool.completed":
+            event["preview"], event["private"] = half, {"result": half}
+            event["error"] = {"code": "tool_error", "message": half}
+        elif event["type"] in ("text.delta", "reasoning.delta"):
+            event["text"] = half
+        elif event["type"] == "message.completed" and event["role"] == "assistant":
+            event["text"], event["reasoning"] = half, half
+    cid = h.conversation(mode="orchestrator")
+    tid, events = h.run_turn(cid)
+    assert events[-1]["type"] == "turn.completed" and events[-1]["status"] == "completed"
+    json.dumps(events, ensure_ascii=False).encode("utf-8")
+    assert h.get(f"/api/v1/turns/{tid}/events").status_code == 200
+    started = [e for e in events if e["type"] == "tool.started"]
+    assert started and all(json.loads(e["arguments"])["title"] == "Report ?" for e in started)
+    rows = h.core.store.rows("SELECT arguments, result FROM tool_calls WHERE turn_id = ?", (tid,))
+    assert {r["arguments"] for r in rows} == {started[0]["arguments"]} and "half ?" in {r["result"] for r in rows}
+    assert "half ?" in {e["text"] for e in events if e["type"] == "text.delta"}
+
+
+def test_an_accepted_message_survives_a_restart_before_the_engine_stored_it(harness):
+    """6.2: the 202 promises the message. The engine may wait for the gateway before its first event, and
+    the process may stop in that window, or between the turn's first events and the user's message."""
+    h = harness()
+    cid = h.conversation()
+    h.engine.hold_when = lambda index, event: True
+    h.engine.gate.clear()
+    tid = h.start(cid, "do not lose this").json()["turn_id"]
+    assert h.events(tid) == []
+    h2 = restart(harness, h)
+    (turn,) = h2.get(f"/api/v1/conversations/{cid}").json()["turns"]
+    assert turn["status"] == "interrupted" and turn["user"]["text"] == "do not lose this"
+    (run,) = turn["runs"]
+    assert (run["role"], run["status"], run["model_requested"], run["steps"]) == ("root", "interrupted", "coder", 0)
+    assert [item["synthetic"] for item in run["items"]] == [True]
+    history = [
+        {"role": "user", "content": "do not lose this"},
+        {"role": "assistant", "content": contracts.closing_message("interrupted by a restart")["content"]},
+    ]
+    assert h2.core.store.history(cid) == history
+
+    # with a stored root run the message goes into that run
+    other = h2.conversation()
+    h2.engine.hold_when = lambda index, event: event["type"] == "message.completed"
+    h2.engine.gate.clear()
+    tid = h2.start(other, "nor this").json()["turn_id"]
+    started = h2.wait_event(tid, "run.started")
+    h3 = restart(harness, h2)
+    (turn,) = h3.get(f"/api/v1/conversations/{other}").json()["turns"]
+    assert turn["user"]["text"] == "nor this" and [r["id"] for r in turn["runs"]] == [started["run_id"]]
+    assert h3.core.store.history(cid) == history  # and a second restart adds nothing to the first
+
+    # once the message is stored the turn's row holds no second copy
+    tid, _ = h3.run_turn(cid, "a turn that runs")
+    assert h3.core.store.rows("SELECT user_text FROM turns WHERE id = ?", (tid,))[0][0] is None

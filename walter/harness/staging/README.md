@@ -28,6 +28,7 @@ What it is and is not:
 | A running traces console | port 3400 on the backend address | Only for the trace tools (the profile `traces`). |
 | The telemetry app and Prometheus | ports 3200 and 9090 | For the telemetry tools. Without them the tools answer with errors and the rest works. |
 | A key for SearXNG, and its image | `secrets/searxng/env`; `SEARXNG_IMAGE` in `.env` | Only for web search (the profile `search`). |
+| A scrape token | `secrets/app/metrics.token` | Optional, only for `/metrics` and `/readyz` ([Metrics and readiness](#metrics-and-readiness)). Without the file both routes answer 404. |
 
 ## Steps
 
@@ -139,6 +140,36 @@ To remove it again: take `search` out of `COMPOSE_PROFILES`, empty `SEARXNG_URL`
 `SEARXNG_URL` the default provider is `off` again, unless an admin stored `searxng`; then the search tool
 answers that no SearXNG URL is configured.
 
+## Metrics and readiness
+
+Version 2 has two routes for Prometheus, `/metrics` and `/readyz` (ARCHITECTURE.md sections 7.8 and 9.13).
+They are outside the edge secret and the identity headers and have a bearer token of their own, which the
+app reads from the file `METRICS_TOKEN_FILE` names (`/run/secrets/metrics.token`, so
+`secrets/app/metrics.token` here). The compose file always sets the variable; the file is optional. Without
+it, or with fewer than 32 characters in it, both routes answer 404, the app says so once in its log, and
+everything else works.
+
+```sh
+cd walter/harness/staging
+
+# the scrape token: a value of its own, never the edge secret (a request that presents the edge secret
+# on these routes is 401 like any wrong token)
+openssl rand -hex 32 | sudo tee secrets/app/metrics.token >/dev/null
+sudo chown root:10004 secrets/app/metrics.token && sudo chmod 0440 secrets/app/metrics.token
+# optional: the app reads the file at each request; a restart only renews its start-up line about the routes
+docker compose -f compose.staging.yaml restart app
+
+# 200 and the text exposition; 401 without the header or with another value
+curl -s -H "Authorization: Bearer $(sudo cat secrets/app/metrics.token)" http://127.0.0.1:3500/metrics | head -n 20
+# 200 or 503 and one JSON object: the store, the gateway, the key, each model, each built-in server
+curl -s -H "Authorization: Bearer $(sudo cat secrets/app/metrics.token)" http://127.0.0.1:3500/readyz
+```
+
+`/healthz` stays a constant `ok` and needs no token; the container's healthcheck uses it. Staging adds no
+scrape job: the backend's Prometheus is not this project's to change. To look at the series there, the
+owner adds a job by hand, as for production (the component's README, "Version 2: the owner's steps at the
+edge and in Prometheus"), with the target `127.0.0.1:3500` and a copy of the token that Prometheus can read.
+
 ## Reaching it
 
 From the workstation:
@@ -158,7 +189,9 @@ sudo python3 walter/harness/demo/scenario.py --base http://127.0.0.1:3500 --live
 ```
 
 `--live` skips the steps that need the fake model's directives; the steps that remain are the health and
-static checks, the edge secret, a plain turn on a local model and the isolation of two users. The script
+static checks, the edge secret, a plain turn on a local model and the isolation of two users. Staging has
+no edge in front of it, so the routes version 2 adds (files, artifacts, the trace of a turn, teams, admin
+routing) work here without the edge locations that production still needs. The script
 reads the edge secret from the file (hence `sudo`) and sends it as the edge would; it prints no part of it.
 It needs `httpx` on the machine it runs on. Tier B in ARCHITECTURE.md section 18 lists
 what to look at by hand, and section 22 the assumptions this run is meant to confirm.
@@ -173,6 +206,7 @@ staging/
   .env                   yours, not committed
   state/                 0750 10004:10004   harness.db, user-salt, tools/        -> /state
   secrets/app/           0750 root:10004    litellm-key, edge-auth, mcp-*.token  -> /run/secrets of app (read-only)
+                                            metrics.token (optional)
   secrets/mcp/           0750 root:10005    mcp-*.token                          -> /run/secrets of the servers (read-only)
   secrets/searxng/env    0600 yours         SEARXNG_SECRET=...                   read by docker compose, not mounted
 ```
@@ -181,7 +215,8 @@ staging/
 edit takes effect with `docker compose -f compose.staging.yaml restart app`.
 
 Secrets entered in the admin UI (MCP auth headers, a search key) go to the named volume, mode 0600, and
-are in no backup.
+are in no backup. Uploads and artifacts are rows of `state/harness.db`, not files of their own: nothing
+else appears under `state/`.
 
 ## Remove it
 

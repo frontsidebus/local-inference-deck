@@ -94,6 +94,7 @@ class Assembler:
         self._fields: dict = {}
         self.finish_reason: str | None = None
         self.usage: dict | None = None  # the gateway's usage object, as sent
+        self.started = False  # a chunk carried text, reasoning or a tool-call delta: the first one ends the ttft (8.3)
 
     # --- input -----------------------------------------------------------------------------------------
     def feed(self, chunk: dict) -> list[tuple[str, str]]:
@@ -113,10 +114,12 @@ class Assembler:
         reasoning = delta.get("reasoning_content")
         if isinstance(reasoning, str) and reasoning:
             self._reasoning.append(reasoning)
+            self.started = True
             out.append(("reasoning", reasoning))
         content = delta.get("content")
         if isinstance(content, str) and content:
             self._text.append(content)
+            self.started = True
             out.append(("text", content))
         blocks = delta.get("thinking_blocks")
         if isinstance(blocks, list):
@@ -130,6 +133,7 @@ class Assembler:
         if isinstance(calls, list):
             for item in calls:
                 if isinstance(item, dict):
+                    self.started = True
                     self._tool_call(item)
         return out
 

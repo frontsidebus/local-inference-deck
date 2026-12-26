@@ -5,9 +5,22 @@ by the user's text), `GET /v1/model/info` (prices for the frontier routes of the
 `GET /key/info` (spend 1.23, budget 25). Bearer key `demo-key`. No model, no network.
 
 It also keeps the chat requests it received and shows them at `GET /demo/requests` (same key), which is how
-the acceptance steps look at what the engine sent.
+the acceptance steps look at what the engine sent: the body's fields, the `User-Agent`, the `traceparent`
+and the time each arrived.
+
+Version 2 adds three switches (same key), for the steps about a model that is off, a model that serves one
+agent at a time and a gateway that restarts:
+
+    POST /demo/down  {"model": id, "down": bool, "how"?: "error" | "hang" | "429"}
+                     while a model is down every chat request for it is answered 503 without a body
+                     (`error`, the default), not answered at all until the client gives up (`hang`), or
+                     answered 429 without Retry-After (`429`)
+    POST /demo/slow  {"model": id, "delay_s": n}    every chat request for the model takes that long
+    POST /demo/drop  {"seconds": n}                 for that long every chat connection is closed without a
+                                                    response: a gateway restart as the app sees it
 
     python3 fake_gateway.py --port 47400 --index ../model-index.toml
+    python3 fake_gateway.py --write-index <file> --index ../model-index.toml   (the demo's index, see below)
 """
 
 from __future__ import annotations
@@ -33,7 +46,16 @@ FALLBACK_HEADER = "x-spark-frontier-fallback"
 SPEND_USD, BUDGET_USD = 1.23, 25.0
 SLOW_CHUNKS, SLOW_INTERVAL_S = 40, 0.1
 REPORT_CHARS = 200
-REQUESTS_KEPT = 500
+REQUESTS_KEPT = 5000
+LONG_LINES_MAX = 20_000
+HOWS = ("error", "hang", "429")
+HANG_MAX_S = 900.0  # a hanging request is given up by the fake itself after this long
+HANG_POLL_S = 0.2
+SLOW_MAX_S, DROP_MAX_S = 120.0, 600.0
+DEMO_FIRST_BYTE_S = 5  # the demo's index gives coder-fast this bound, so the `hang` case takes seconds
+DEMO_INTERMITTENT = "coder-fast"
+CHAT_PATH = "/v1/chat/completions"
+CHAT_REQUEST_LINE = f"POST {CHAT_PATH}".encode()
 THINKING_SIGNATURE = "demo-signature-0001"
 THOUGHT_SIGNATURE = "demo-thought-signature-0001"
 DEFAULT_INDEX = Path(__file__).resolve().parents[1] / "model-index.toml"
@@ -41,6 +63,23 @@ DEFAULT_INDEX = Path(__file__).resolve().parents[1] / "model-index.toml"
 PRICES = {"anthropic": (8.0, 40.0, 0.8), "openai": (5.0, 20.0, 0.5), "gemini": (2.0, 10.0, 0.2)}
 DEFAULT_PRICE = (4.0, 16.0, 0.4)
 CONTEXT_RE = re.compile(r"^\[context: [^\n]*\]\n\n")
+VERDICT_RE = re.compile(r"!verdict[ \t]+(approve|reject|abstain)\b")
+LONG_RE = re.compile(r"!long[ \t]+(\d{1,6})\b")
+ROUND_RE = re.compile(r"; round=(\d{1,2})[;)]")
+
+
+def demo_index_text(source: str) -> str:
+    """The checked-in model index with `first_byte_s` for the intermittent local model (section 15.3)."""
+    header = f'[models."{DEMO_INTERMITTENT}"]'
+    if header not in source:
+        raise SystemExit(f"the model index has no table {header}")
+    head, _, tail = source.partition(header)
+    return f"{head}{header}\nfirst_byte_s = {DEMO_FIRST_BYTE_S}{tail}"
+
+
+def write_demo_index(source: Path, target: Path) -> Path:
+    target.write_text(demo_index_text(Path(source).read_text(encoding="utf-8")), encoding="utf-8")
+    return target
 
 
 def load_models(index_file: Path) -> dict[str, dict]:
@@ -97,8 +136,12 @@ def directives(lines: list[str], tools: list[str], call_prefix: str) -> list[dic
     return calls
 
 
-def script(model: dict, model_id: str, messages: list[dict], tools: list[str]) -> Plan:
-    """Decide from the last message, first match wins (the table of section 15.3)."""
+def script(model: dict, model_id: str, messages: list[dict], tools: list[str], round_no: int = 1) -> Plan:
+    """Decide from the last message, first match wins (the table of section 15.3).
+
+    `round_no` is the round of a swarm member (the user agent's `round=`): a member starts every run without
+    an assistant message, so in a text with `!then` its round picks the stage. That is how one text makes a
+    critic reject in the first round and approve in the second."""
     plan = Plan()
     frontier = model["route"] == "frontier"
     profile = model["profile"]
@@ -113,6 +156,10 @@ def script(model: dict, model_id: str, messages: list[dict], tools: list[str]) -
         else:
             stages[-1].append(line)
     stage = sum(1 for m in since if m.get("role") == "assistant")
+    if len(stages) > 1:
+        stage += max(0, round_no - 1)
+    # `!verdict` is read from the stage that is obeyed; past the last stage, and without `!then`, from the text
+    staged = "\n".join(stages[stage]) if 1 < len(stages) > stage else text
     prefix = "toolu_" if profile == "anthropic" else "call_"
     calls = directives(stages[stage], tools, prefix) if stage < len(stages) else []
     last = messages[-1] if messages else {}
@@ -157,6 +204,14 @@ def script(model: dict, model_id: str, messages: list[dict], tools: list[str]) -
         say("Fallback answer from the local model: " + text.replace("!fallback", "").strip())
     elif "!fail" in text:
         plan.status = 500
+    elif VERDICT_RE.search(staged):
+        verdict = VERDICT_RE.search(staged).group(1)
+        think("The user names the verdict. ", "I will end with it.")
+        say(f"Read {len(text)} characters of material.\nVERDICT: {verdict}")
+    elif LONG_RE.search(text):
+        count = min(LONG_LINES_MAX, int(LONG_RE.search(text).group(1)))
+        lines = "".join(f"line {n} of {count}\n" for n in range(1, count + 1))
+        say(lines, max(1, min(40, count)))
     else:
         think("The user wants an echo. ", "I will repeat the text.")
         say("Echo: " + text)
@@ -164,10 +219,71 @@ def script(model: dict, model_id: str, messages: list[dict], tools: list[str]) -
 
 
 # --- the app ---------------------------------------------------------------------------------------------
-def create_app(index_file: Path | None = None, key: str = DEMO_KEY) -> Starlette:
+def create_app(index_file: Path | None = None, key: str = DEMO_KEY, *, clock=time.time,
+               sleep=asyncio.sleep) -> Starlette:  # fmt: skip
+    """`clock` and `sleep` are what the switches measure and wait with: the in-process tests hand over a
+    clock that their waits move forward."""
     models = load_models(Path(index_file or DEFAULT_INDEX))
     requests: list[dict] = []
     counter = {"n": 0}
+    down: dict[str, str] = {}  # model -> how
+    slow: dict[str, float] = {}  # model -> seconds per chat request
+    drop = {"until": 0.0}
+
+    def dropping() -> bool:
+        return clock() < drop["until"]
+
+    async def switch_body(request: Request) -> dict | None:
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else None
+
+    def bad(message: str) -> Response:
+        return JSONResponse({"error": {"message": message}}, status_code=400)
+
+    def switches() -> dict:
+        return {"down": dict(down), "slow": dict(slow), "drop_s": max(0.0, round(drop["until"] - clock(), 3))}
+
+    async def set_down(request: Request) -> Response:
+        if not authorised(request):
+            return refuse()
+        body = await switch_body(request)
+        if body is None or body.get("model") not in models or not isinstance(body.get("down"), bool):
+            return bad('the body is {"model": id, "down": bool, "how"?: "error" | "hang" | "429"}')
+        how = body.get("how", "error")
+        if how not in HOWS:
+            return bad("how is one of error, hang, 429")
+        if body["down"]:
+            down[body["model"]] = how
+        else:
+            down.pop(body["model"], None)
+        return JSONResponse(switches())
+
+    async def set_slow(request: Request) -> Response:
+        if not authorised(request):
+            return refuse()
+        body = await switch_body(request)
+        delay = body.get("delay_s") if body else None
+        if body is None or body.get("model") not in models or isinstance(delay, bool) \
+                or not isinstance(delay, (int, float)) or not 0 <= delay <= SLOW_MAX_S:
+            return bad('the body is {"model": id, "delay_s": seconds}')
+        if delay:
+            slow[body["model"]] = float(delay)
+        else:
+            slow.pop(body["model"], None)
+        return JSONResponse(switches())
+
+    async def set_drop(request: Request) -> Response:
+        if not authorised(request):
+            return refuse()
+        body = await switch_body(request)
+        seconds = body.get("seconds") if body else None
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= DROP_MAX_S:
+            return bad('the body is {"seconds": n}')
+        drop["until"] = clock() + float(seconds)
+        return JSONResponse(switches())
 
     def authorised(request: Request) -> bool:
         given = request.headers.get("authorization", "")
@@ -222,11 +338,26 @@ def create_app(index_file: Path | None = None, key: str = DEMO_KEY) -> Starlette
         tools = [t["function"]["name"] for t in body.get("tools") or []
                  if isinstance(t, dict) and isinstance(t.get("function"), dict) and "name" in t["function"]]  # fmt: skip
         counter["n"] += 1
-        requests.append({"n": counter["n"], "ts": time.time(), "model": model_id, "user": body.get("user"),
-                         "user_agent": request.headers.get("user-agent", ""), "tools": tools,
-                         "fields": sorted(body), "messages": messages})  # fmt: skip
+        user_agent = request.headers.get("user-agent", "")
+        requests.append({"n": counter["n"], "ts": clock(), "model": model_id, "user": body.get("user"),
+                         "user_agent": user_agent, "traceparent": request.headers.get("traceparent"),
+                         "tools": tools, "fields": sorted(body), "messages": messages})  # fmt: skip
         del requests[:-REQUESTS_KEPT]
-        plan = script(model, model_id, messages, tools)
+        how = down.get(model_id)
+        if how == "hang":  # no answer at all, until the client gives up
+            waited = 0.0
+            while waited < HANG_MAX_S and model_id in down and not await request.is_disconnected():
+                await asyncio.sleep(HANG_POLL_S)
+                waited += HANG_POLL_S
+            return Response(status_code=503)
+        if how == "429":
+            return Response(status_code=429)
+        if how == "error":
+            return Response(status_code=503)
+        if model_id in slow:
+            await sleep(slow[model_id])
+        in_round = ROUND_RE.search(user_agent)
+        plan = script(model, model_id, messages, tools, int(in_round.group(1)) if in_round else 1)
         if plan.status != 200:
             return JSONResponse({"error": {"message": "the fake model was told to fail"}}, status_code=plan.status)
         if not body.get("stream"):
@@ -272,13 +403,34 @@ def create_app(index_file: Path | None = None, key: str = DEMO_KEY) -> Starlette
 
     app = Starlette(routes=[
         Route("/healthz", healthz, methods=["GET"]),
-        Route("/v1/chat/completions", chat, methods=["POST"]),
+        Route(CHAT_PATH, chat, methods=["POST"]),
         Route("/v1/model/info", model_info, methods=["GET"]),
         Route("/key/info", key_info, methods=["GET"]),
         Route("/demo/requests", seen, methods=["GET"]),
+        Route("/demo/down", set_down, methods=["POST"]),
+        Route("/demo/slow", set_slow, methods=["POST"]),
+        Route("/demo/drop", set_drop, methods=["POST"]),
     ])  # fmt: skip
     app.state.requests = requests
+    # A connection is dropped below the app, by whatever carries the requests to it: `dropping_protocol`
+    # under uvicorn, the transport of the in-process tests. (An ASGI app cannot close a connection without
+    # a response: a handler that sends nothing, or raises, is answered 500 by the server.)
+    app.state.dropping = dropping
     return app
+
+
+def dropping_protocol(app: Starlette):
+    """uvicorn's HTTP protocol, closing a chat connection without a response while the app is told to drop."""
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    class DroppingProtocol(H11Protocol):
+        def data_received(self, data: bytes) -> None:
+            if data.startswith(CHAT_REQUEST_LINE) and app.state.dropping():
+                self.transport.close()
+                return
+            super().data_received(data)
+
+    return DroppingProtocol
 
 
 def main() -> None:
@@ -287,8 +439,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="The demo's fake gateway.")
     parser.add_argument("--port", type=int, default=47400)
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
+    parser.add_argument("--write-index", type=Path, default=None,
+                        help="write the demo's model index (the --index file with the demo's first-byte bound) and exit")  # fmt: skip
     args = parser.parse_args()
-    uvicorn.run(create_app(args.index), host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
+    if args.write_index is not None:
+        write_demo_index(args.index, args.write_index)
+        return
+    app = create_app(args.index)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False,
+                http=dropping_protocol(app))  # fmt: skip
 
 
 if __name__ == "__main__":
