@@ -389,10 +389,13 @@ class Harness:
         self.client.__enter__()
 
     def close(self) -> None:
-        gate = getattr(self.engine, "gate", None)
-        if gate is not None:
-            gate.set()
-        self.client.__exit__(None, None, None)
+        # The shutdown ends a held turn by itself. Opening the gate first would let the engine play on until then.
+        try:
+            self.client.__exit__(None, None, None)
+        finally:
+            gate = getattr(self.engine, "gate", None)
+            if gate is not None:
+                gate.set()
 
     # --- requests ------------------------------------------------------------------------------------
     @staticmethod
