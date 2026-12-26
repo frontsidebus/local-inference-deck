@@ -77,8 +77,12 @@ server {
         proxy_pass http://127.0.0.1:4183;
     }
     # auth_request target (subrequests only; not reachable from clients)
+    # nginx checks the client's Content-Length against the limit of this location too, although no body is sent
+    # on: with the site's 64k every larger upload would be a 500. So it has the largest limit of the site; each
+    # route's own limit is checked before this runs.
     location = /oauth2/auth {
         internal;
+        client_max_body_size 2m;
         include snippets/proxy-common.conf;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";

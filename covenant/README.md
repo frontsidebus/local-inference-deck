@@ -358,7 +358,8 @@ What differs from the other gated sites:
 - **`/metrics` and `/readyz` have no location and must never get one.** They are for Walter's Prometheus,
   behind a bearer token of their own that is not the edge secret; the same test holds that.
 - **One location takes a larger body**: the upload route (`/api/v1/conversations/<id>/files`) has
-  `client_max_body_size 2m`, the app's own limit for it. Everything else keeps the site's 64k.
+  `client_max_body_size 2m`, the app's own limit for it, and so has the sign-in check `= /oauth2/auth`,
+  whose limit nginx applies to the upload too. Everything else keeps the site's 64k.
 - **The event stream** (`/api/v1/turns/<id>/events`) is not buffered, not compressed, and may stay open
   for an hour; at most 12 streams per client address.
 - **Response headers are the app's.** Each proxied location declares its own `add_header`

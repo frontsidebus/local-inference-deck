@@ -208,7 +208,7 @@ deploy again.
 | anywhere | `curl -s -w ' %{http_code}\n' -H 'X-Forwarded-User: admin' -H 'X-Forwarded-Groups: harness-admins' -H 'X-Harness-Edge-Auth: x' https://${SPARK_HARNESS_HOST}/api/v1/admin/settings` | `{"error":"unauthorized"} 401` |
 | anywhere | `for p in /healthz /dev/login /metrics /readyz /api/v1/nope; do curl -s -o /dev/null -w "%{http_code} $p\n" https://${SPARK_HARNESS_HOST}$p; done` | `404` five times: the edge has no location for the scrape routes |
 | anywhere | `for p in /api/v1/teams /api/v1/admin/routing /api/v1/files/f_0123456789abcdef /api/v1/turns/t_0123456789abcdef/trace /api/v1/conversations/c_0123456789abcdef/files; do curl -s -o /dev/null -w "%{http_code} $p\n" https://${SPARK_HARNESS_HOST}$p; done` | `401` five times: the version 2 locations exist (`404` means the edge still has the version 1 site: deploy Covenant) |
-| anywhere | `head -c 100000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://${SPARK_HARNESS_HOST}/api/v1/conversations/c_0123456789abcdef/files` and the same with `/turns` in place of `/files` | `401` (the upload route takes a body of up to 2 MiB), then `413` (every other route keeps 64k) |
+| anywhere | `head -c 100000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://${SPARK_HARNESS_HOST}/api/v1/conversations/c_0123456789abcdef/files` and the same with `/turns` in place of `/files` | `401` (the upload route takes a body of up to 2 MiB; `500` means the sign-in check `= /oauth2/auth` still has the 64k limit), then `413` (every other route keeps 64k) |
 | anywhere | `curl -s -o /dev/null -w '%{http_code}\n' -X DELETE https://${SPARK_HARNESS_HOST}/api/v1/me` and `... https://${SPARK_HARNESS_HOST}/api/v1/me%0a` | `405`, `400` |
 | anywhere | the other sites' probes in [covenant/README.md](../../covenant/README.md#verify) | the same codes as before |
 | browser | open `https://${SPARK_HARNESS_HOST}`, sign in with a passkey | the chat page; your name top right; the model list shows local and (with the frontier key) frontier models |
@@ -259,7 +259,7 @@ What the two deploys add:
 
 | Where | What | Notes |
 |---|---|---|
-| Covenant, `80-harness` | `~ ^/api/v1/conversations/c_…/files$` (GET, HEAD, POST) | `client_max_body_size 2m` on this location only: an upload is a JSON body with the file's text |
+| Covenant, `80-harness` | `~ ^/api/v1/conversations/c_…/files$` (GET, HEAD, POST) | `client_max_body_size 2m` on this location, and on `= /oauth2/auth`, whose limit nginx applies to the upload too: an upload is a JSON body with the file's text |
 | | `~ ^/api/v1/conversations/c_…/artifacts$` (POST) | |
 | | `~ ^/api/v1/files/f_…$` (GET, HEAD, PATCH, DELETE); `~ ^/api/v1/files/f_…/content$` (GET, HEAD) | |
 | | `~ ^/api/v1/turns/t_…/trace$` (GET, HEAD) | |
