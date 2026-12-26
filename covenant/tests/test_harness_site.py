@@ -299,9 +299,12 @@ def test_only_the_upload_location_takes_a_larger_body_and_it_is_the_apps_own_lim
     assert re.findall(r"client_max_body_size (\S+);", upload) == ["2m"]
     assert allowed_methods(upload) == {"GET", "HEAD", "POST"}
     assert "limit_req zone=harness_req burst=60 nodelay;" in upload        # the per-user upload limit is the app's
-    assert re.findall(r"^\s*client_max_body_size (\S+);", site, re.M) == ["64k", "2m"]
+    # The sign-in check of an upload is a subrequest, and nginx holds the upload's Content-Length against the
+    # limit of ITS location as well: with the server's 64k every larger upload is a 500.
+    assert re.findall(r"client_max_body_size (\S+);", by["/oauth2/auth"]) == ["2m"]
+    assert re.findall(r"^\s*client_max_body_size (\S+);", site, re.M) == ["64k", "2m", "2m"]
     for pat, body in by.items():
-        if pat != UPLOAD:
+        if pat not in (UPLOAD, "/oauth2/auth"):
             assert "client_max_body_size" not in body, pat
     # saving an answer names a message and holds no text: it keeps the small limit
     assert "^/api/v1/conversations/c_[0-9a-f]{16}/artifacts$" in by
