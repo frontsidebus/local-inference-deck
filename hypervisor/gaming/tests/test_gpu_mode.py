@@ -22,7 +22,7 @@ GAMING = Path(__file__).resolve().parents[1]
 ALL, SPLIT = sorted(fake.GPU0 + fake.GPU1), sorted(fake.GPU0)
 JUDGE_LINE = " ".join(fake.JUDGE) + " "
 CHANGES = ("virsh", ("shutdown", "start", "destroy", "detach-device", "attach-device", "setmem", "setmaxmem",
-                     "net-start", "net-destroy", "define", "vcpupin", "emulatorpin")), ("systemctl", ("start", "stop"))
+                     "net-start", "net-destroy", "define", "vcpupin", "iothreadpin", "emulatorpin")), ("systemctl", ("start", "stop"))
 
 
 class Host:
@@ -111,6 +111,8 @@ class Host:
         out = []
         for ln in self.calls():
             w = [x for x in ln.split() if not x.startswith("-") and x != "qemu:///system"]
+            if w[0] == "virsh" and w[1] in ("vcpupin", "emulatorpin") and len(w) == 3:
+                continue                                                     # without a CPU list it only reads
             if any(w[0] == cmd and w[1] in verbs for cmd, verbs in CHANGES):
                 out.append(" ".join(w))
         return out
@@ -270,6 +272,61 @@ def test_game_mode_steps_and_phases(host):
     assert host.state_file.read_text() == f"mode=split\nphase=done\nsince=2026-01-01T12:00:00+00:00\njudge={JUDGE_LINE}\n"
     assert host.driver() == "vfio-pci" and host.st["unit"] in (None, "inactive")
     assert not any("inference-gpu" in c for c in host.calls("systemctl"))
+
+
+OTHER = {"vcpu0": "0-31", "vcpu1": "0-31", "emulator": "0-31", "iothread1": "0-31"}
+
+
+def add_vm(h, name, pins, state="running"):
+    st = h.st
+    st["dom"][name] = {"state": state, "pins": dict(pins)}
+    h.set(dom=st["dom"])
+
+
+def test_other_running_vms_leave_the_gaming_cores_and_get_their_cpus_back(host):
+    """The hook refuses the game while another VM may run on its cores; a VM left running must not block it."""
+    kept = {"vcpu0": "8-9", "emulator": "8-15,24-31"}
+    add_vm(host, "other", OTHER)
+    add_vm(host, "tidy", kept)
+    add_vm(host, "idle", OTHER, "shut off")
+    r = host.run("game-mode", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(host.st["dom"]["other"]["pins"].values()) == {"8-15,24-31"}
+    assert host.st["dom"]["tidy"]["pins"] == kept and host.st["dom"]["idle"]["pins"] == OTHER
+    assert "other moved to CPUs 8-15,24-31 until ai-mode" in oks(r)
+    assert not [c for c in host.changes() if "tidy" in c or "idle" in c]
+    assert "phase=done\n" in host.state_file.read_text() and "id-other/vcpu0=0-31 " in host.state_file.read_text()
+    r = host.run("ai-mode", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.st["dom"]["other"]["pins"] == OTHER and host.st["dom"]["tidy"]["pins"] == kept
+    host.assert_ai_mode()
+
+
+def test_a_vm_that_cannot_be_moved_stops_game_mode_and_ai_mode_restores(host):
+    add_vm(host, "other", OTHER)
+    host.set(pin_fails="id-other")
+    r = host.run("game-mode", "--yes")
+    assert r.returncode == 1 and "could not move the other VMs off the gaming cores. Run ai-mode." in r.stderr
+    assert host.st["dom"]["linux-gaming"]["state"] == "shut off"
+    host.set(pin_fails=None)
+    assert host.run("ai-mode", "--yes").returncode == 0
+    assert host.st["dom"]["other"]["pins"] == OTHER
+    host.assert_ai_mode()
+
+
+def test_ai_mode_ignores_a_moved_vm_that_is_off_by_now(host):
+    add_vm(host, "other", OTHER)
+    assert host.run("game-mode", "--yes").returncode == 0
+    add_vm(host, "other", OTHER, "shut off")
+    r = host.run("ai-mode", "--yes")
+    assert r.returncode == 0 and "warning" not in r.stdout, r.stdout + r.stderr
+    host.assert_ai_mode()
+
+
+def test_host_mode_leaves_other_vms_alone(pilot):
+    add_vm(pilot, "other", OTHER)
+    assert pilot.run("host-mode", "--yes").returncode == 0
+    assert pilot.st["dom"]["other"]["pins"] == OTHER
 
 
 def test_host_mode_steps_and_phases(pilot):

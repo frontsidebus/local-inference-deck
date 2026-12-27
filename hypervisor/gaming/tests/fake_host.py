@@ -16,6 +16,7 @@ GPU1 = ("0000:03:00.0", "0000:03:00.1")
 GUEST = {GPU0[0]: "05:00.0", GPU0[1]: "06:00.0", GPU1[0]: "09:00.0", GPU1[1]: "0a:00.0"}   # guest bus:slot.fn
 CODER, CODER_FAST = "muse-glimmer-1.5-30b", "qwen3.6-35b-a3b"
 INF_UNIT = "inference-gpu.service"
+HOST_LISTS = ("8-15,24-31", "8-9")           # CPU lists in these tests that keep off the game's cores
 JUDGE = ["judge-review.path", "judge-review.timer", "judge-runaway-watch.service"]
 
 
@@ -66,11 +67,21 @@ def virsh(st, a):
         else:
             st["net"] = "yes" if cmd == "net-start" else "no"
         return 0
-    d = doms.get(rest[0])
+    if cmd == "list":                          # --uuid; the fake's uuids are "id-<name>"
+        print("\n".join(f"id-{n}" for n, d in doms.items() if d["state"] == "running") + "\n")
+        return 0
+    d = doms.get(rest[0].removeprefix("id-"))
     if d is None:
         print(f"error: failed to get domain '{rest[0]}'", file=sys.stderr)
         return 1
-    if cmd == "domstate":
+    if cmd == "domname":
+        print(rest[0].removeprefix("id-") + "\n")
+    elif cmd in ("vcpupin", "iothreadinfo") and len(rest) == 1:
+        kind = "vcpu" if cmd == "vcpupin" else "iothread"
+        print("\n".join(f" {t.removeprefix(kind)}      {c}" for t, c in d["pins"].items() if t.startswith(kind)))
+    elif cmd == "emulatorpin" and len(rest) == 1:
+        print(d["pins"]["emulator"] + "\n")     # as virsh -q prints it: no header and no "*:"
+    elif cmd == "domstate":
         print(d["state"])
     elif cmd == "dumpxml":
         if rest[0] == "walter":
@@ -84,6 +95,10 @@ def virsh(st, a):
     elif cmd == "start":
         if d["state"] == "running":
             print("error: Domain is already active", file=sys.stderr)
+            return 1
+        if rest[0] == "linux-gaming" and any(d["state"] == "running" and set(d.get("pins", {}).values()) - set(HOST_LISTS)
+                                             for d in doms.values()):   # the hook's rule
+            print("hook: may run on the gaming cores", file=sys.stderr)
             return 1
         d["state"] = "running"
         if "cfg" in d:
@@ -101,7 +116,12 @@ def virsh(st, a):
         d["mem" if cmd == "setmem" else "maxmem"] = int(rest[1].rstrip("G"))
     elif cmd == "dominfo":
         print("Autostart:      enable")
-    elif cmd in ("vcpupin", "emulatorpin", "autostart"):
+    elif cmd in ("vcpupin", "iothreadpin", "emulatorpin"):
+        if st.get("pin_fails") == rest[0]:
+            return 1
+        if "pins" in d:
+            d["pins"]["emulator" if cmd == "emulatorpin" else cmd[:-3] + rest[1]] = rest[-1]
+    elif cmd == "autostart":
         pass
     else:
         print(f"fake virsh: unknown command {cmd}", file=sys.stderr)
