@@ -50,14 +50,14 @@ Then it:
 2. waits up to 10 min for Walter to go idle, then shuts it down;
 3. removes GPU1 from Walter's config and lowers its RAM;
 4. starts Walter, pins it to `GAMING_HOST_CPUS`, and checks that it sees exactly GPU0 and that `coder` answers;
-5. starts `gaming-nat` and `linux-gaming`. With `GAMING_VPN_CONF` set, starting `gaming-nat` brings the tunnel up first, and the script says whether it got a handshake.
+5. starts `gaming-nat` and `linux-gaming`. With `GAMING_VPN_CONF` set, starting `gaming-nat` brings the tunnel up first, and the script says whether it got a handshake. Other running VMs are moved onto `GAMING_HOST_CPUS` first (live only; their saved config is untouched).
 
 **ai-mode**, from any state:
 1. shuts `linux-gaming` down cleanly, asking before a forced stop;
 2. stops `inference-gpu.service` if host mode's unit is installed and not plainly inactive, then checks that GPU1 is on `vfio-pci`;
 3. gives Walter GPU1 and its full RAM back, then checks against the baseline;
 4. starts Walter and checks the CUDA order and that `coder` and `coder-fast` answer;
-5. stops `gaming-nat`, resumes the judge, and lists any "No review" placeholders written while it was paused;
+5. gives the other VMs their CPUs back, stops `gaming-nat`, resumes the judge, and lists any "No review" placeholders written while it was paused;
 6. warns if the host CPUs were not given back.
 
 Rules:
@@ -375,7 +375,7 @@ In AI mode, `hv_gaming_vm_running` is 0, `hv_host_gpu_up` is 0 and there are no 
 
 | Symptom | Cause / fix |
 |---|---|
-| Starting `linux-gaming` fails: "hook ... may run on the gaming cores" | Started in AI mode. Use `~/bin/game-mode`. |
+| Starting `linux-gaming` fails: "hook ... may run on the gaming cores" | Started in AI mode: use `~/bin/game-mode`. In game mode: the VM it names was started after the switch; run `ai-mode`, then `game-mode`, which moves every running VM off those cores. |
 | Moonlight: "Server certificate mismatch (error 401)" | Usually Sunshine failed to start capture, not a certificate problem. Check `~/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine/sunshine.log`. `zkde_screencast_unstable_v1 not found in registry`: the KWin permission file is missing, or the guest updated to Bazzite 45 (see Updates). |
 | Stream is very laggy | The setup variant is defined (virtual GPU primary). Switch to `vm-final`. Then check Moonlight's stats overlay (Ctrl+Alt+Shift+S). |
 | A resolution is missing, or `kscreen-doctor` says "The driver rejected the output configuration" | The guest only gets the plug's EDID modes. Most cheap HDMI "2.1" plugs advertise TMDS 600 MHz and no FRL: 5120x1440 needs about 940 MHz at 120 Hz. For an ultrawide monitor, use a DisplayPort EDID emulator that copies the monitor's EDID. It must store all EDID blocks: high-refresh ultrawide modes are often in a third, DisplayID block (384 bytes in all). DP 1.4 (HBR3) carries 5120x1440 at 120 Hz; 144 Hz needs DSC. |
