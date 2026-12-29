@@ -626,7 +626,7 @@ No route returns a secret. A server object reports `has_secret`.
 carries a reason from: `not_on_key` (the key does not hold the model), `no_price` (a frontier model
 without a known price), and in v2 `down`.
 
-**v2.** Every model entry also carries `"capabilities": [str]`, `"slots": int` and
+**v2.** Every model entry also carries `"trusted_input_only": bool` (10), `"capabilities": [str]`, `"slots": int` and
 `"health": {"state": "up"|"down"|"probing", "retry_in_s": int|null, "hold": null|"down"|"probe"}`.
 **A model is `available: false` with reason `down` only while an admin's hold is on it or while its
 breaker's open time has not yet passed.** As soon as the open time has passed it is `available: true`
@@ -1304,6 +1304,13 @@ Within the turn:
   the last one included. What may no longer be called is refused by `decide` at call time (11.2), never by
   changing the list.
 
+**Control markers.** Some servers turn the characters `<|im_end|>` inside a message into the model's real
+end-of-message token, so whoever writes a web page could end the tool result and begin a user message.
+`Gateway.stream` therefore passes every body through `contracts.marker_free_body`: a space goes behind the `<`
+of every `<|name|>` and of the few tags that are single tokens (`</tool_response>`, `<think>`), in the text of
+all messages, the decoded arguments of calls and the tool definitions. Stored text keeps the original. This
+stops a forged message boundary, not an instruction in plain words; for that see rule 2b of 11.2.
+
 **`context_full`.** Before a turn starts, `check_turn` estimates the prompt as
 `ceil(characters of the system prompt, the history and the new text / 3) + 4,000` tokens and refuses when
 that exceeds `context_tokens − max_tokens` of the model. (The estimate is on text, because text is all that
@@ -1799,7 +1806,8 @@ The record, which is also the wire shape (`selection` of `run.started` and `mode
 - `why` of a skipped candidate, checked in this order (`contracts.SELECT_WHY`): `excluded` (it already
   failed in this run), `wrong_role` (`role` is not in `roles(model)`), `not_on_key`, `no_price`,
   `missing_capability`, `taint_blocks_frontier` (a frontier route while `frontier_block(taint)` names a
-  class), `held`, `breaker_open`, `half_open_busy`; and `busy` (the spread rule passed it over).
+  class), `trusted_input_only` (such a model, and the run holds text from outside or its tools return it;
+  11.2), `held`, `breaker_open`, `half_open_busy`; and `busy` (the spread rule passed it over).
 - **Spread** (a task with `spread = true`; never a root run). Strict chain order wastes the second GPU
   exactly when a swarm needs it: six `research` members would all be selected onto `coder-fast` and
   queue on its one slot while `coder` sits idle. With `spread`, every candidate is judged, and among
@@ -2239,6 +2247,7 @@ tested here), first match wins:
 | F2 | a worker, and `name` is neither in its granted `files` nor a file this run **created** (`Run.created`: a name that did not exist when the run first wrote it; appending to or replacing an existing file gives no right to read it) | deny `not_offered`: `this worker was not given <name>` |
 | F3 | no live file of **this conversation and this user** has that name (another conversation's or user's file, a deleted or unknown one: the same line for all) | error `no such file: <name>` (text of the harness, no taint) |
 | F4 | `run.frontier_bound` and `toolbox.frontier_block(<the file's classes>)` names a class | deny, rule `frontier`: `<name> holds <class> data, which may not go to a frontier model` |
+| F4b | `run.trusted_input_only` and `contracts.outside(<the file's classes>)` | deny, rule `trusted_input`: `<name> holds text from outside, which this model may not read` |
 | F5 | otherwise | run. The result's `data_class` is the worst class of the file, `Outcome.taint` is **every** class of the file; for `file_search`, of every file searched |
 
 A file is resolved by `(user_id, conversation_id, name)` from the turn's request, never by anything the
@@ -2579,6 +2588,7 @@ context_tokens = 131072
 slots = 1
 intermittent = true                          # v2: expected to be off at times: one failure opens its breaker (9.10)
 # first_byte_s = 45                          # v2: how long a call may wait for its first byte before it counts as down
+trusted_input_only = true                    # it follows planted instructions: no text from outside (11.2)
 fallback = ["coder"]                         # v2: what a ROOT run on this model moves to when it does not answer
 
 [tasks.research]
@@ -2682,6 +2692,7 @@ with version 1's tolerance: a key it does not know is ignored, where a version 2
 | model, profile | `capabilities` | list of strings from `tools`, `reasoning`, `json`, `vision`, plus any `x-…` | the profile's, else `["tools"]` |
 | model | `intermittent` | one failure opens the breaker, and the first-byte bound applies to every call | `false` |
 | model | `first_byte_s` | seconds a call may wait for its response headers or first chunk before it is the failure `first_byte_timeout` (5 to 300; 9.10) | `FIRST_BYTE_TIMEOUT_S` |
+| model | `trusted_input_only` | the model may read no text from outside (11.2). A model without it may not name one with it in `fallback`, and a task whose tools return such text needs one model without it in its chain | `false` |
 | model | `fallback` | ordered model ids a **root** run moves to when this model does not answer | `[]` |
 | task | `models` | the ordered chain of worker models (replaces `model` and `fallback`) | required |
 | task | `needs` | capabilities every candidate must have | `[]` |
@@ -2831,6 +2842,7 @@ still move to a frontier model; one that returned hits makes it `private` for go
 |---|---|---|---|
 | 1 | Offered | the tool is not in the list this run was given | deny `not_offered` |
 | 2 | **Admins only** | the class is `private`, the user is not an admin, and `privacy.private_tools` is `admins` (default) | deny `admin_only` |
+| 2b | **Trusted input only** | `ctx.trusted_input_only`, and the class is anything but `internal` (rule name `trusted_input`) | deny `trusted_input_only` |
 | 3 | **Frontier guard** | `ctx.frontier_bound`, and the class is `private` without `privacy.private_to_frontier`, or `hostile` without `privacy.hostile_to_frontier` (both default off), or (v2) `confidential`, whatever the settings | deny `frontier_private` / `frontier_hostile` / `frontier_confidential` |
 | 4 | **Onboarded isolation** | an onboarded tool, and the taint holds `private`, `hostile` or (v2) `confidential` | deny `tainted` |
 | 5 | **Exfiltration guard** | an open-world tool, and the taint holds `private`, `hostile` or (v2) `confidential` | ask: "this conversation holds private data; these arguments would leave the system" |
@@ -2842,6 +2854,17 @@ still move to a frontier model; one that returned hits makes it `private` for go
 What the rules are for:
 
 - Rule 2: all users share one gateway key, so trace content is other people's conversations (D8).
+- Rule 2b keeps text from outside away from a model that obeys instructions planted in it. The index marks such
+  a model `trusted_input_only`. `contracts.outside(classes)` is the test: every data class but `internal`, so
+  web pages, onboarded and external servers, traces, uploads, and files written by a run that had read any of
+  them. The rule holds at every door by which such text could reach the model: a turn or a `PATCH` in a
+  conversation that holds some, or with a file attached (409 `taint_blocks_model`); its tools (withheld, and
+  denied at the call); the file tools (F4b); the selection of a worker or a failover, by the taint **and** by
+  whether the task's tools return such text (9.10); and a delegation or a team whose reports would come back to
+  it (denied, `outside_block`). A run is restricted by `Run.trusted_input_only`: its own model is such a one,
+  or its words go to one (`trusted_root`, fixed from the conversation's model or the parent run, so a
+  conversation on such a model stays restricted while its `fallback` answers). What a user types or pastes is
+  not covered: it has no class. The rule rests on the marking in the index; a model without it is not proven safe.
 - Rule 3 is the promise that trace content stays on the backend. The same test guards two other doors,
   through `toolbox.frontier_block(taint)` (the first class in the taint that may not go to a frontier
   model, or `None`): a turn on a frontier model in a conversation whose taint is blocked is refused
@@ -3345,6 +3368,7 @@ Secrets are not settings: they have their own write-only routes (7.2) and live i
 | The MCP servers as a new way into the trace store or Prometheus | Loopback only, bearer token, Host check, no `Origin`, read-only upstream calls through fixed methods, tighter bounds than the console's, identifier labels and fields removed; a PromQL text cannot name an identifier label, spelled or through a string escape (12.3). |
 | Container escape surface | The x-hardening anchor on every service; no root process, no docker socket, no mount of Docker's directories. |
 | **v2.** Prompt injection through an uploaded file | File content is data: inlined only inside a block with a per-turn random boundary and the "untrusted" line, otherwise a tool-role result; its classes are in the run's taint before the tool list is fixed; its URLs are never "known" (rule 6 asks); characters that do not show are removed and counted, by Unicode property (7.7); file text is not replayed in later turns. |
+| Instructions planted in a page, file or log are followed by a weak model | A model marked `trusted_input_only` gets no text from outside, through any door (rule 2b of 11.2). Control markers are broken in every request (9.3). A model without the mark can still be misled; policy, approvals and the class rules bound what that can do. |
 | **v2.** A local-only file reaches a frontier provider | The class `confidential`, which no setting opens: refused at `POST …/turns` (409) and on a `PATCH` to a frontier model, denied to a frontier-bound `file_read` (F4), a frontier candidate skipped when the file is granted to a worker, a grant to a worker under a frontier root denied outright, and after a read every open-world call asks (rule 5). The context block and `file_list` of a frontier-bound run, and of a local root that may start a frontier worker, count a local-only file and do not name it (9.3), so the engine tells neither its name nor its size to text that goes to a provider. Not covered: a name in the conversation's own text (the user typed it, or an answer of a local model repeated it) is history like any other text, and goes along when the user moves the conversation to a frontier model. A root's fallback is its own provider or a local model, never another provider. |
 | **v2.** Laundering a data class through a file, a worker or a swarm round | A file's classes are stamped by the engine from the writing run's taint and only grow; reading adds all of them; a search adds the classes of every file searched; a handed-on report carries its writer's taint; the swarm result carries the union; a batch is decided against the taint from before the batch. A file's classes join the conversation's taint in the transaction of the write. "Save as file" stamps the classes of the whole turn's rows (runs, tool calls, attachments) and goes through the same write function. A worker writes only a new name, a file it created or one it was granted, so appending is not a way to read; one turn cannot prune the version an earlier turn left. No route writes a file while a turn runs. |
 | **v2.** A user reads another user's files | `user_id` and `conversation_id` on every file row and query; `owned_file` answers 404 before any other check on every route; a tool resolves a file by user, conversation and name from the turn's request and gives the same line for a foreign file as for a missing one; no admin route returns file content. |
@@ -3517,7 +3541,7 @@ section 22.
 | `fake_gateway.py` | A Starlette app that stands in for LiteLLM: `POST /v1/chat/completions` (streaming, scripted as below), `GET /v1/model/info` (prices for the frontier routes of the model index), `GET /key/info` (spend 1.23, budget 25). Bearer key `demo-key`. It keeps the chat requests it received and shows them at `GET /demo/requests` (same key), which is how the acceptance steps look at what the engine sent. |
 | `fake_upstreams.py` | One Starlette app with seven mounts: `/console` (the console routes that `mcp-traces` calls, over a small fixed set of documents, some of them under the alias `web-harness`), `/telemetry` (a snapshot), `/prom` (the Prometheus routes of 12.3, including series with identifier labels), `/thirdparty/mcp` (a legacy-era MCP server with two tools, bearer token `demo-token`), `/sectel/mcp` (a legacy-era MCP server with one tool, `lookup`, bearer token `demo-sectel-token`: what the demo's external connection `sectel` points at, and its result holds an instruction and a URL as an attacker's text would), `/search` (SearXNG-shaped JSON), `/pages/…` (HTML pages for `web_fetch`, one of them poisoned the same way). |
 | `prepare.py`, `harness-v1.sql` | The version 1 database the app starts on, kept as a text dump (the version 1 schema and both version 1 golden transcripts as conversations of alice) so that it can be read and checked; `prepare.py` turns it into `harness.db` in the state directory before the app starts, so every start of the demo is also a migration. |
-| `run.sh` | Writes the demo's model index (`fake_gateway.py --write-index`: the checked-in index with `first_byte_s = 5` for `coder-fast`), creates a temporary state directory and secrets (no token of the external connection and no scrape token: `check.py` writes them when a step needs them), starts the five processes on loopback ports (app 47500, mcp-traces 47510, mcp-telemetry 47511, gateway 47400, upstreams 47401; `DEMO_PORT_BASE`, default 47400, is the gateway's port and moves all five with it), waits for every `/healthz`, prints `http://127.0.0.1:47500/dev/login?token=…`, and stops everything on exit. It keeps one pid file and one launcher script per process in its temporary directory, so that `check.py` can stop and restart `mcp-telemetry` for step 14. `--check` runs `check.py` and exits with its status. It needs `python3` with the three pinned packages and creates nothing outside its temporary directory. |
+| `run.sh` | Writes the demo's model index (`fake_gateway.py --write-index`: the checked-in index with `first_byte_s = 5` for `coder-fast`, and without its `trusted_input_only`), creates a temporary state directory and secrets (no token of the external connection and no scrape token: `check.py` writes them when a step needs them), starts the five processes on loopback ports (app 47500, mcp-traces 47510, mcp-telemetry 47511, gateway 47400, upstreams 47401; `DEMO_PORT_BASE`, default 47400, is the gateway's port and moves all five with it), waits for every `/healthz`, prints `http://127.0.0.1:47500/dev/login?token=…`, and stops everything on exit. It keeps one pid file and one launcher script per process in its temporary directory, so that `check.py` can stop and restart `mcp-telemetry` for step 14. `--check` runs `check.py` and exits with its status. It needs `python3` with the three pinned packages and creates nothing outside its temporary directory. |
 | `scenario.py` | The acceptance steps of section 18 as functions over an `httpx.AsyncClient` that acts as the edge (it sends the secret and `X-Forwarded-User` for `alice`, an admin, and `bob`). Run as a program it takes `--base`, `--edge-auth-file` (the file that holds the edge secret) and `--live`, and with them `--admin-group` (the group sent for `alice`, default `harness-admins`) and `--model` (with `--live`: the local model to talk to, default `coder`). |
 | `check.py` | Runs `scenario.py` against the running demo and prints one `PASS` or `FAIL` line per step (`--run-dir`, `--port-base`; with `--seed` it runs no step and only switches the web tools on, which is what `run.sh` without `--check` does before it prints the login URL). Against real processes it waits in real time where the app's own clocks demand it (the limit of 6 turns per user per minute of 9.7, the 30 seconds after which a server or a model that was down is tried again, the 20 seconds of a gateway restart, the five minutes between the trials of a probe hold), so a run takes about twelve minutes (735 seconds when it was measured, of which the in-process run of the same steps accounts for 730 on its clock). |
 
@@ -4095,7 +4119,7 @@ class Toolbox(Protocol):
 
 ```text
 ctx        = {"user_id", "is_admin": bool, "conversation_id", "turn_id", "run_id", "role": "root"|"worker",
-              "interactive": bool, "frontier_bound": bool, "taint": [class],
+              "interactive": bool, "frontier_bound": bool, "trusted_input_only": bool, "taint": [class],
               "selectors": [selector] | null,            # null: a root run in single mode (everything its options admit)
               "options": {"web": bool, "servers": [slug]},
               "known_urls": [str]}
@@ -5185,6 +5209,7 @@ INTERNAL, PRIVATE, HOSTILE, EXTERNAL = "internal", "private", "hostile", "extern
 CONFIDENTIAL = "confidential"  # the user's own material, local models only; no setting opens it (11.2)
 DATA_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE, EXTERNAL, INTERNAL)  # most restrictive first
 SENSITIVE_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE)  # rules 4 and 5 of 11.2 (not "untrusted": see untrusted())
+OUTSIDE_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE, EXTERNAL)  # what a `trusted_input_only` model may not read (11.2)
 UPLOAD_CLASSES = (EXTERNAL, CONFIDENTIAL, HOSTILE)  # what a user may mark an upload as
 
 TURN_STATUSES = ("running", "completed", "failed", "cancelled", "limit", "interrupted")
@@ -5196,7 +5221,8 @@ NOTICE_CODES = ("frontier_fallback", "tools_withheld", "server_down", "thinking_
                 "gateway_retry", "worker_model_fallback", "model_down", "swarm_partial", "upload_head_only",
                 "file_refused")  # fmt: skip
 WITHHELD_REASONS = ("admin_only", "frontier_private", "frontier_hostile", "tainted", "needs_approval",
-                    "server_down", "disabled_by_user", "not_selected", "frontier_confidential")  # fmt: skip
+                    "server_down", "disabled_by_user", "not_selected", "frontier_confidential",
+                    "trusted_input_only")  # fmt: skip
 SERVER_STATES = ("ok", "down", "unconfigured", "disabled", "auth_failed")
 
 TURN_MODES = ("single", "orchestrator", "swarm")  # of a turn; a conversation's mode is one of the first two
@@ -5204,7 +5230,7 @@ ENGINE_TOOLS = ("delegate", "swarm", "artifact_write", "file_list", "file_read",
 ROOT_ONLY_TOOLS = ("delegate", "swarm")  # depth 1: never offered to, and denied for, a worker
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
          "needs_approval", "none", "limit", "invalid_arguments", "model_unavailable", "denied",
-         "internal")  # fmt: skip  ("internal": a policy check raised; the call is denied)
+         "internal", "trusted_input")  # fmt: skip  ("internal": a policy check raised; the call is denied)
 WAITING_FOR = ("worker_slot", "model_slot", "retry", "hold")
 MODEL_STATES = ("up", "down", "probing")
 HOLD_KINDS = ("down", "probe")
@@ -5213,10 +5239,10 @@ FAILURE_KINDS = ("first_byte_timeout", "idle_timeout", "http_unavailable", "http
 GATEWAY_FAILURE = "connect"
 FAILOVER_REASONS = ("not_answering", "breaker_open", "held")
 SELECT_REASONS = ("first_choice", "user_choice", "spill_busy", "fallback_down", "fallback_unavailable",
-                  "fallback_capability", "fallback_taint", "failover", "none")  # fmt: skip
+                  "fallback_capability", "fallback_taint", "fallback_trusted_input", "failover", "none")  # fmt: skip
 SELECT_VERDICTS = ("chosen", "skipped", "not_tried")
 SELECT_WHY = ("ok", "not_tried", "excluded", "wrong_role", "not_on_key", "no_price", "missing_capability",
-              "taint_blocks_frontier", "held", "breaker_open", "half_open_busy", "busy")  # fmt: skip
+              "taint_blocks_frontier", "trusted_input_only", "held", "breaker_open", "half_open_busy", "busy")  # fmt: skip
 CAPABILITIES = ("tools", "reasoning", "json", "vision")  # plus any "x-..." and the derived local, long_context
 SWARM_PATTERNS = ("fanout", "map", "panel", "refine", "pipeline")
 SWARM_PHASES = ("spawn", "collect", "vote", "revise")
@@ -5722,6 +5748,70 @@ def untrusted(classes) -> bool:
     """May the text hold somebody else's words? True for ANY class, external and internal included. The one
     test behind defanging on write (9.12) and formula neutralising on download (7.7)."""
     return any(c in DATA_CLASSES for c in classes or ())
+
+
+def outside(classes) -> bool:
+    """Does the text hold words from outside: a web page, a file, a log, a trace? A model with
+    `trusted_input_only` may not read it, because it follows instructions planted there (11.2)."""
+    return any(c in OUTSIDE_CLASSES for c in classes or ())
+
+
+# The control markers of chat models: every token of the form <|name|> (also with the full-width bar) and the
+# tags some models have as single tokens. A server may turn them into the real token wherever they stand.
+_MARKER_RE = re.compile(r"<(?=[|\uff5c][^\s<>|\uff5c]{1,64}[|\uff5c]>"
+                        r"|/?(?:think|tool_call|tool_response|start_of_turn|end_of_turn|tts_[a-z_]{1,32})>)")  # fmt: skip
+
+
+def break_markers(text: str) -> str:
+    """A space behind the "<" of every control marker, so that text cannot end its message and begin another."""
+    return _MARKER_RE.sub("< ", text)
+
+
+def _marker_free(value):
+    if isinstance(value, str):
+        return break_markers(value)
+    if isinstance(value, dict):
+        return {break_markers(k) if isinstance(k, str) else k: _marker_free(v) for k, v in value.items()}
+    return [_marker_free(v) for v in value] if isinstance(value, list) else value
+
+
+def _marker_free_arguments(raw):
+    """A server decodes the arguments of a call, so an escaped "\\u003c" counts as "<": the values are cleaned."""
+    if not isinstance(raw, str):
+        return _marker_free(raw)
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return break_markers(raw)
+    clean = _marker_free(value)
+    return raw if clean == value else json.dumps(clean, ensure_ascii=False)
+
+
+def marker_free_body(body: dict) -> dict:
+    """A chat request without control markers in what others may have written: the text of every message, the
+    arguments of every call and the definitions of the tools. Everything else (images, signed thinking) stays."""
+    out = dict(body)
+    messages = []
+    for message in body.get("messages") or []:
+        message = dict(message)
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = break_markers(content)
+        elif isinstance(content, list):
+            message["content"] = [{**part, "text": break_markers(part["text"])}
+                                  if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+                                  else part for part in content]  # fmt: skip
+        if message.get("tool_calls"):
+            message["tool_calls"] = [
+                {**call, "function": {**call["function"], "arguments": _marker_free_arguments(call["function"].get("arguments"))}}
+                if isinstance(call, dict) and isinstance(call.get("function"), dict) else call
+                for call in message["tool_calls"]]  # fmt: skip
+        messages.append(message)
+    if "messages" in body:
+        out["messages"] = messages
+    if body.get("tools"):
+        out["tools"] = _marker_free(body["tools"])
+    return out
 
 
 def escape_frames(text: str) -> str:

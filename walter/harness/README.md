@@ -153,8 +153,8 @@ conversation. In the shipped index the two local models differ:
 
 | Held | Workers and teams | Conversations on that model |
 |---|---|---|
-| `coder-fast` | go on with `coder`: it is next in the chains of `research` and `summarise` | go on with `coder`, its `fallback` |
-| `coder` | the tasks `logs`, `code`, `review` and `security` name no other model: delegating one fails with `no model is available`, and a team that needs one is listed as unavailable (`review-panel`, `draft-and-critique`, `incident-triage`, and saved teams with such members). `research` and `summarise` go on with `coder-fast` | a new message is refused, because `coder` has no `fallback`: choose another model for the conversation, or release the hold |
+| `coder-fast` | go on with `coder`: it does `research` anyway (see below), and is next in the chain of `summarise` | go on with `coder`, its `fallback` |
+| `coder` | the tasks `logs`, `code`, `review` and `security` name no other model: delegating one fails with `no model is available`, and a team that needs one is listed as unavailable (`review-panel`, `draft-and-critique`, `incident-triage`, and saved teams with such members). `research` has no model either, because `coder-fast` may not read web pages; `summarise` goes on with `coder-fast` when the material holds nothing from outside | a new message is refused, because `coder` has no `fallback`: choose another model for the conversation, or release the hold |
 
 To keep those tasks running without `coder`, add a model to their chains in `model-index.toml` first. Mind
 what that model may be given (a frontier model gets no `private` data) and what it is able to do.
@@ -190,6 +190,21 @@ from its journal. The line `Trace <id>` with its `Copy` button is the id under w
 holds the calls of that turn; look it up in the traces console (for those with access to it).
 
 ## Tools and the safety model
+
+### Models that get no text from outside
+
+`coder-fast` is marked `trusted_input_only` in `model-index.toml`. In a check on 2026-12-29 a test web page held
+an instruction in the user's name: `coder-fast` obeyed 41 of 48 times, `coder` 0 of 48 (one page, two harmless
+requests). So a model with this mark gets no text that somebody else may have written:
+
+- no web, onboarded, trace-content or external log tools; the metrics tools stay
+- no attached files, and no files written by a run that had read something from outside
+- no conversation that already holds such text: the page asks for another model
+- no worker task that reads or is handed such text: `research` therefore always runs on `coder`, one at a time
+
+It still chats, and works on what you type. **Text you paste is not checked**, so paste logs into a chat on another
+model. To lift the rule, set `trusted_input_only = false` and restart the app. A model without the mark is not
+proven safe: it was only not misled in this check.
 
 Sections 11, 12 and 14 are the full text. In short:
 

@@ -2,7 +2,10 @@
 toolbox, a fake TurnControl and an injected clock. Everything is reached through the fixture `kit`."""
 
 import asyncio
+import atexit
 import json
+import shutil
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +13,14 @@ import httpx
 import pytest
 
 HARNESS = Path(__file__).resolve().parents[2]
-INDEX_FILE = HARNESS / "model-index.toml"
+SHIPPED_INDEX = HARNESS / "model-index.toml"
+TRUSTED_LINE = "trusted_input_only = true"
+# Most tests here are about scheduling, health and teams on two local models that may do the same work. They get the
+# shipped index without `trusted_input_only`; test_engine_trusted.py is about that rule and uses the file as it is.
+INDEX_FILE = Path(tempfile.mkdtemp(prefix="harness-index-")) / "model-index.toml"
+INDEX_FILE.write_text("".join(line for line in SHIPPED_INDEX.read_text(encoding="utf-8").splitlines(keepends=True)
+                              if not line.startswith(TRUSTED_LINE)), encoding="utf-8")  # fmt: skip
+atexit.register(shutil.rmtree, INDEX_FILE.parent, ignore_errors=True)
 FIXTURES = HARNESS / "web" / "app" / "fixtures"
 GATEWAY_URL = "http://gateway.example.com:4000/v1"
 GATEWAY_KEY = "test-gateway-key"

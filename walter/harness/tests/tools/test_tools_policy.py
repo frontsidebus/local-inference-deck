@@ -44,6 +44,14 @@ TABLE = [
      ("deny", "admin_only", "admin_only")),
     ("2 before 3", {"frontier_bound": True}, PRIVATE, {}, {}, ("deny", "admin_only", "admin_only")),
     ("2 internal is for everyone", {}, INTERNAL, {}, {}, ("run", "", "none")),
+    # rule 2b: a model that follows planted instructions reads nothing from outside
+    ("2b external", {"trusted_input_only": True}, SEARCH, {"query": "x"}, {}, ("deny", "trusted_input_only", "trusted_input")),
+    ("2b hostile, no setting opens it", {"trusted_input_only": True}, HOSTILE, {}, {"hostile_to_frontier": True},
+     ("deny", "trusted_input_only", "trusted_input")),
+    ("2b private, an admin", {"trusted_input_only": True, "is_admin": True}, PRIVATE, {}, {},
+     ("deny", "trusted_input_only", "trusted_input")),
+    ("2b internal", {"trusted_input_only": True}, INTERNAL, {}, {}, ("run", "", "none")),
+    ("2b after 2", {"trusted_input_only": True}, PRIVATE, {}, {}, ("deny", "admin_only", "admin_only")),
     # rule 3: frontier guard
     ("3 private to a frontier run", {"is_admin": True, "frontier_bound": True}, PRIVATE, {}, {},
      ("deny", "frontier_private", "frontier")),
@@ -121,7 +129,7 @@ def test_decide(case):
 
 def test_the_rule_names_are_those_of_the_interface():
     assert set(policy.RULES) == {"not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress",
-                                 "policy", "needs_approval", "none"}
+                                 "policy", "needs_approval", "none", "trusted_input"}
     assert {row[5][2] for row in TABLE} == set(policy.RULES)  # the table reaches every rule
 
 

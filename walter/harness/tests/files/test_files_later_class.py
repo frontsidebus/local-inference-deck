@@ -180,7 +180,7 @@ def test_a_frontier_bound_write_learns_nothing_of_a_hidden_file(h):
         turn = SimpleNamespace(manifest={k: dict(v) for k, v in manifest.items()}, artifact_writes=0, deferred=[],
                                file_refusal_noted=False, request={"user_id": "alice", "conversation_id": cid},
                                write_lock=asyncio.Lock())  # fmt: skip
-        run = SimpleNamespace(engine_tools={"artifact_write"}, frontier_bound=frontier, role="root", files_scope=None,
+        run = SimpleNamespace(engine_tools={"artifact_write"}, frontier_bound=frontier, trusted_input_only=False, role="root", files_scope=None,
                               created=set(), taint=set(), known_urls=set())  # fmt: skip
         return turn, run
 

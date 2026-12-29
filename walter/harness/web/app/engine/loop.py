@@ -201,6 +201,7 @@ class Run:
     member: str | None = None
     round: int | None = None
     after: tuple = ()  # the runs whose reports this run was given
+    trusted_root: bool = False  # what it learns goes to a `trusted_input_only` model: the conversation's, or its parent's
     # --- what the loop keeps for itself ---------------------------------------------------------------
     needs: frozenset = frozenset()  # the capabilities its task needs (selection at a failover)
     select_role: str | None = None  # the role a failover selects with; None: by the run and the turn's mode
@@ -213,6 +214,11 @@ class Run:
     slot_wait_ms: int = 0  # the wait for the worker slot
     model_ms: int = 0
     tool_ms: int = 0
+
+    @property
+    def trusted_input_only(self) -> bool:
+        """May this run read no text from outside (11.2): its own model may not, or its words go to one that may not."""
+        return self.trusted_root or self.model.trusted_input_only
 
 
 class Turn:
@@ -273,7 +279,7 @@ class Turn:
             "user_id": self.request.get("user_id"), "is_admin": bool(self.request.get("is_admin")),
             "conversation_id": self.request.get("conversation_id"), "turn_id": self.turn_id,
             "run_id": run.id, "role": run.role, "interactive": run.interactive,
-            "frontier_bound": run.frontier_bound, "taint": sorted(run.taint),
+            "frontier_bound": run.frontier_bound, "trusted_input_only": run.trusted_input_only, "taint": sorted(run.taint),
             "selectors": list(run.selectors) if run.selectors is not None else None,
             "options": {"web": self.options["web"], "servers": list(self.options["servers"])},
             "known_urls": sorted(run.known_urls),
@@ -367,9 +373,11 @@ def failover_selection(turn: Turn, run: Run) -> dict | None:
         return why
 
     taint = run.start_taint if run.start_taint is not None else run.taint
+    # For a `trusted_input_only` model the run as it is now counts: what it has read, and what its tools return.
+    outside = contracts.outside(run.taint) or any(s.get("data_class") != contracts.INTERNAL for s in run.specs.values())
     record = select(chain, index=index, role=selection_role(turn, run), roles=lambda m: model_roles(deps, m),
                     taint=taint, needs=run.needs, unavailable=deps.pricing.unavailable, usable=usable,
-                    frontier_block=deps.toolbox.frontier_block, exclude=[failed.id])  # fmt: skip
+                    frontier_block=deps.toolbox.frontier_block, outside=outside, exclude=[failed.id])  # fmt: skip
     return record if record.get("chosen") else None
 
 
@@ -428,12 +436,16 @@ def readable_files(turn: Turn, run: Run) -> tuple[list[dict], int]:
 
 def _files_of(turn: Turn, run: Run, guarded: bool) -> tuple[list[dict], int]:
     """The live files in the run's scope (a worker's: the ones it was granted and the ones it created), and
-    how many of them `guarded` leaves out because a class may not go to a frontier model."""
+    how many are left out: with `guarded` those with a class that may not go to a frontier model, and for a
+    `trusted_input_only` run those with text from outside."""
     block = turn.deps.toolbox.frontier_block
     shown: list[dict] = []
     hidden = 0
     for name, info in turn.manifest.items():
         if run.files_scope is not None and name not in run.files_scope and name not in run.created:
+            continue
+        if run.trusted_input_only and contracts.outside(info.get("classes")):
+            hidden += 1
             continue
         if guarded and block(sorted(c for c in info.get("classes") or [] if isinstance(c, str))):
             hidden += 1
