@@ -307,7 +307,7 @@ def test_the_default_tool_builders_are_imported_only_when_asked_for(kit):
     head = source.split("def build_engine")[0]
     assert "swarm.build" in source and "filetools.build" in source
     # 16.2: a module of the same wave is imported inside the function that needs it
-    assert "import filetools" not in head and "from . import filetools, swarm" in source.split("def build_engine")[1]
+    assert "import filetools" not in head and "from . import filetools, logreader, swarm" in source.split("def build_engine")[1]
     signature = inspect.signature(engine.build_engine)
     assert [signature.parameters[name].default for name in ("files", "tool_builders")] == [None, None]
     assert len(signature.parameters["nonce"].default()) == 8

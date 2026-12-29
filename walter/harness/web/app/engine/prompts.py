@@ -86,6 +86,7 @@ WITHHELD_WORDS = {
     "not_selected": "not part of this task",
     "frontier_confidential": "returns local-only data, which may not go to a frontier model",
     "trusted_input_only": "returns text from outside, which this model may not read; the user can switch to another model",
+    "log_reader_only": "only the log reader may read it; ask it with ask_reader if you were given that tool, else say so",
 }
 
 # A data class in the words a model and a user read (the provenance line of 9.12 uses the same).

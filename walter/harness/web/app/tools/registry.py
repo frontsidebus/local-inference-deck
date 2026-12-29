@@ -40,6 +40,7 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 POLICIES = ("auto", "ask")
 ONBOARDED = "onboarded"
 BUILTIN = "builtin"
+EXTERNAL_SERVER = "external"  # a first-party connection of the deployment (12.4)
 PROBE_FAILED = "the server did not answer as an MCP server"
 
 

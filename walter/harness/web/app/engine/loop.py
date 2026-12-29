@@ -109,6 +109,7 @@ class Deps:
     files: Any = None  # the Files port (16.3); None: the file tools are not offered
     nonce: Callable[[], str] = _nonce  # 8 hex characters: one for a turn's files, one per swarm frame
     tools: dict = field(default_factory=dict)  # name -> EngineTool
+    log_reader_problem: str = ""  # why there is no log reader (9.14); "" when there is one
     spawn: Callable[..., Awaitable[Any]] = _spawn  # orchestrator.spawn_worker; a swarm test counts spawns here
 
 

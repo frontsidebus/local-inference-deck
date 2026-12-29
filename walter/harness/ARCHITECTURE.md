@@ -2525,6 +2525,42 @@ names, and nothing else.
 content: `file.upload`, `file.delete`, `file.class_added`, `file.saved_answer`, `routing.hold`,
 `team.put`, `team.delete` (a team's name and pattern; the name matches `TEAM_NAME_RE`).
 
+### 9.14 The log reader
+
+Attackers write part of every security log. With the setting `logs.reader_only` on, one restricted run reads the
+log connection and every other run gets only values that code has checked. Off (the default), nothing here applies
+and the connection's tools are offered as in 11.1.
+
+**Closed.** The connection is left out of every run's tool list (withheld, `log_reader_only`), and a call from a
+list made earlier is refused. The log source names the connection (`Toolbox.reserve_logs`). While it is missing or
+wrong, **every** external connection is closed: a mistake must not open the logs. The reader's own way in is
+`Toolbox.read_log`, which serves that one connection and which no tool name reaches.
+
+**`ask_reader`** (`engine/logreader.py`; arguments `log`, `question`, `hours`, `ended_hours_ago`) is an engine tool
+of root runs in single and orchestrator mode. The report has the class `hostile`: its addresses were chosen by
+attackers. So the tool is not offered to a frontier-bound run (unless `privacy.hostile_to_frontier`) nor to a
+`trusted_input_only` one, and the conversation is tainted. A call uses one delegation.
+
+**The reader** is a worker run (`task_type` `log-reader`) on the model the log source names, with no fallback. Its
+steps are the library's: Glovebox (a separate package) drives it in a thread, and every model call goes through
+`loop.model_call`, so slots, limits, usage and the stop button work as for any run. It has `log_search` and `done`,
+then `submit_analysis`. The harness sets the log, the time range, the fields and the page size of every search; the
+reader writes the query alone. A form that names an unknown event or leaves one out is sent back once.
+
+**What the caller gets:** the library's `SafeReport` (categories, severities, checked values, rules that disagree
+with the reader, events not analysed) and, from the harness, the log, the time range and the counts of matches and
+of failed searches. Never the reader's queries, notes or summary, an event, or an error text of the connection. No
+successful search, or no usable form, is an error that says so: it is never reported as an empty log.
+
+**What a person gets:** the reader's run under the `ask_reader` card, with its queries, the events and its form.
+Tool results and worker messages are never replayed to a model (9.3), so they stay there.
+
+**The library** is loaded only from the wheel in `LOG_SOURCE_DIR` whose SHA-256 is pinned in `logreader.py`. Without
+it, or with a wrong `source.toml`, there is no `ask_reader`, and the routing page says why.
+
+**What it does not do.** A planted line can still mislead the reader into a wrong category or severity. Text a user
+pastes is not covered. A conversation that already holds log text from before keeps it.
+
 ---
 
 ## 10. Model index
@@ -3333,6 +3369,7 @@ value, actor).
 | `search.blocked_domains` | list of host names, ≤ 200 | `[]` |
 | **v2** `limits.workers_parallel` | 1 to 8 | 4 |
 | **v2** `limits.swarm_rounds` | 1 to 4 | 2 |
+| `logs.reader_only` | bool: only the log reader reads the log connection (9.14) | `false` |
 | **v2** `swarm.allow_local_root` | bool | `true` |
 | **v2** `files.enabled` | bool | `true` |
 | **v2** `files.user_quota_mb` | 10 to 1,000 | 50 |
@@ -3369,6 +3406,7 @@ Secrets are not settings: they have their own write-only routes (7.2) and live i
 | Container escape surface | The x-hardening anchor on every service; no root process, no docker socket, no mount of Docker's directories. |
 | **v2.** Prompt injection through an uploaded file | File content is data: inlined only inside a block with a per-turn random boundary and the "untrusted" line, otherwise a tool-role result; its classes are in the run's taint before the tool list is fixed; its URLs are never "known" (rule 6 asks); characters that do not show are removed and counted, by Unicode property (7.7); file text is not replayed in later turns. |
 | Instructions planted in a page, file or log are followed by a weak model | A model marked `trusted_input_only` gets no text from outside, through any door (rule 2b of 11.2). Control markers are broken in every request (9.3). A model without the mark can still be misled; policy, approvals and the class rules bound what that can do. |
+| Instructions planted in the security logs | With `logs.reader_only`: one run without other tools reads them, and the others get checked values (9.14). The reader itself can still be misled about what an event is. |
 | **v2.** A local-only file reaches a frontier provider | The class `confidential`, which no setting opens: refused at `POST …/turns` (409) and on a `PATCH` to a frontier model, denied to a frontier-bound `file_read` (F4), a frontier candidate skipped when the file is granted to a worker, a grant to a worker under a frontier root denied outright, and after a read every open-world call asks (rule 5). The context block and `file_list` of a frontier-bound run, and of a local root that may start a frontier worker, count a local-only file and do not name it (9.3), so the engine tells neither its name nor its size to text that goes to a provider. Not covered: a name in the conversation's own text (the user typed it, or an answer of a local model repeated it) is history like any other text, and goes along when the user moves the conversation to a frontier model. A root's fallback is its own provider or a local model, never another provider. |
 | **v2.** Laundering a data class through a file, a worker or a swarm round | A file's classes are stamped by the engine from the writing run's taint and only grow; reading adds all of them; a search adds the classes of every file searched; a handed-on report carries its writer's taint; the swarm result carries the union; a batch is decided against the taint from before the batch. A file's classes join the conversation's taint in the transaction of the write. "Save as file" stamps the classes of the whole turn's rows (runs, tool calls, attachments) and goes through the same write function. A worker writes only a new name, a file it created or one it was granted, so appending is not a way to read; one turn cannot prune the version an earlier turn left. No route writes a file while a turn runs. |
 | **v2.** A user reads another user's files | `user_id` and `conversation_id` on every file row and query; `owned_file` answers 404 before any other check on every route; a tool resolves a file by user, conversation and name from the turn's request and gives the same line for a foreign file as for a missing one; no admin route returns file content. |
@@ -3446,6 +3484,7 @@ walter/harness/
     v2: engine/attach.py                                                                                engine-root
     v2: engine/swarm.py                                                                                 engine-swarm
     v2: engine/filetools.py                                                                             engine-files
+    engine/logreader.py             the log reader (9.14)                                               engine-root
     v2: static/js/graph.js, js/views/{inspector,agentmap,timeline}.js, css/inspect.css                  fe-graph
     v2: static/js/views/{swarm,cards}.js, css/v2.css                                                    fe-chat
     v2: static/js/views/files.js, css/files.css                                                         fe-files
@@ -3484,6 +3523,7 @@ EXTERNAL_MCP=${HARNESS_EXTERNAL_MCP}             tokens: /run/secrets/mcp-ext-<s
 EGRESS_PRIVATE_ALLOW=                             host:port pairs UI-entered URLs may use although private
 SEARXNG_URL=http://127.0.0.1:3520                 the deployment's own SearXNG instance              (only with search on)
 METRICS_TOKEN_FILE=/run/secrets/metrics.token     v2, optional: the scrape token of /metrics and /readyz (7.8)
+LOG_SOURCE_DIR=/config/log-source                 optional: the log source and the library of the log reader (9.14)
 # development only, never in this template:  DEV_IDENTITY=  HARNESS_ENGINE=native|dev  DEV_DELAY_S=
 ```
 
@@ -4000,6 +4040,7 @@ class Config:
     egress_private_allow: frozenset[str]
     searxng_url: str | None = None                   # SEARXNG_URL: the deployment's own instance (11.5)
     metrics_token_file: Path | None = None           # v2, METRICS_TOKEN_FILE: the scrape token of /metrics and /readyz (7.8)
+    log_source_dir: Path | None = None               # LOG_SOURCE_DIR: source.toml, its profiles, the reader library (9.14)
 def read_metrics_token(config: Config) -> str | None # v2: the token, read when asked; None (no variable, no file, under 32
                                                      # characters) means both routes answer 404
 def load(environ: Mapping[str, str]) -> Config       # raises SystemExit with a message that names the variable or file
@@ -5222,12 +5263,12 @@ NOTICE_CODES = ("frontier_fallback", "tools_withheld", "server_down", "thinking_
                 "file_refused")  # fmt: skip
 WITHHELD_REASONS = ("admin_only", "frontier_private", "frontier_hostile", "tainted", "needs_approval",
                     "server_down", "disabled_by_user", "not_selected", "frontier_confidential",
-                    "trusted_input_only")  # fmt: skip
+                    "trusted_input_only", "log_reader_only")  # fmt: skip
 SERVER_STATES = ("ok", "down", "unconfigured", "disabled", "auth_failed")
 
 TURN_MODES = ("single", "orchestrator", "swarm")  # of a turn; a conversation's mode is one of the first two
-ENGINE_TOOLS = ("delegate", "swarm", "artifact_write", "file_list", "file_read", "file_search")
-ROOT_ONLY_TOOLS = ("delegate", "swarm")  # depth 1: never offered to, and denied for, a worker
+ENGINE_TOOLS = ("delegate", "swarm", "ask_reader", "artifact_write", "file_list", "file_read", "file_search")
+ROOT_ONLY_TOOLS = ("delegate", "swarm", "ask_reader")  # depth 1: never offered to, and denied for, a worker
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
          "needs_approval", "none", "limit", "invalid_arguments", "model_unavailable", "denied",
          "internal", "trusted_input")  # fmt: skip  ("internal": a policy check raised; the call is denied)

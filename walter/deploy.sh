@@ -562,6 +562,7 @@ fi
 if [[ $HARNESS == 1 ]]; then
   mkdir_p /srv/harness 0755 root root
   mkdir_p /srv/harness/config 0755 root root
+  mkdir_p /srv/harness/config/log-source 0755 root root   # the operator's files; deploy never writes or removes one
   # conversations (SQLite), the user salt and the tool registry: the app's uid and nobody else
   mkdir_p /srv/harness/state 0750 "$HARNESS_UID" "$HARNESS_UID"
   # each container's group may enter its own directory (mounted as a directory, read-only); nobody else may

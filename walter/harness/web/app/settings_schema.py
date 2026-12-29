@@ -63,6 +63,9 @@ SCHEMA: dict[str, dict] = {
     "limits.swarm_rounds": _limit("limits.swarm_rounds", "int", 1, "Rounds of one swarm."),
     "files.user_quota_mb": _limit("files.user_quota_mb", "int", 10, "Megabytes of files one user may keep."),
     "retention.journal_days": _limit("retention.journal_days", "int", 1, "Days the journal of a turn is kept."),
+    "logs.reader_only": _spec(
+        "bool", False, "Let only the log reader read the log connection. Chats then get its checked report (ask_reader)."
+    ),
     "swarm.allow_local_root": _spec("bool", True, "Let a local model with the role single be the root of a swarm turn."),
     "files.enabled": _spec("bool", True, "Uploads, artifacts and the file tools."),
     "uploads.default_class": _spec(

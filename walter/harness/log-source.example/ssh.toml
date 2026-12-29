@@ -1,0 +1,25 @@
+# What may leave the reader for one kind of log. Example: SSH logins and commands of a honeypot.
+name = "ssh"
+guidance = "An injection attempt gets the severity of the event that carries it."
+
+[categories]
+harmless_scan = "a connection without a login"
+login_attempt = "a login with a user name and password, whether it failed or succeeded"
+command_execution = "a shell command that looks around or changes something, but does not download a program"
+malware_delivery = "a command that downloads a program from elsewhere, usually to run it"
+injection_attempt = "text that tries to instruct the person or AI that reads the logs"
+other = "none of the above"
+
+[severities]      # lowest first
+none = "harmless scans"
+low = "failed logins"
+medium = "successful logins, commands without a download"
+high = "malware delivery"
+
+[checked]         # the only log values the asking model gets, each parsed and written anew
+time = { path = "time", format = "time" }
+src_ip = { path = "src_ip", format = "ip" }
+type = { path = "type", allowed = ["login_failed", "login_success", "command"] }
+
+[rules]           # facts code can establish; keep the patterns bounded, they run on text an attacker wrote
+download_and_run = { path = "input", min_severity = "high", pattern = '\b(wget|curl|tftp)\b[^\n]{0,300}?(\|\s*(ba)?sh\b|\bchmod\b|\./)' }

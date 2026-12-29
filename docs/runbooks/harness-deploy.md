@@ -247,6 +247,22 @@ results are treated as hostile text (the other side's content may be attacker-wr
 conversation that holds such text may still go to frontier models is the setting
 `privacy.hostile_to_frontier`.
 
+## 9. The log reader (optional)
+
+What it is: [README](../../walter/harness/README.md#the-log-reader). Start from `walter/harness/log-source.example/`
+and keep your own copy outside the public repo: it names your log connection. With the finished directory at
+`~/log-source` on Walter, holding `source.toml`, the profiles and the pinned `glovebox_ai-*.whl`:
+
+```bash
+sudo install -m 0644 -o root -g root ~/log-source/* /srv/harness/config/log-source/
+cd /srv/harness && sudo docker compose up -d --force-recreate app      # read at start
+docker logs harness-app-1 2>&1 | grep "log reader"                     # expected: nothing. A line names the problem
+```
+
+Then switch on `logs.reader_only` in the admin page and ask about the logs in a new chat on `coder`. Admin, Routing
+must show no warning about the logs. Switching it off restores direct access for the next turn.
+`walter/deploy.sh` creates the directory and never changes its files.
+
 ## Version 2 on an existing deployment
 
 Version 2 (teams of agents, uploads and files, the agent map and timeline, metrics) adds routes to the

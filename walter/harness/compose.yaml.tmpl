@@ -85,10 +85,13 @@ services:
       # of its own that Prometheus holds too (scripts/secrets.d/walter.sh makes both copies). While the file
       # does not exist both routes answer 404 and everything else works (README.md). The edge proxies neither.
       METRICS_TOKEN_FILE: /run/secrets/metrics.token
+      # The log source of the log reader (README.md): files the operator puts there; empty = no log reader.
+      LOG_SOURCE_DIR: /config/log-source
     volumes:
       - ./state:/state
       - harness-secrets:/secrets
       - ./config/model-index.toml:/config/model-index.toml:ro
+      - ./config/log-source:/config/log-source:ro
       # the directory, not the files: the stack starts whether or not a key has been created yet
       - ./secrets/app:/run/secrets:ro
     tmpfs:

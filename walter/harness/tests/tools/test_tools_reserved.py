@@ -7,7 +7,7 @@ import json
 from web_harness import contracts
 from web_harness.tools import builtin, registry, schema
 
-ENGINE_NAMES = ("delegate", "swarm", "artifact_write", "file_list", "file_read", "file_search")
+ENGINE_NAMES = ("delegate", "swarm", "ask_reader", "artifact_write", "file_list", "file_read", "file_search")
 
 
 def _on(toolbox, slug, tool):
