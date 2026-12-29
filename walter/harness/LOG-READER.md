@@ -138,4 +138,5 @@ The counts do not use up the turn's tool calls, because no model decides them. T
 | `tests/tools/test_tools_logreader.py` | The connection is closed for every run |
 
 They run with a small stand-in for Glovebox, and a second time with the real one when `GLOVEBOX_DIR` names a
-directory that holds the pinned wheel.
+directory that holds the pinned wheel. CI doesn't have the wheel, so it runs only the stand-in: run them with the real
+one before a change to the log reader is merged.

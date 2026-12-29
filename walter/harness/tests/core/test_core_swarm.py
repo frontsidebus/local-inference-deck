@@ -287,7 +287,9 @@ def test_without_a_file_store_nothing_can_be_attached(h):
     cid = h.conversation()
     r = h.start(cid, "hello", attachments=["f_00000000000000aa"])
     assert r.status_code == 404
-    assert h.start(cid, "hello", swarm=SWARM, attachments=[]).status_code == 202
+    r = h.start(cid, "hello", swarm=SWARM, attachments=[])
+    assert r.status_code == 202
+    h.wait_done(r.json()["turn_id"])  # the turn reaches the engine after the 202
     assert h.engine.requests[-1]["attachments"] == [] and h.engine.requests[-1]["files"] == []
 
 
