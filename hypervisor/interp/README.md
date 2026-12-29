@@ -21,6 +21,7 @@ While `interp` runs, llama-swap in the inference container is off, and so is the
 | `requirements.in`, `requirements.lock` | the Python packages: what was asked for, and the resolved list with hashes |
 | `interp-session` | the operator's helper: `start`, `stop`, `status`, `url`, `shell`, `smoke` |
 | `smoke.py` | the first run: loads Gemma 2 2B on the GPU, caches activations, applies the SAE |
+| `notebooks/` | starter notebooks, in order; see [Notebooks](#notebooks) |
 
 The container is unprivileged with an isolated id map and has no network device. It sees the weights read-only, in a Hugging Face hub cache layout, and runs with `HF_HUB_OFFLINE=1`, so the libraries find models by their repo name and never try to download. Its root filesystem and its work volume (`/work`) live in an Incus storage pool under `${INTERP_DIR}/pool`, not on `/`. No host directory is writable from inside.
 
@@ -76,6 +77,25 @@ _, cache = model.run_with_cache(model.to_tokens("Hello"), names_filter="blocks.1
 TransformerLens 4 replaced `HookedTransformer` with `TransformerBridge`. It keeps the hook names (`blocks.N.hook_resid_post` and so on) and returns the Hugging Face model's own numbers, which is what the Gemma Scope SAEs expect; call `enable_compatibility_mode()` only for code that needs the old folded-LayerNorm weights.
 
 Activations are large: one residual-stream layer of Gemma 2 2B is 2304 floats per token, so a million tokens at float16 is 4.6 GB per layer. Check `df -h /work` in the container before a long caching run; the volume shares `INTERP_DIR`'s filesystem.
+
+## Notebooks
+
+`notebooks/` holds a short course on the base model, one technique per notebook. Each one explains the method, runs it on "The Eiffel Tower is in the city of", and ends with the method's limits and things to try.
+
+| Notebook | Question | Technique |
+|---|---|---|
+| `01-logit-lens.ipynb` | At which layer does the model know the answer? | Decode the residual stream after every layer |
+| `02-activation-patching.ipynb` | Which activations cause the answer? | Copy one activation from a clean run into a corrupted run |
+
+They are committed without outputs. Copy them into the work volume and open them in JupyterLab; your copies in `/work` are yours to change:
+
+```bash
+for f in notebooks/*.ipynb; do
+  sudo incus file push --uid 10020 --gid 10020 --mode 0644 "$f" "interp/work/$(basename "$f")"
+done
+```
+
+Both were run from start to end against Gemma 2 2B in the pinned environment: the first on GPU1 (2026-12-08), the second on the CPU (2026-12-29). They pick the GPU when there is one.
 
 ## First run
 
