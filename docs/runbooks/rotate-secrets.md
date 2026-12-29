@@ -23,8 +23,11 @@ When to use this: a key has leaked (pasted into a chat, committed, left in a bac
 | OIDC client secret `open-webui` | Pocket-ID; Walter `/srv/webui/.env` (`OAUTH_CLIENT_SECRET`) | Open WebUI | Regenerate in Pocket-ID, put it in `.env`, `docker compose -f /srv/webui/compose.yaml up -d open-webui` | Chat logins |
 | OIDC client secret, telemetry gate | Pocket-ID client `${OAUTH2_PROXY_CLIENT_ID}`; Covenant `/etc/oauth2-proxy/client-secret` | oauth2-proxy | [Regenerate, then `--set-client-secret --force`](#rotate-an-oauth2-proxy-client-secret) | Telemetry logins |
 | OIDC client secret, digest gate (optional) | Pocket-ID client `${OAUTH2_PROXY_DIGEST_CLIENT_ID}`; Covenant `/etc/oauth2-proxy-digest/client-secret` | oauth2-proxy-digest | [Regenerate, then `--set-client-secret --instance digest --force`](#rotate-an-oauth2-proxy-client-secret) | Digest logins |
+| OIDC client secret, WISP gate (optional) | Pocket-ID client `${OAUTH2_PROXY_WISP_CLIENT_ID}`; Covenant `/etc/oauth2-proxy-wisp/client-secret` | oauth2-proxy-wisp | [Regenerate, then `--set-client-secret --instance wisp --force`](#rotate-an-oauth2-proxy-client-secret) | WISP logins in a browser |
 | oauth2-proxy cookie secrets | Covenant `/etc/oauth2-proxy/cookie-secret`, `/etc/oauth2-proxy-digest/cookie-secret` (passed with `LoadCredential=`) | that oauth2-proxy instance | [Move aside, regenerate, restart](#rotate-an-oauth2-proxy-cookie-secret) | Ends that site's sessions |
 | digest LiteLLM key copy (optional) | Walter `/srv/digest/secrets/digest-litellm-key` (root:10001 0440) | digest app | Rotate the `digest` virtual key, then re-copy it ([walter/digest/README.md](../../walter/digest/README.md#operations)); read per call, no restart | Digest curation (falls back to uncurated) |
+| WISP LiteLLM key copy (optional) | Walter `/srv/wisp/secrets/litellm-key` (root:10006 0440) | WISP, at start | Rotate the `wisp` virtual key, then run `walter/deploy.sh`: it copies the new key and recreates WISP | WISP's answers |
+| WISP device tokens (optional) | the device; Walter `/srv/wisp/state/devices.json` (SHA-256 only) | that kit or browser | [`revoke`, then `add`](wisp-deploy.md#6-devices) | One device |
 | Pocket-ID `ENCRYPTION_KEY` | Walter `/srv/webui/pocket-id.env` | Pocket-ID (encrypts its signing keys in the DB) | **Do not rotate by swapping the value**; the DB becomes unreadable. Follow Pocket-ID's documented key-rotation procedure, back up first. | All logins |
 | Pocket-ID temporary `STATIC_API_KEY` | Walter `/srv/webui/pocket-id.env` | admin scripts | Remove it as soon as the task is done | Full Pocket-ID admin |
 | hermes-gateway `API_SERVER_KEY` | workstation `~/.hermes/.env`; Walter `/srv/webui/.env` (`OPENAI_API_KEYS`) | Open WebUI → Hermes Agent | Replace both, restart `hermes-gateway` (user unit) and `open-webui` | Hermes Agent model |
@@ -48,6 +51,7 @@ other copies:
 | `hermes`, older installs | also `SPARK_HERMES_API_KEY=` in `~/.hermes/.env` (the legacy gateway layout, see [clients/](../../clients/README.md#optional-hermes-gateway-hermes-agent-inside-open-webui)) | Hermes, at process start |
 | `open-webui` | Walter `/srv/webui/.env` (`OPENAI_API_KEYS`, the LiteLLM slot) | Open WebUI, at container start |
 | `digest` | Walter `/srv/digest/secrets/digest-litellm-key` | the digest app, on every call |
+| `wisp` | Walter `/srv/wisp/secrets/litellm-key` | WISP, at container start (`walter/deploy.sh` copies it and recreates WISP) |
 | a person's key | wherever they stored it | their harness |
 
 When in doubt, search for the old value without printing it (Ground rules). The list of files it
