@@ -3,7 +3,8 @@
 Attackers write part of every security log. With the setting logs.reader_only on, the log connection is in no
 run's tool list. A run on a local model asks `ask_reader`; one worker run of its own searches the logs, reads what
 it found and fills in a form, and the caller gets only values that code has checked: categories, severities, times,
-addresses, counts. The reader's words and the raw events are in its own run, for the person who looks at the page.
+addresses, counts. The reader sees a sample, so the harness also counts, over the whole time range, what the operator's
+fixed queries match; no model writes or changes those. The reader's words and the raw events are in its own run, for the person who looks at the page.
 
 The reading and the checks are Glovebox, a separate package. It is not part of this repository: the operator puts
 the wheel next to the log source, and only the one whose hash is pinned here is loaded.
@@ -18,6 +19,7 @@ import hashlib
 import importlib
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -47,6 +49,12 @@ BATCH = 60  # events one model call reads: what the reader was tested with
 HOURS_DEFAULT = 24
 REQUEST_KEYS = ("query", "from", "to", "offset", "limit", "fields")
 COUNT_MAX = 10**12
+COUNT_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+COUNTS_MAX = 8  # counts of one log: two calls each
+COUNTS_WALL_S = 30.0  # what is not counted by then is reported as failed
+TIMELINE_STEPS = (60, 300, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 345_600)
+COUNTS_COVER = "every event of the time range that the count's fixed query matches; other = not listed by value"
+REPORT_COVERS = "only the events the reader opened, a sample when more matched"
 
 DESCRIPTION = (
     "Ask the log reader about the security logs. Nobody else may read them, because attackers write part of what they "
@@ -54,7 +62,8 @@ DESCRIPTION = (
     "severities, times, addresses and counts, never text from the log. Commands, user names and the like are left out "
     "on purpose; the user can open the reader's run on the page and see them. An event name such as e3 counts within "
     "one report only. The addresses in it were chosen by attackers. A report covers the events the reader looked at, "
-    "which can be fewer than matched: say so when it matters."
+    "which can be fewer than matched: say so when it matters. If it has counts, those cover the whole time range: take "
+    "totals, top addresses and trends from them, and use the reader's findings for what the events mean."
 )
 
 
@@ -68,6 +77,13 @@ class _Over(BaseException):
 
 # --- the log source ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
+class Count:
+    name: str
+    query: str  # the operator's
+    by: tuple[Any, ...]  # checked fields of the profile
+
+
+@dataclass(frozen=True)
 class Log:
     name: str
     about: str
@@ -75,6 +91,7 @@ class Log:
     profile: Any
     arguments: dict
     fields: tuple[str, ...]
+    counts: tuple[Count, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,6 +107,10 @@ class LogSource:
     max_events: int
     searches: int
     hours: int
+    calls_per_minute: int  # of all readers together: the log server may refuse a faster caller
+    histogram: str
+    count_tool: str | None = None  # the server's tool that counts the values of fields
+    top: int = 10
 
 
 def load_library(directory: Path) -> Any:
@@ -133,6 +154,24 @@ def _number(where: str, table: dict, key: str, default: int, top: int) -> int:
     return value
 
 
+def _counts(where: str, raw: Any, profile: Any, counting: dict | None) -> tuple[Count, ...]:
+    if not isinstance(raw, dict) or len(raw) > COUNTS_MAX:
+        raise LogSourceError(f"{where}.counts must be a table of at most {COUNTS_MAX} counts")
+    if raw and counting is None:
+        raise LogSourceError(f"{where}.counts needs the table counts with the tool that counts")
+    checked, out = {c.name: c for c in profile.checked}, []
+    for name, entry in raw.items():
+        spot = f"{where}.counts.{name}"
+        if not COUNT_NAME_RE.fullmatch(name):
+            raise LogSourceError(f"{where}.counts: use a-z, 0-9 and _ in a name, 40 characters at most")
+        _table(spot, entry, {"query", "by"})
+        by = entry.get("by", [])
+        if not isinstance(by, list) or len(by) > 4 or not all(isinstance(b, str) and b in checked and checked[b].format != "time" for b in by):
+            raise LogSourceError(f"{spot}.by must list at most 4 checked fields of the profile, none of them a time")
+        out.append(Count(name, _text(f"{spot}.", entry, "query"), tuple(checked[b] for b in by)))
+    return tuple(out)
+
+
 def load_source(directory: Path, library: Any) -> LogSource:
     """source.toml and the profile of every log, checked. Raises LogSourceError."""
     directory = Path(directory)
@@ -142,10 +181,11 @@ def load_source(directory: Path, library: Any) -> LogSource:
         raise LogSourceError(f"{SOURCE_FILE} cannot be read") from None
     except tomllib.TOMLDecodeError as exc:
         raise LogSourceError(f"{SOURCE_FILE}: {exc}") from None
-    _table(SOURCE_FILE, raw, {"server", "tool", "model", "request", "response", "limits", "logs"})
+    _table(SOURCE_FILE, raw, {"server", "tool", "model", "request", "response", "limits", "counts", "logs"})
     request = _table("request", raw.get("request", {}), set(REQUEST_KEYS))
-    response = _table("response", raw.get("response", {}), {"events", "total"})
-    limits = _table("limits", raw.get("limits", {}), {"events", "searches", "hours", "page"})
+    response = _table("response", raw.get("response", {}), {"events", "total", "histogram"})
+    limits = _table("limits", raw.get("limits", {}), {"events", "searches", "hours", "page", "calls_per_minute"})
+    counting = _table("counts", raw["counts"], {"tool", "top"}) if "counts" in raw else None
     logs: dict[str, Log] = {}
     if not isinstance(raw.get("logs"), dict) or not raw["logs"]:
         raise LogSourceError("logs: at least one log is needed")
@@ -153,7 +193,7 @@ def load_source(directory: Path, library: Any) -> LogSource:
         where = f"logs.{name}"
         if not contracts.TEAM_NAME_RE.match(name):
             raise LogSourceError(f"{where}: use a-z, 0-9 and dashes, 24 characters at most")
-        _table(where, entry, {"about", "help", "profile", "arguments", "fields"})
+        _table(where, entry, {"about", "help", "profile", "arguments", "fields", "counts"})
         fields, arguments = entry.get("fields"), entry.get("arguments", {})
         if not isinstance(fields, list) or not fields or not all(isinstance(f, str) and f for f in fields):
             raise LogSourceError(f"{where}.fields must be a list of field names")
@@ -170,7 +210,7 @@ def load_source(directory: Path, library: Any) -> LogSource:
             if path not in fields:  # it would be missing from every event, and nobody would notice
                 raise LogSourceError(f"{where}: its profile reads {path}, which fields does not list")
         logs[name] = Log(name, _text(f"{where}.", entry, "about"), str(entry.get("help", "")).strip(), profile,
-                         dict(arguments), tuple(fields))  # fmt: skip
+                         dict(arguments), tuple(fields), _counts(where, entry.get("counts", {}), profile, counting))  # fmt: skip
     names = {key: _text("request.", request, key, key) for key in REQUEST_KEYS}
     for entry in logs.values():
         if set(entry.arguments) & set(names.values()):
@@ -179,7 +219,11 @@ def load_source(directory: Path, library: Any) -> LogSource:
         server=_text("", raw, "server"), tool=_text("", raw, "tool"), model=_text("", raw, "model"), logs=logs, request=names,
         events=_text("response.", response, "events", "events"), total=_text("response.", response, "total", "total"),
         page=_number("limits.", limits, "page", 25, 100), max_events=_number("limits.", limits, "events", 100, 300),
-        searches=_number("limits.", limits, "searches", 6, 20), hours=_number("limits.", limits, "hours", 168, 24 * 90))  # fmt: skip
+        searches=_number("limits.", limits, "searches", 6, 20), hours=_number("limits.", limits, "hours", 168, 24 * 90),
+        calls_per_minute=_number("limits.", limits, "calls_per_minute", 100, 6000),
+        histogram=_text("response.", response, "histogram", "histogram"),
+        count_tool=_text("counts.", counting, "tool") if counting is not None else None,
+        top=_number("counts.", counting or {}, "top", 10, 20))  # fmt: skip
 
 
 def check_model(source: LogSource, index: Any) -> None:
@@ -189,6 +233,109 @@ def check_model(source: LogSource, index: Any) -> None:
         raise LogSourceError("model is not in the model index")
     if model.frontier or model.trusted_input_only or "tools" not in model.capabilities:
         raise LogSourceError("model must be a local one that can call tools and is not trusted_input_only")
+
+
+# --- the log server ----------------------------------------------------------------------------------------
+class _LogServer:
+    """Every call to the log connection, of all readers together, at the pace the log source allows."""
+
+    def __init__(self, deps: Any, source: LogSource):
+        self._deps, self._source = deps, source
+        self._pause, self._next = 60 / source.calls_per_minute, 0.0
+
+    async def call(self, turn: Turn, tool: str, arguments: dict) -> dict:
+        """The answer's JSON object. Raises on anything else; the caller never repeats the text."""
+        now = time.monotonic()
+        mine = max(now, self._next)
+        self._next = mine + self._pause
+        if mine > now:
+            await until_stop(turn.control, asyncio.sleep(mine - now))
+        answer = await until_stop(turn.control, asyncio.wait_for(
+            self._deps.toolbox.read_log(self._source.server, tool, arguments), float(self._deps.limits["TOOL_TIMEOUT_S"])))  # fmt: skip
+        if not answer.get("ok"):
+            raise RuntimeError("the call failed")
+        data = json.loads(answer["text"])
+        if not isinstance(data, dict):
+            raise RuntimeError("the answer has another shape")
+        return data
+
+
+def _whole(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < COUNT_MAX:
+        raise ValueError("not a count")
+    return value
+
+
+# --- counts over the whole time range ----------------------------------------------------------------------
+class _Counting:
+    """The operator's counts for one time range. Each number and each value is checked and made anew here."""
+
+    def __init__(self, turn: Turn, source: LogSource, entry: Log, start: int, end: int, library: Any, server: _LogServer):
+        self.turn, self.source, self.entry, self.start, self.end = turn, source, entry, start, end
+        self.library, self.server = library, server
+        self.done: dict[str, dict] = {}
+
+    async def go(self) -> None:
+        async def every() -> None:
+            for count in self.entry.counts:
+                try:
+                    self.done[count.name] = await self._one(count)
+                except Stopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - never its text, which may quote a log
+                    log.warning("the log reader could not count (%s)", type(exc).__name__)
+
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(every(), COUNTS_WALL_S)
+
+    def failed(self) -> list[str]:
+        return [c.name for c in self.entry.counts if c.name not in self.done]
+
+    async def _one(self, count: Count) -> dict:
+        source, names = self.source, self.source.request
+        scope = {**self.entry.arguments, names["query"]: count.query, names["from"]: self.start, names["to"]: self.end}
+        # One event comes along, because a search tool may not allow none. It is dropped here.
+        found = await self.server.call(self.turn, source.tool, {**scope, names["limit"]: 1, names["fields"]: [self.entry.fields[0]]})
+        out: dict[str, Any] = {"total": _whole(found[source.total])}
+        line = self._timeline(found.get(source.histogram))
+        if out["total"] and line:
+            out["timeline"] = line
+        if out["total"] and count.by:
+            answer = await self.server.call(self.turn, source.count_tool or "", {
+                **scope, names["fields"]: [c.path for c in count.by], "size": source.top})  # fmt: skip
+            out["by"] = {c.name: self._values(c, answer["facets"][c.path], out["total"]) for c in count.by}
+        return out
+
+    def _values(self, checked: Any, answer: dict, total: int) -> dict:
+        if "error" in answer:
+            raise ValueError("not counted")
+        listed: dict[str, int] = {}
+        for pair in answer["values"][: self.source.top]:
+            value = self.library.checked_value(checked.format, pair["value"], checked.allowed)
+            if value is not None:
+                listed[str(value)] = listed.get(str(value), 0) + _whole(pair["count"])
+        ordered = dict(sorted(listed.items(), key=lambda item: -item[1]))
+        # Past the top, without the field, or a value that is not what the field may hold.
+        return {"listed": ordered, "other": max(0, total - sum(ordered.values()))}
+
+    def _timeline(self, answer: Any) -> dict | None:
+        """The server's histogram in at most 25 steps, or None when it gave none that can be used."""
+        try:
+            interval = _whole(answer["interval_s"])
+            points = [(_whole(b["t"]), _whole(b["count"])) for b in answer["buckets"]]
+        except (KeyError, TypeError, ValueError):
+            return None
+        step = next((s for s in TIMELINE_STEPS if interval and s % interval == 0 and (self.end - self.start) / s <= 24), None)
+        if step is None or not points:
+            return None
+        first = self.start // step
+        counts = [0] * (self.end // step - first + 1)
+        for moment, number in points:
+            place = max(moment, self.start) // step - first
+            if place >= len(counts):
+                return None
+            counts[place] += number
+        return {"from": _iso(first * step), "step_minutes": step // 60, "counts": counts}
 
 
 # --- one reading -------------------------------------------------------------------------------------------
@@ -222,7 +369,8 @@ class _Bridge:
 class _Reading:
     """One reader run: its model calls, its searches and the events that show both on the page."""
 
-    def __init__(self, turn: Turn, run: Run, source: LogSource, entry: Log, start: int, end: int, library: Any):
+    def __init__(self, turn: Turn, run: Run, source: LogSource, entry: Log, start: int, end: int, library: Any, server: _LogServer):
+        self.server = server
         self.turn, self.run, self.source, self.entry = turn, run, source, entry
         self.start, self.end, self.library = start, end, library
         self.open: list[dict] = []  # the reader's calls that have no result yet
@@ -325,11 +473,7 @@ class _Reading:
         arguments = {**self.entry.arguments, names["query"]: query, names["from"]: self.start, names["to"]: self.end,
                      names["limit"]: source.page, names["offset"]: (page - 1) * source.page, names["fields"]: list(self.entry.fields)}  # fmt: skip
         self.failed_searches += 1  # until it has worked
-        answer = await until_stop(turn.control, asyncio.wait_for(
-            turn.deps.toolbox.read_log(source.server, source.tool, arguments), float(turn.deps.limits["TOOL_TIMEOUT_S"])))  # fmt: skip
-        if not answer.get("ok"):
-            raise RuntimeError("the search failed")
-        data = json.loads(answer["text"])
+        data = await self.server.call(turn, source.tool, arguments)
         found = data[source.events]
         if not isinstance(found, list) or not all(isinstance(event, dict) for event in found):
             raise RuntimeError("the answer has another shape")
@@ -348,6 +492,7 @@ def _iso(moment: int) -> str:
 class AskReader:
     def __init__(self, deps: Any, source: LogSource, library: Any):
         self.deps, self.source, self.library = deps, source, library
+        self.server = _LogServer(deps, source)
         self.spec = {"name": NAME, "description": DESCRIPTION, "parameters": {
             "type": "object", "additionalProperties": False, "required": ["log", "question"], "properties": {
                 "log": {"type": "string", "enum": list(source.logs),
@@ -409,13 +554,15 @@ class AskReader:
                   started=now, deadline=min(turn.deadline, now + wall), interactive=False, frontier_bound=parent.frontier_bound,
                   selectors=[], taint=set(parent.taint) | {HOSTILE}, known_urls=set(), parent=parent, task_type=TASK_TYPE,
                   goal=plan["question"], delegate_call_id=planned.tool_call_id, granted=now, wall_s=wall, cap=turn.deadline)  # fmt: skip
-        reading = _Reading(turn, run, self.source, plan["log"], plan["start"], plan["end"], self.library)
+        scope = (self.source, plan["log"], plan["start"], plan["end"], self.library, self.server)
+        reading, counting = _Reading(turn, run, *scope), _Counting(turn, *scope)
         await turn.emit({"type": "run.started", "run_id": run.id, "parent_run_id": parent.id, "role": "worker", "model": run.model.id,
                          "task_type": TASK_TYPE, "goal": plan["question"][:500], "delegate_call_id": planned.tool_call_id,
                          "max_steps": run.max_steps, "taint": sorted(run.taint)})  # fmt: skip
         await turn.emit({"type": "run.tools", "run_id": run.id, "offered": ["log_search", "submit_analysis"], "withheld": []})
         result = None
         try:
+            await counting.go()
             result = await reading.go(plan["question"])
         except Stopped:
             run.status, run.reason = "cancelled", REASON_STOPPED
@@ -425,7 +572,7 @@ class AskReader:
             log.error("the log reader failed (%s)", type(exc).__name__)
             run.reason = "internal error"
         await reading.finish("cancelled" if run.status == "cancelled" else "ok")
-        outcome = self._outcome(turn, run, reading, result, plan)
+        outcome = self._outcome(run, reading, counting, result, plan)
         if run.steps == 0:
             release_delegations(turn, 1)
         if reading.limit is not None:
@@ -438,7 +585,7 @@ class AskReader:
                          "taint": sorted(run.taint)})  # fmt: skip
         return outcome
 
-    def _outcome(self, turn: Turn, run: Run, reading: _Reading, result: Any, plan: dict) -> Outcome:
+    def _outcome(self, run: Run, reading: _Reading, counting: _Counting, result: Any, plan: dict) -> Outcome:
         """What the caller gets: the library's safe report and numbers of our own. Sets the run's status."""
         if run.status == "cancelled":
             text = "cancelled: the turn was stopped"
@@ -454,8 +601,11 @@ class AskReader:
             return Outcome(status="error", result=text, content=text, error={"code": "worker_failed", "message": why}, child_run_id=run.id)
         run.status = "limit" if reading.limit else "completed"
         run.reason = LIMIT_WORDS[reading.limit.limit] if reading.limit else None
-        report = {"log": plan["log"].name, "from": _iso(plan["start"]), "to": _iso(plan["end"]), "searches": reading.searches,
-                  "failed_searches": reading.failed_searches, "report": safe.to_dict()}  # fmt: skip
+        report = {"log": plan["log"].name, "from": _iso(plan["start"]), "to": _iso(plan["end"])}
+        if plan["log"].counts:  # first: they stay whole if the text is cut
+            report |= {"counts_cover": COUNTS_COVER, "counts": counting.done, "failed_counts": counting.failed()}
+        report |= {"report_covers": REPORT_COVERS, "searches": reading.searches,
+                   "failed_searches": reading.failed_searches, "report": safe.to_dict()}  # fmt: skip
         text = json.dumps(report, separators=(",", ":"))
         cap = int(self.deps.limits["TOOL_RESULT_CHARS"])
         return Outcome(status="ok", result=text[:cap], content=prompts.tool_content(NAME, None, text[:cap]), data_class=HOSTILE,

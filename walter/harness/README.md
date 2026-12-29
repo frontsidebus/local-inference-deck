@@ -58,6 +58,8 @@ Three processes from two images (section 4):
 | Path | What |
 |---|---|
 | `ARCHITECTURE.md` | architecture and build spec |
+| `LOG-READER.md`, `log-reader-dataflow.svg` | architecture of the log reader, with its data flow diagram |
+| `log-source.example/` | a commented example of the log reader's configuration |
 | `model-index.toml` | which model runs which task type (section 10) |
 | `web/` | `Dockerfile`, `requirements.txt`, and `app/`: the package `web_harness` |
 | `mcp/` | `Dockerfile`, `requirements.txt`, and `spark_mcp/`: the package of the two MCP servers |
@@ -214,14 +216,16 @@ Security logs hold text that attackers wrote, some of it aimed at the AI that re
 - No chat, worker or team can use the log connection directly any more.
 - A chat on a local model gets the tool `ask_reader`. It starts a separate reader that can only search the logs and
   fill in a form. The chat gets categories, severities, times, addresses and counts, never text from a log.
+- The reader opens only a sample, so the harness also counts over the **whole** time range: totals, top addresses, a
+  timeline. It uses queries you write in the log source, such as "successful logins, by address".
 - You see everything: open the reader's run under the `ask_reader` card for its searches, the events and its notes.
 
 The reader can still be fooled about what an event is, so check anything important against the events. **Text you
 paste into a chat is not covered.** Chats on frontier models and on `trusted_input_only` models cannot ask the reader.
 
 It needs a log source: a directory with `source.toml`, one profile per log, and the wheel of Glovebox, the library
-that does the reading and the checks (not published yet). `log-source.example/` is a commented example, section 9.14
-of ARCHITECTURE.md the full text, and the
+that does the reading and the checks (not published yet). `log-source.example/` is a commented example,
+[LOG-READER.md](LOG-READER.md) the architecture with a data flow diagram, and the
 [runbook](../../docs/runbooks/harness-deploy.md#9-the-log-reader-optional) the installation. If something in it is wrong, the logs stay
 closed and Admin, Routing says why.
 

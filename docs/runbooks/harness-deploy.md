@@ -249,7 +249,8 @@ conversation that holds such text may still go to frontier models is the setting
 
 ## 9. The log reader (optional)
 
-What it is: [README](../../walter/harness/README.md#the-log-reader). Start from `walter/harness/log-source.example/`
+What it is: [README](../../walter/harness/README.md#the-log-reader); how it works:
+[LOG-READER.md](../../walter/harness/LOG-READER.md). Start from `walter/harness/log-source.example/`
 and keep your own copy outside the public repo: it names your log connection. With the finished directory at
 `~/log-source` on Walter, holding `source.toml`, the profiles and the pinned `glovebox_ai-*.whl`:
 
@@ -262,6 +263,17 @@ docker logs harness-app-1 2>&1 | grep "log reader"                     # expecte
 Then switch on `logs.reader_only` in the admin page and ask about the logs in a new chat on `coder`. Admin, Routing
 must show no warning about the logs. Switching it off restores direct access for the next turn.
 `walter/deploy.sh` creates the directory and never changes its files.
+
+**Two things to set for your log server:**
+
+- `limits.calls_per_minute`: below its rate limit. Too high, and searches and counts fail with a refusal.
+- `[counts]` and `[logs.<name>.counts]`: what to count over the whole time range. Leave both out for no counts. Check
+  each query in the log server's own search first: a count is only as right as its query.
+
+A report with names in `failed_counts` means those queries, or the fields they count by, did not work.
+
+**Order.** Deploy the app before you install a `source.toml` with counts, and before a rollback to a version without
+them put the old `source.toml` back. An app that does not know a key refuses the file and closes the logs.
 
 ## Version 2 on an existing deployment
 

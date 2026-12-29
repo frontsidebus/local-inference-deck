@@ -141,6 +141,7 @@ def test_a_turn_starts_from_the_conversation_as_it_is_when_the_turn_starts(h):
         return second["turn_id"]
 
     tid = h.on_loop(go)
+    asked = h.wait_event(tid, "approval.requested")  # the turn reaches the engine after the 202
     request = h.engine.requests[-1]
     assert request["turn_id"] == tid and request["text"] == "second question"
     assert request["taint"] == ["external", "internal"]  # not the empty set the route saw
@@ -150,7 +151,6 @@ def test_a_turn_starts_from_the_conversation_as_it_is_when_the_turn_starts(h):
     assert h.engine.checked[-1] == request  # check_turn refuses a taint that blocks the model on this request
     row = h.core.store._one("SELECT mode, model FROM turns WHERE id = ?", (tid,))
     assert (row["mode"], row["model"]) == ("single", "coder-fast")
-    asked = h.wait_event(tid, "approval.requested")
     h.post(f"/api/v1/turns/{tid}/approvals/{asked['approval_id']}", {"decision": "allow"})
     h.wait_done(tid)
     assert h.get(path).json()["conversation"]["taint"] == ["external", "internal"]
