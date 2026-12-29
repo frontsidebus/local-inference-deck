@@ -29,6 +29,7 @@ def test_integration_demo_index_is_the_shipped_index_with_the_first_byte_bound(d
     shipped = tomllib.loads((HARNESS / "model-index.toml").read_text(encoding="utf-8"))
     demo = tomllib.loads(written.read_text(encoding="utf-8"))
     assert demo["models"]["coder-fast"].pop("first_byte_s") == gateway.DEMO_FIRST_BYTE_S == 5
+    assert shipped["models"]["coder-fast"].pop("trusted_input_only") is True
     assert demo == shipped, "nothing else differs"
     assert "first_byte_s" not in shipped["models"]["coder-fast"]
     from web_harness.engine.model_index import load as load_model_index

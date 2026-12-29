@@ -13,6 +13,7 @@ Engine tools do not pass `toolbox.decide`, so the rules of the read tools are st
     F2  a worker, and the name is neither granted nor created by it      deny  not_offered
     F3  no live file of this conversation and this user has that name    error "no such file: <name>"
     F4  a frontier-bound run, and frontier_block names a class of it     deny  frontier
+    F4b a `trusted_input_only` run, and the file holds text from outside deny  trusted_input
     F5  otherwise                                                        run: every class of the file
                                                                          joins the reading run's taint
 
@@ -236,7 +237,10 @@ class FileTool:
         return None
 
     def _blocked(self, run: Run, name: str, classes) -> dict | None:
-        """F4: a frontier-bound run and a class that may not go to a frontier model."""
+        """F4: a frontier-bound run and a class that may not go to a frontier model. F4b: a run that may read no
+        text from outside, and a file that holds it."""
+        if run.trusted_input_only and contracts.outside(classes):
+            return _deny(f"{_shown(name)} holds text from outside, which this model may not read", "trusted_input")
         if not run.frontier_bound:
             return None
         blocked = self.deps.toolbox.frontier_block(sorted(c for c in classes if c in contracts.DATA_CLASSES))
@@ -286,7 +290,7 @@ class FileList(FileTool):
         if not lines:
             lines.append("no files")
         if hidden:
-            lines.append(f"and {_plural(hidden, 'local-only file')} not shown")
+            lines.append(f"and {_plural(hidden, prompts.hidden_as(run.trusted_input_only) + ' file')} not shown")
         if not_given:
             lines.append(f"and {_plural(not_given)} not given to this worker")
         return _ok(self.name, "\n".join(lines), data_class=contracts.INTERNAL)
@@ -411,7 +415,7 @@ class FileSearch(FileTool):
             shown, hidden = readable_files(turn, run)
             names = [info["name"] for info in shown if isinstance(info.get("name"), str)]
             not_given = max(0, len(turn.manifest) - len(shown) - hidden) if _scoped(run) else 0
-            skipped = [(hidden, "local-only"), (not_given, "not given to this worker")]
+            skipped = [(hidden, prompts.hidden_as(run.trusted_input_only)), (not_given, "not given to this worker")]
         got = await self.deps.files.search(user_id, cid, plan["query"], names=names, max_hits=plan["max_hits"])
         reached = [name for name in dict.fromkeys(got.get("searched") or []) if name in names]
         # The classes as the store holds them after the search, joined with the turn's own view (classes only

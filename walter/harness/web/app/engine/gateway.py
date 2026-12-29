@@ -308,6 +308,7 @@ class Gateway:
         caller closes the generator (`aclose`) when it stops reading early.
         """
         model = model if model is not None else str(body.get("model") or "")
+        body = contracts.marker_free_body(body)  # the one place every request passes (9.3)
         health, clock = self.health, self._clock
         extra = {k: v for k, v in (headers or {}).items() if k.lower() not in RESERVED_HEADERS}
         base = {**extra, **self._auth, "User-Agent": user_agent, "Accept": "text/event-stream"}

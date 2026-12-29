@@ -26,7 +26,7 @@ from . import attach, orchestrator, prompts
 from .gateway import Gateway
 from .health import ModelHealth
 from .loop import Deps, Run, Turn, _money, fix_tools, message_event, model_roles, run_loop, tool_definition, visible_files
-from .model_index import Model, ModelIndex, ModelIndexError, check_swarm, load as load_model_index, local_root_only, tools_group
+from .model_index import Model, ModelIndex, ModelIndexError, check_swarm, load as load_model_index, local_root_only, reads_outside, tools_group
 from .pricing import Pricing
 from .scheduler import Scheduler
 from .selection import root_chain, select, select_or_wait
@@ -151,7 +151,8 @@ class NativeEngine:
         return select_or_wait(list(task.models), index=self.index, role="worker", roles=self._roles, taint=taint,
                               needs=task.needs, unavailable=self._unavailable, usable=self._usable,
                               frontier_block=self.toolbox.frontier_block, spread=bool(task.spread),
-                              load=scheduler.load if scheduler is not None else None)  # fmt: skip
+                              load=scheduler.load if scheduler is not None else None,
+                              outside=reads_outside(task))  # fmt: skip
 
     # --- the catalogue -----------------------------------------------------------------------------------
     async def catalogue(self) -> dict:
@@ -167,6 +168,7 @@ class NativeEngine:
                 "price": {"input_per_mtok": round(price["input"] * 1e6, 6),
                           "output_per_mtok": round(price["output"] * 1e6, 6)} if price else None,
                 "capabilities": sorted(model.capabilities), "slots": int(model.slots),
+                "trusted_input_only": bool(model.trusted_input_only),
                 "health": {"state": snapshot["state"], "retry_in_s": snapshot["retry_in_s"], "hold": snapshot["hold"]},
             })  # fmt: skip
         tasks = [{"type": t.type, "model": t.model, "description": t.description, "models": list(t.models),
@@ -357,9 +359,16 @@ class NativeEngine:
     def _check_taint(self, request: dict, model: Model) -> None:
         """The conversation's taint joined with the classes of all attachments, against the conversation's
         own model: 409, and never a reason to pick another model."""
+        own, start = self._start_taint(request)
+        if model.trusted_input_only and contracts.outside(start):
+            if contracts.outside(own):
+                raise EngineRefusal("taint_blocks_model", f"this conversation holds text from outside (web pages, files or logs), "
+                                                          f"which {model.label} may not read. {ANOTHER_MODEL}")  # fmt: skip
+            name = next((f["name"] for f in self._attachments(request) if contracts.outside(f.get("classes"))), "an attached file")
+            raise EngineRefusal("taint_blocks_model", f"{prompts._plain(name, prompts.FILE_NAME_CHARS)} is text from outside, "
+                                                      f"which {model.label} may not read. {ANOTHER_MODEL}")  # fmt: skip
         if not model.frontier:
             return
-        own, start = self._start_taint(request)
         blocked = self.toolbox.frontier_block(sorted(own))
         if blocked:
             raise EngineRefusal("taint_blocks_model", f"this conversation holds {blocked} data, which may not "
@@ -481,6 +490,7 @@ class NativeEngine:
                    deadline=turn.deadline, interactive=True,
                    # fixed from the conversation's model, not from the model the run lands on (9.10)
                    frontier_bound=bool(model and model.frontier),
+                   trusted_root=bool(model and model.trusted_input_only),
                    selectors=None, taint=set(taint), known_urls=set(turn.user_urls),
                    chain=self._root_chain(mode, model) if model is not None else [], selection=record,
                    select_role=self._root_role(mode, model) if model is not None and mode in MODES else None,
@@ -537,7 +547,8 @@ class NativeEngine:
             if any(name in root.engine_tools for name in ("file_read", "file_list", "delegate", "swarm")):
                 shown, hidden = visible_files(turn, root)
             block = prompts.context_block(now=turn.started, withheld=withheld or from_workers,
-                                          worker_tools=worker_tools, files=shown, hidden=hidden, teams=teams)  # fmt: skip
+                                          worker_tools=worker_tools, files=shown, hidden=hidden, teams=teams,
+                                          hidden_as=prompts.hidden_as(root.trusted_input_only))  # fmt: skip
             content = prompts.user_message(text, block) + ("\n\n" + blocks if blocks else "")
             root.head = [{"role": "system", "content": prompts.system_prompt("orchestrator" if mode in TOOL_MODES else "single")},
                          *history, {"role": "user", "content": content}]  # fmt: skip

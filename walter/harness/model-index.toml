@@ -37,6 +37,8 @@ capabilities = ["tools"]                     # the default of every model with t
 # intermittent: expected to be off at times: one failure opens its breaker, and every call has a first-byte bound.
 # first_byte_s: seconds a call may wait for its first byte before the model counts as down (default 45).
 # fallback:     what a ROOT run on this model moves to when it does not answer: the same provider, or local.
+# trusted_input_only: the model follows instructions planted in what it reads (measured, see README). It gets no text
+#               from outside: no web, log or trace tools, no uploads, no conversation or worker task that holds any.
 # An unknown key is a problem; a key that starts with "x-" is allowed and ignored.
 
 # --- frontier routes: the seven of walter/gateway/litellm.yaml.tmpl (a test compares the two lists) -------
@@ -115,6 +117,7 @@ roles = ["single", "worker"]
 context_tokens = 131072
 slots = 1
 intermittent = true                          # its GPU is switched off at times (9.10 "Game mode")
+trusted_input_only = true                    # obeyed 41 of 48 instructions planted in a web page; coder 0 of 48
 # first_byte_s = 45                          # set from a measurement with the GPU off (section 22)
 fallback = ["coder"]
 
@@ -124,7 +127,7 @@ fallback = ["coder"]
 # steps:  a smaller step limit for this role (optional).
 # A task draws its tools from ONE selector group only: open-world ("web", "mcp:onboarded") or sensitive
 # ("mcp:traces", "mcp:external"); "mcp:telemetry" goes with either. A task that mixes them is rejected.
-[tasks.research]
+[tasks.research]                             # coder-fast is trusted_input_only: while that is set, coder does it all
 description = "Find and read sources on the web and report facts with their origin."
 models = ["coder-fast", "coder"]
 needs = ["tools"]

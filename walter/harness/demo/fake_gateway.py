@@ -69,11 +69,13 @@ ROUND_RE = re.compile(r"; round=(\d{1,2})[;)]")
 
 
 def demo_index_text(source: str) -> str:
-    """The checked-in model index with `first_byte_s` for the intermittent local model (section 15.3)."""
+    """The checked-in model index with `first_byte_s` for the intermittent local model, and without its
+    `trusted_input_only`: the demo shows workers that divide over two local models (section 15.3)."""
     header = f'[models."{DEMO_INTERMITTENT}"]'
     if header not in source:
         raise SystemExit(f"the model index has no table {header}")
     head, _, tail = source.partition(header)
+    tail = re.sub(r"(?m)^trusted_input_only = .*\n", "", tail)
     return f"{head}{header}\nfirst_byte_s = {DEMO_FIRST_BYTE_S}{tail}"
 
 

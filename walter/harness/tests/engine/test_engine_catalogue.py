@@ -28,11 +28,12 @@ def test_the_catalogue(kit):
                                  "provider": "anthropic", "roles": ["single", "orchestrator", "worker"],
                                  "available": True, "reason": None,
                                  "price": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
-                                 "capabilities": ["json", "long_context", "reasoning", "tools"], "slots": 3,
+                                 "capabilities": ["json", "long_context", "reasoning", "tools"], "slots": 3, "trusted_input_only": False,
                                  "health": up}  # fmt: skip
     assert models["coder"] == {"id": "coder", "label": "coder (local)", "route": "local", "provider": "llamacpp",
                                "roles": ["single", "worker"], "available": True, "reason": None, "price": None,
-                               "capabilities": ["local", "reasoning", "tools"], "slots": 1, "health": up}  # fmt: skip
+                               "capabilities": ["local", "reasoning", "tools"], "slots": 1, "trusted_input_only": False,
+                               "health": up}  # fmt: skip
     assert catalogue["orchestrator"] == {"default": kit.FABLE, "allow_local": False, "swarm_local_root": True}
     # the page reads from it, before sending, whether a local model may be the root of a team's turn
     assert loaded(kit, settings={"swarm.allow_local_root": False})[1]["orchestrator"]["swarm_local_root"] is False
