@@ -1,0 +1,102 @@
+# /srv/wisp/compose.yaml - WISP, the self-hosted voice assistant (${SPARK_WISP_HOST} via Covenant)
+#
+#   wisp   ${BACKEND_WG_IP}:3600   the application: web page, WebSockets, speech recognition. Host network, like
+#                                  telemetry and the digest; ufw admits ${EDGE_WG_IP} on wg0 to this port and nobody
+#                                  else. It has its own login: every WebSocket needs a device token.
+#   tts    127.0.0.1:3610          speech synthesis (Kokoro). No authentication, so loopback only: published on
+#                                  127.0.0.1, no firewall rule and no edge route name it.
+#
+# wg0 ordering: the other host-network apps bind with IP_FREEBIND and so start before wg0 is up. This one is
+# served by uvicorn, which cannot. If ${BACKEND_WG_IP} does not exist yet at boot, the bind fails, the process exits
+# and the restart policy tries again (after 100 ms, then doubling up to a minute) until wg0 is there.
+#
+# No way out for tts: its bridge br-wisp is in /usr/local/sbin/docker-user-rules.sh, which drops every new
+# connection from it (chain WALTER-WISP-EGRESS, the llama-net construction). Docker's internal: true would do the
+# same but cannot publish a port. "dns" below closes the way that rule does not cover: Docker's own resolver would
+# forward the container's lookups from the host.
+#
+# The application's source is in another, private repository. The operator copies one commit of it to ./src
+# (docs/runbooks/wisp-deploy.md, step 4); walter/deploy.sh never fetches it and starts nothing without it.
+#
+# CPU: both services share the cores with the inference stack. "cpus" is a ceiling; cpu_shares 256 (the
+# default is 1024) makes them give way whenever something else wants the CPU.
+#
+# Conversations and audio are in memory only. ./state holds devices.json: names, owners and SHA-256 of the tokens.
+name: wisp
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  wisp:
+    <<: *hardening
+    build: { context: ./src/core }
+    image: walter-wisp:local
+    network_mode: host
+    user: "10006:10006"
+    environment:
+      WISP_BIND: ${BACKEND_WG_IP}
+      WISP_PORT: "3600"
+      WISP_DEVICES_FILE: /state/devices.json
+      WISP_ALLOWED_ORIGINS: https://${SPARK_WISP_HOST}
+      # WISP's own gateway key (alias wisp): the served local aliases, no frontier route
+      WISP_LLM_BASE_URL: http://${BACKEND_WG_IP}:4000/v1
+      WISP_LLM_MODEL: coder-fast
+      WISP_LLM_KEY_FILE: /run/secrets/litellm-key
+      WISP_TTS_URL: http://127.0.0.1:3610
+    volumes:
+      - ./state:/state
+      - ./secrets:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 3g
+    cpus: 4
+    cpu_shares: 256
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "wisp.health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  tts:
+    <<: *hardening
+    # ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0; the voices and the model are in the image
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44
+    user: "1000:1000"
+    networks: [tts]
+    ports:
+      - "127.0.0.1:3610:8880"
+    # nothing listens there, so every lookup fails at once. Without it the container also waits about 25 s at
+    # start for a file it checks on huggingface.co and does not need.
+    dns: ["127.0.0.1"]
+    environment:
+      API_LOG_LEVEL: WARNING       # at INFO it logs the text it speaks
+    tmpfs:
+      - /tmp:size=256m,mode=1777,exec                                   # it unpacks and loads a library there
+      - /app/api/temp_files:size=64m,uid=1000,gid=1000,mode=0700
+    mem_limit: 3g
+    cpus: 4
+    cpu_shares: 256
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "4", "-o", "/dev/null", "http://127.0.0.1:8880/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+networks:
+  tts:
+    name: wisp-tts
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-wisp
+      com.docker.network.bridge.enable_icc: "false"

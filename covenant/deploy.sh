@@ -4,7 +4,7 @@
 #
 #   sudo covenant/deploy.sh [--env FILE] [--dry-run] [--setup-lock]
 #                           [--allow-bootstrap-downtime] [--staging-certs]
-#   sudo covenant/deploy.sh --set-client-secret [--instance digest|traces|harness] [--force]
+#   sudo covenant/deploy.sh --set-client-secret [--instance digest|traces|harness|wisp] [--force]
 #   sudo covenant/deploy.sh --set-edge-auth [--force] < the secret      # web harness only
 #   DESTDIR=/tmp/stage covenant/deploy.sh --env FILE   # stage files locally, run nothing
 #
@@ -26,8 +26,8 @@
 #   --staging-certs             use the Let's Encrypt staging CA (rehearsal)
 #   --set-client-secret         read the oauth2-proxy OIDC client secret from stdin (no echo),
 #                               store it root 0600, restart the instance. --force to replace.
-#   --instance telemetry|digest|traces|harness
-#                               --set-client-secret target: /etc/oauth2-proxy(-digest|-traces|-harness)
+#   --instance telemetry|digest|traces|harness|wisp
+#                               --set-client-secret target: /etc/oauth2-proxy(-digest|-traces|-harness|-wisp)
 #                               + the matching unit (default: telemetry)
 #   --set-edge-auth             read the web harness's shared edge secret from stdin (no echo; meant for a
 #                               pipe from Walter's /srv/harness/secrets/app/edge-auth) and store it as the
@@ -44,6 +44,8 @@
 # deployed when SPARK_HARNESS_HOST is set (walter/harness/README.md). It needs one thing more than a cert:
 # the shared edge secret (--set-edge-auth). Until both exist it stays on its ACME-only stub. Its host name
 # must be one no other site serves: the deploy stops otherwise (docs/runbooks/harness-deploy.md, Cut-over).
+# The WISP site (90-wisp, its cert, the oauth2-proxy-wisp instance on 127.0.0.1:4184) works like the traces site and
+# is only deployed when SPARK_WISP_HOST is set (docs/runbooks/wisp-deploy.md).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -71,7 +73,7 @@ while (($#)); do
   esac
   shift
 done
-case $INSTANCE in telemetry|digest|traces|harness) ;; *) echo "unknown --instance: $INSTANCE (telemetry, digest, traces or harness)" >&2; exit 2 ;; esac
+case $INSTANCE in telemetry|digest|traces|harness|wisp) ;; *) echo "unknown --instance: $INSTANCE (telemetry, digest, traces, harness or wisp)" >&2; exit 2 ;; esac
 export DESTDIR DRY_RUN
 
 # ---------------------------------------------------------------- versions (pinned, = live)
@@ -95,6 +97,8 @@ DIGEST_VARS=(SPARK_DIGEST_HOST DIGEST_GROUP OAUTH2_PROXY_DIGEST_CLIENT_ID DIGEST
 TRACES_VARS=(SPARK_TRACES_HOST TRACES_GROUP OAUTH2_PROXY_TRACES_CLIENT_ID TRACES_CONSOLE_PORT)
 # added when the web harness site is on (SPARK_HARNESS_HOST set); the other three have defaults
 HARNESS_VARS=(SPARK_HARNESS_HOST HARNESS_GROUP OAUTH2_PROXY_HARNESS_CLIENT_ID HARNESS_PORT)
+# added when the WISP site is on (SPARK_WISP_HOST set); the other three have defaults
+WISP_VARS=(SPARK_WISP_HOST WISP_GROUP OAUTH2_PROXY_WISP_CLIENT_ID WISP_PORT)
 
 SITES=(00-default 10-apex 20-chat 30-id 40-api 50-telemetry)
 # Optional sites, SITE -> its host name. Their :443 server needs a cert that does not exist
@@ -233,6 +237,22 @@ if [[ -n ${SPARK_HARNESS_HOST:-} ]]; then
   SITES+=(80-harness)
   OPT_SITE_HOST[80-harness]=$SPARK_HARNESS_HOST
 fi
+# WISP site: opt-in, like the others. Off (SPARK_WISP_HOST empty) = no 90-wisp, no fifth oauth2-proxy.
+WISP=0
+if [[ -n ${SPARK_WISP_HOST:-} ]]; then
+  WISP=1
+  : "${WISP_PORT:=3600}" "${WISP_GROUP:=wisp-users}" "${OAUTH2_PROXY_WISP_CLIENT_ID:=wisp}"
+  export WISP_PORT WISP_GROUP OAUTH2_PROXY_WISP_CLIENT_ID
+  # the name is also compared with a browser's Origin header, which is always lower case
+  [[ $SPARK_WISP_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "SPARK_WISP_HOST must be a host name (lower-case letters, digits, dots and dashes) or empty (off)" >&2; exit 1; }
+  [[ $WISP_PORT == 3600 ]] || { echo "WISP_PORT must be 3600 (WISP on Walter listens there and nowhere else)" >&2; exit 1; }
+  for v in SPARK_DOMAIN SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_TELEMETRY_HOST SPARK_DIGEST_HOST SPARK_TRACES_HOST SPARK_HARNESS_HOST; do
+    [[ ${!v:-} != "$SPARK_WISP_HOST" ]] || { echo "SPARK_WISP_HOST is the name $v already serves: nothing was rendered. Choose another name for WISP" >&2; exit 1; }
+  done
+  COVENANT_VARS+=("${WISP_VARS[@]}")
+  SITES+=(90-wisp)
+  OPT_SITE_HOST[90-wisp]=$SPARK_WISP_HOST
+fi
 for v in "${COVENANT_VARS[@]}"; do [[ -n ${!v:-} ]] || die "$v is empty in $ENV_FILE"; done
 if ((SET_SECRET)) && [[ $INSTANCE == digest && $DIGEST == 0 ]]; then
   die "--instance digest: the digest site is off (set SPARK_DIGEST_HOST in $ENV_FILE)"
@@ -242,6 +262,9 @@ if ((SET_SECRET)) && [[ $INSTANCE == traces && $TRACES == 0 ]]; then
 fi
 if ((SET_SECRET)) && [[ $INSTANCE == harness && $HARNESS == 0 ]]; then
   die "--instance harness: the web harness site is off (set SPARK_HARNESS_HOST in $ENV_FILE)"
+fi
+if ((SET_SECRET)) && [[ $INSTANCE == wisp && $WISP == 0 ]]; then
+  die "--instance wisp: the WISP site is off (set SPARK_WISP_HOST in $ENV_FILE)"
 fi
 if ((SET_EDGE_AUTH)) && [[ $HARNESS == 0 ]]; then
   die "--set-edge-auth: the web harness site is off (set SPARK_HARNESS_HOST in $ENV_FILE)"
@@ -253,6 +276,7 @@ OAUTH2_DIR=/etc/oauth2-proxy
 OAUTH2_DIGEST_DIR=/etc/oauth2-proxy-digest
 OAUTH2_TRACES_DIR=/etc/oauth2-proxy-traces
 OAUTH2_HARNESS_DIR=/etc/oauth2-proxy-harness
+OAUTH2_WISP_DIR=/etc/oauth2-proxy-wisp
 
 # ---------------------------------------------------------------- --set-client-secret
 if ((SET_SECRET)); then
@@ -260,6 +284,7 @@ if ((SET_SECRET)); then
   if [[ $INSTANCE == digest ]]; then O2P_DIR=$OAUTH2_DIGEST_DIR; O2P_UNIT=oauth2-proxy-digest
   elif [[ $INSTANCE == traces ]]; then O2P_DIR=$OAUTH2_TRACES_DIR; O2P_UNIT=oauth2-proxy-traces
   elif [[ $INSTANCE == harness ]]; then O2P_DIR=$OAUTH2_HARNESS_DIR; O2P_UNIT=oauth2-proxy-harness
+  elif [[ $INSTANCE == wisp ]]; then O2P_DIR=$OAUTH2_WISP_DIR; O2P_UNIT=oauth2-proxy-wisp
   else O2P_DIR=$OAUTH2_DIR; O2P_UNIT=oauth2-proxy; fi
   f=$O2P_DIR/client-secret
   [[ -s $f && $FORCE -eq 0 ]] && die "$f exists; pass --force to replace it"
@@ -306,12 +331,15 @@ log "Rendering templates into a private build dir"
 ((DIGEST)) || info "digest: off (SPARK_DIGEST_HOST is empty in site.env); skipping 60-digest, its cert and oauth2-proxy-digest"
 ((TRACES)) || info "traces: off (SPARK_TRACES_HOST is empty in site.env); skipping 70-traces, its cert and oauth2-proxy-traces"
 ((HARNESS)) || info "harness: off (SPARK_HARNESS_HOST is empty in site.env); skipping 80-harness, its cert, its edge secret and oauth2-proxy-harness"
+((WISP)) || info "wisp: off (SPARK_WISP_HOST is empty in site.env); skipping 90-wisp, its cert and oauth2-proxy-wisp"
 while IFS= read -r -d '' t; do
   rel=${t#"$HERE"/}
   [[ $DIGEST == 0 && $rel == *digest* ]] && continue   # 60-digest, oauth2-proxy-digest.{cfg,service}
   [[ $TRACES == 0 && $rel == *traces* ]] && continue   # 70-traces, oauth2-proxy-traces.{cfg,service}
   # 80-harness, 80-harness-acme, oauth2-proxy-harness.{cfg,service}: by file name, not by path
   [[ $HARNESS == 0 && ${rel##*/} =~ ^(80-harness(-acme)?|oauth2-proxy-harness\.(cfg|service))\.tmpl$ ]] && continue
+  # 90-wisp, 90-wisp-acme, oauth2-proxy-wisp.{cfg,service}: by file name, like the harness
+  [[ $WISP == 0 && ${rel##*/} =~ ^(90-wisp(-acme)?|oauth2-proxy-wisp\.(cfg|service))\.tmpl$ ]] && continue
   render "$t" "$BUILD/${rel%.tmpl}"
 done < <(find "$HERE" -name '*.tmpl' -print0)
 mkdir -p "$BUILD/nginx/snippets"
@@ -335,7 +363,7 @@ if put "$HERE/ssh/sshd_config.d/10-hardening.conf" /etc/ssh/sshd_config.d/10-har
 fi
 run systemctl enable --now unattended-upgrades
 
-# The secrets spec reads SPARK_DIGEST_HOST and SPARK_TRACES_HOST from the same env file as this run (a full site.env or the
+# The secrets spec reads the optional sites' host names from the same env file as this run (a full site.env or the
 # `bin/deck env slice covenant` slice), never from another site.env it might find.
 if live && [[ -x $REPO/scripts/gen-secrets.sh ]]; then
   "$REPO/scripts/gen-secrets.sh" covenant --site-env "$ENV_FILE"
@@ -496,6 +524,9 @@ fi
 if ((HARNESS == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/80-harness || -L $DESTDIR/etc/nginx/sites-enabled/80-harness ]]; then
   warn "harness is off but sites-enabled/80-harness is still linked (left alone; see docs/runbooks/harness-deploy.md Rollback)"
 fi
+if ((WISP == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/90-wisp || -L $DESTDIR/etc/nginx/sites-enabled/90-wisp ]]; then
+  warn "wisp is off but sites-enabled/90-wisp is still linked (left alone; see docs/runbooks/wisp-deploy.md Rollback)"
+fi
 if unlink_if /etc/nginx/sites-enabled/00-acme-bootstrap; then NGX_CHANGED=1; fi
 if ((SETUP_LOCK)); then
   if put "$BUILD/nginx/snippets/pocketid-setup-lock.conf" /etc/nginx/snippets/pocketid-setup-lock.conf 0644; then NGX_CHANGED=1; fi
@@ -540,7 +571,7 @@ else
   warn "oauth2-proxy NOT started: $OAUTH2_DIR/client-secret missing (deploy.sh --set-client-secret)"
 fi
 
-# Further instances: the digest gate, the traces gate and the web harness gate (same binary, own config/unit/secret dir each)
+# Further instances: the digest, traces, web harness and WISP gates (same binary, own config/unit/secret dir each)
 o2p_instance() {   # NAME DIR
   local name=$1 dir=$2 unit=oauth2-proxy-$1 changed=0
   mkdir_p "$dir" 0750 root:oauth2-proxy
@@ -560,6 +591,7 @@ o2p_instance() {   # NAME DIR
 if ((DIGEST)); then o2p_instance digest "$OAUTH2_DIGEST_DIR"; fi
 if ((TRACES)); then o2p_instance traces "$OAUTH2_TRACES_DIR"; fi
 if ((HARNESS)); then o2p_instance harness "$OAUTH2_HARNESS_DIR"; fi
+if ((WISP)); then o2p_instance wisp "$OAUTH2_WISP_DIR"; fi
 
 # ================================================================ 7. fail2ban
 log "7/7 fail2ban"

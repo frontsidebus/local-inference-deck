@@ -127,7 +127,7 @@ def test_harness_off_firewall_is_the_template_without_its_harness_block(tmp_path
         src = (REPO / "walter/firewall" / (name + ".tmpl")).read_text()
         stripped, n = re.subn(r"^# >>> harness.*?^# <<< harness[^\n]*\n", "", src, flags=re.M | re.S)
         assert n == 1 and "harness" not in stripped and "3500" not in stripped, name
-        for block in ("digest", "traces"):       # both off in site.env.example: deploy.sh cuts them too
+        for block in ("digest", "traces", "wisp"):       # all off in site.env.example: deploy.sh cuts them too
             stripped = re.sub(rf"^# >>> {block}.*?^# <<< {block}[^\n]*\n", "", stripped, flags=re.M | re.S)
         plain = tmp_path / (name + ".tmpl")
         plain.write_text(stripped)

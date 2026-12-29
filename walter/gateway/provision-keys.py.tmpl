@@ -176,6 +176,11 @@ HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
 KEY_CLASSES["traces-console"] = list(SERVED)
 HARNESS_CLASS["traces-console"] = "traces-console"
 # @@endif@@
+# @@if SPARK_WISP_HOST@@
+# WISP, the voice assistant (walter/wisp): WISP_LLM_MODEL (an alias, coder-fast) only
+KEY_CLASSES["wisp"] = list(SERVED)
+HARNESS_CLASS["wisp"] = "wisp"
+# @@endif@@
 WEBUI_LAB_ALIAS = "open-webui-lab"
 SANDBOX_ALIAS = "lab-sandbox"
 ORCHESTRATOR_ALIAS = "orchestrator"

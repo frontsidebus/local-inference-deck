@@ -1,0 +1,212 @@
+# wisp. -> WISP, the self-hosted voice assistant on Walter (${BACKEND_WG_IP}:${WISP_PORT}). Browsers are gated by
+# oauth2-proxy on 127.0.0.1:4184 (Pocket-ID OIDC client "${OAUTH2_PROXY_WISP_CLIENT_ID}", group "${WISP_GROUP}").
+#
+# An allow-list of four things; anything else, /health included, is 404:
+#   /  and its static files   GET and HEAD, session required
+#   = /ws                     the browser's WebSocket: session required AND this site's own Origin
+#   = /ws/device              the hardware kit's WebSocket. NO session: a kit cannot do a passkey sign-in
+# The app asks for a device token of its own on both WebSockets, so a browser needs the session and a token.
+#
+# = /ws/device is the ONE location of all the gated sites that reaches a backend without auth_request
+# (contracts/edge.yaml, auth_headers.unauthenticated_paths). The app decides there: it checks the token, takes
+# kit tokens only and refuses a request with an Origin header. The edge only drops what cannot be a kit and bounds
+# how much can arrive. Do not add a second such location, and do not widen this one to a prefix.
+#
+# Tokens travel in headers: Authorization (kit) and Sec-WebSocket-Protocol (browser). No log format may name
+# either (this site uses the default "combined", which does not), and proxy_pass sends $uri without the query
+# string on both WebSockets, so a token somebody puts in a URL never works and nobody gets used to it.
+
+# Per-site limit zones (kept separate from the other sites' buckets)
+limit_req_zone  $binary_remote_addr zone=wisp_req:1m    rate=10r/s;
+limit_req_zone  $binary_remote_addr zone=wisp_auth:1m   rate=10r/m;
+limit_req_zone  $binary_remote_addr zone=wisp_device:1m rate=1r/s;    # see = /ws/device
+limit_conn_zone $binary_remote_addr zone=wisp_conn:1m;                # open browser WebSockets
+limit_conn_zone $binary_remote_addr zone=wisp_device_conn:1m;         # open kit WebSockets, per address
+limit_conn_zone $server_name        zone=wisp_device_all:1m;          # open kit WebSockets, all together
+
+# Port 80: ACME http-01 webroot + redirect to https (same as 00-default)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${SPARK_WISP_HOST};
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${SPARK_WISP_HOST};
+    ssl_certificate     /etc/letsencrypt/live/${SPARK_WISP_HOST}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${SPARK_WISP_HOST}/privkey.pem;
+    include snippets/tls-common.conf;
+
+    client_max_body_size 1k;           # no route takes a body; speech travels inside the WebSocket
+
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-Frame-Options "DENY" always;      # the page uses the microphone: nobody else may frame it
+
+    # A decoded control character in the path (%0A, %0D, %00 ...) is never a route of the app. Refused here,
+    # before any location: a regex `$` also matches before a final newline, and proxy_pass sends $uri as it is.
+    if ($uri ~ "[\x00-\x1f\x7f]") { return 400; }
+
+    # Identity headers for the upstream come only from auth_request_set; any
+    # client-supplied copies are overwritten in each proxied location. (The app does not use them.)
+    auth_request_set $auth_user  $upstream_http_x_auth_request_user;
+    auth_request_set $auth_email $upstream_http_x_auth_request_email;
+
+    # oauth2-proxy: sign-in, callback, sign-out (not behind auth_request)
+    location /oauth2/ {
+        limit_req zone=wisp_auth burst=20 nodelay;
+        include snippets/proxy-common.conf;
+        proxy_pass http://127.0.0.1:4184;
+    }
+    # auth_request target (subrequests only; not reachable from clients). It needs the cookie and nothing else:
+    # the device token of a /ws request is not shown to oauth2-proxy.
+    location = /oauth2/auth {
+        internal;
+        include snippets/proxy-common.conf;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Authorization "";
+        proxy_set_header Sec-WebSocket-Protocol "";
+        proxy_pass http://127.0.0.1:4184;
+    }
+
+    # Browser pages: no session -> /oauth2/start?rd=$request_uri, served in the
+    # same response (one 302 straight to Pocket-ID). The return path goes in
+    # X-Auth-Request-Redirect, which avoids having to URL-encode it in ?rd=.
+    location @oauth2_signin {
+        limit_req zone=wisp_auth burst=20 nodelay;
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Auth-Request-Redirect $request_uri;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        rewrite ^ /oauth2/start? break;
+        proxy_pass http://127.0.0.1:4184;
+    }
+    # Everything but the page: no session -> plain 401 (a redirect to the IdP is useless to fetch and WebSocket)
+    location @api_unauthorized {
+        default_type application/json;
+        return 401 '{"error":"unauthorized"}\n';
+    }
+
+    # The page. GET and HEAD only; no session -> sign-in.
+    location = / {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @oauth2_signin;
+        limit_req zone=wisp_req burst=40 nodelay;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_pass http://${BACKEND_WG_IP}:${WISP_PORT}$uri$is_args$args;
+    }
+
+    # Its scripts, style sheet, data and images: files at the top level of the web client with one of these
+    # extensions. No subdirectory (the client's own dev/ tools are not for visitors), no dot file, no other type.
+    location ~ "^/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(js|css|json|svg|png|ico|webp|woff2|webmanifest)$" {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req zone=wisp_req burst=80 nodelay;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_pass http://${BACKEND_WG_IP}:${WISP_PORT}$uri$is_args$args;
+    }
+
+    # The browser's WebSocket. A browser sends the session cookie with a WebSocket that ANY page opens, so the
+    # Origin must be this site's own; the app checks it again. The device token is in Sec-WebSocket-Protocol,
+    # which is forwarded; the session cookie is not. The session is checked once, at the handshake.
+    location = /ws {
+        if ($request_method !~ ^(GET)$) { return 405; }
+        if ($http_origin != "https://${SPARK_WISP_HOST}") { return 403; }
+        auth_request /oauth2/auth;
+        error_page 401 = @api_unauthorized;
+        limit_req  zone=wisp_req burst=40 nodelay;
+        limit_conn wisp_conn 10;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Forwarded-User  $auth_user;
+        proxy_set_header X-Forwarded-Email $auth_email;
+        proxy_set_header X-Auth-Request-User  "";
+        proxy_set_header X-Auth-Request-Email "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout    1h;      # idle time, not a lifetime: the app pings every 20 s
+        proxy_send_timeout    1h;
+        proxy_pass http://${BACKEND_WG_IP}:${WISP_PORT}$uri;
+    }
+
+    # The kit's WebSocket: no session (see the top of this file). Refused here without a word to the app:
+    # another method, no WebSocket upgrade, an Origin header (so no browser page can use this path to get round
+    # the sign-in), and no well-formed bearer token.
+    #
+    # The limits must stop a flood and never a kit. A kit that lost the app tries again every 3 s for as long as it
+    # takes, and several kits share one home address:
+    #   - 1 request a second per address is three kits retrying for ever, and the burst takes them all coming back
+    #     at once. A refused request does not use up the bucket, so even past the rate nobody is locked out:
+    #     some tries still get through.
+    #   - fail2ban bans an address for "limiting requests" lines in error.log (jail nginx-limit-req), from every site,
+    #     for an hour. That would turn a retrying kit into a ban of the household, so this location logs its
+    #     refusals below error.log's level. They are still in access.log, as 429.
+    #   - connections are counted until they are closed. A kit that vanished (power, Wi-Fi) holds its slot until the
+    #     app's ping goes unanswered, 40 s at most, hence 8 per address. The app allows 4 per device.
+    #   - 40 in all, a little above the app's own 32: each takes two of nginx's worker_connections, which every other
+    #     site needs too.
+    location = /ws/device {
+        if ($request_method !~ ^(GET)$) { return 405; }
+        if ($http_upgrade !~* "^websocket$") { return 426; }
+        if ($http_origin != "") { return 403; }
+        if ($http_authorization !~ "^Bearer [A-Za-z0-9._~+/=-]{16,256}$") { return 401; }
+        limit_req  zone=wisp_device burst=10 nodelay;
+        limit_conn wisp_device_conn 8;
+        limit_conn wisp_device_all 40;
+        limit_req_log_level  info;
+        limit_conn_log_level info;
+
+        include snippets/proxy-common.conf;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Forwarded-User   "";
+        proxy_set_header X-Forwarded-Email  "";
+        proxy_set_header X-Forwarded-Groups "";
+        proxy_set_header X-Auth-Request-User   "";
+        proxy_set_header X-Auth-Request-Email  "";
+        proxy_set_header X-Auth-Request-Groups "";
+        proxy_set_header X-Auth-Request-Preferred-Username "";
+        proxy_set_header X-HTTP-Method-Override "";
+        proxy_set_header Cookie "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout    5m;      # the app pings every 20 s: silence this long is a dead link
+        proxy_send_timeout    5m;
+        proxy_pass http://${BACKEND_WG_IP}:${WISP_PORT}$uri;
+    }
+
+    # Everything else is not part of this site: /health, anything below /ws/, the client's dev/ directory.
+    location / {
+        return 404;
+    }
+}

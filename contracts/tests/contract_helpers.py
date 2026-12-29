@@ -29,14 +29,16 @@ def example_value(key):
 
 
 OPTIONAL_HOSTS = {"SPARK_DIGEST_HOST": "digest.example.com", "SPARK_TRACES_HOST": "traces.example.com",
-                  "SPARK_HARNESS_HOST": "harness.example.com"}
+                  "SPARK_HARNESS_HOST": "harness.example.com",
+                  "SPARK_WISP_HOST": "wisp.example.com"}
 
 
-def example_env(tmp: Path, digest=True, traces=True, harness=True) -> Path:
-    """site.env.example, with the optional digest app, trace store and web harness turned on (fake example hosts)
+def example_env(tmp: Path, digest=True, traces=True, harness=True, wisp=True) -> Path:
+    """site.env.example, with the optional digest app, trace store, web harness and WISP turned on (fake example hosts)
     when asked."""
     text = EXAMPLE.read_text()
-    for key, on in (("SPARK_DIGEST_HOST", digest), ("SPARK_TRACES_HOST", traces), ("SPARK_HARNESS_HOST", harness)):
+    for key, on in (("SPARK_DIGEST_HOST", digest), ("SPARK_TRACES_HOST", traces), ("SPARK_HARNESS_HOST", harness),
+                    ("SPARK_WISP_HOST", wisp)):
         if on:
             text, n = re.subn(rf"^{key}=.*$", f'{key}="{OPTIONAL_HOSTS[key]}"', text, flags=re.M)
             assert n == 1, key

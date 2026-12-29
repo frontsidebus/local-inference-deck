@@ -492,3 +492,15 @@ def test_every_run_prints_the_switch_state(tmp_path, capsys, value, state):
     mod = load(render(tmp_path, LAB_SANDBOX=value), tmp_path, dry=True)
     mod.main()
     assert "lab-sandbox key: LAB_SANDBOX is %s" % state in capsys.readouterr().err
+
+
+# --- WISP ------------------------------------------------------------------------------
+
+def test_wisp_key_has_the_served_aliases_only(tmp_path):
+    """No frontier, claude-*, local/* or host route: the default class for an unknown name would add some."""
+    on = load(render(tmp_path, SPARK_WISP_HOST="wisp.example.com", FRONTIER_GATEWAY="1"), tmp_path)
+    assert on.KEY_CLASSES[on.HARNESS_CLASS["wisp"]] == ["coder", "coder-fast", "vision"]
+
+
+def test_wisp_class_exists_only_with_the_component(pk):
+    assert "wisp" not in pk.KEY_CLASSES and "wisp" not in pk.HARNESS_CLASS
