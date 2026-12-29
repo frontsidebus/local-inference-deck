@@ -144,6 +144,7 @@ The stack is model-agnostic. For security work (code review, log triage, data th
 | [walter/digest/README.md](walter/digest/README.md) | The optional digest app: pipeline, API, security model, operations. |
 | [walter/traces/README.md](walter/traces/README.md) | The optional trace store: what it records (full prompts and responses), search, retention, sizing, rollback. |
 | [walter/harness/README.md](walter/harness/README.md) | The optional web harness: our own chat app with tools, its safety model, the demo, production deployment. |
+| [walter/harness/LOG-READER.md](walter/harness/LOG-READER.md) | The harness's log reader: how a chat can ask about security logs without reading what attackers wrote. Architecture and data flow diagram. |
 | [covenant/README.md](covenant/README.md) | The edge: layout, secrets, AWS setup, first deploy, digest instance, verify, rollback. |
 | [clients/README.md](clients/README.md) | Harness wrappers and configs, keys, smoke tests, the optional hermes-gateway. |
 | agent-judge repo (`~/src/deck/agent-judge`, pinned in [deck.lock](deck.lock)) | The agent judge: its `judge/README.md`, `judge/CONTRACT.md`, `docs/agent-judge.md`, decisions #10/#11 and the pilot and rejudge runbooks. Install from that checkout with `judge/install.sh --apply --with-units --start`; its settings stay in this repo's site env (`# --- judge` in [site.env.example](site.env.example)). |

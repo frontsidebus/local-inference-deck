@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 600" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">
+<title id="t">Data flow of the log reader</title>
+<desc id="d">The chat model asks the harness. The harness counts with fixed queries and starts a reader model that searches the log server. Text from the log server reaches only the reader model and harness code. The chat model gets values that passed the checks. The person sees the reader's searches, events and notes on the page.</desc>
+<style>
+.bg{fill:#fff}.box{fill:#f6f8fa;stroke:#57606a;stroke-width:1.3}.zone{fill:#ffebe9;stroke:#cf222e;stroke-dasharray:3 4}
+text{fill:#1f2328}.h{font-weight:650;font-size:14px}.s{fill:#57606a;font-size:12px}
+.own{stroke:#57606a}.raw{stroke:#cf222e}.ok{stroke:#1a7f37}.see{stroke:#cf222e;stroke-dasharray:7 5}
+.own,.raw,.ok,.see{fill:none;stroke-width:2}.fo{fill:#57606a}.fr,.tr{fill:#cf222e}.fk,.tk{fill:#1a7f37}
+@media (prefers-color-scheme:dark){.bg{fill:#0d1117}.box{fill:#161b22;stroke:#8b949e}.zone{fill:#2d1214;stroke:#ff7b72}text{fill:#e6edf3}.s{fill:#9da7b1}
+.own{stroke:#9da7b1}.raw,.see{stroke:#ff7b72}.ok{stroke:#56d364}.fo{fill:#9da7b1}.fr,.tr{fill:#ff7b72}.fk,.tk{fill:#56d364}}
+</style>
+<defs>
+<marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fo" d="M0 0L10 5L0 10z"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fr" d="M0 0L10 5L0 10z"/></marker>
+<marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="bg" width="1080" height="600" rx="10"/>
+<text class="h" x="40" y="38">People and chat</text><text class="h" x="420" y="38">Harness code</text>
+<rect class="zone" x="770" y="180" width="280" height="290" rx="10"/><text class="tr" x="910" y="202" text-anchor="middle" font-weight="650">Raw log text: no other model reads it</text>
+
+<rect class="box" x="40" y="70" width="200" height="60" rx="7"/><text class="h" x="140" y="105" text-anchor="middle">You</text>
+<rect class="box" x="40" y="230" width="200" height="66" rx="7"/><text class="h" x="140" y="258" text-anchor="middle">Chat model</text><text class="s" x="140" y="278" text-anchor="middle">local; never sees log text</text>
+<rect class="box" x="420" y="70" width="240" height="60" rx="7"/><text class="h" x="540" y="95" text-anchor="middle">ask_reader</text><text class="s" x="540" y="115" text-anchor="middle">fixes log, time range and fields</text>
+<rect class="box" x="420" y="230" width="240" height="66" rx="7"/><text class="h" x="540" y="258" text-anchor="middle">Counts</text><text class="s" x="540" y="278" text-anchor="middle">only the operator's fixed queries</text>
+<rect class="box" x="420" y="386" width="240" height="66" rx="7"/><text class="h" x="540" y="414" text-anchor="middle">Checks</text><text class="s" x="540" y="434" text-anchor="middle">each value parsed and made anew</text>
+<rect class="box" x="800" y="230" width="220" height="66" rx="7"/><text class="h" x="910" y="258" text-anchor="middle">Log server</text><text class="s" x="910" y="278" text-anchor="middle">attackers write part of the logs</text>
+<rect class="box" x="800" y="386" width="220" height="66" rx="7"/><text class="h" x="910" y="414" text-anchor="middle">Reader model</text><text class="s" x="910" y="434" text-anchor="middle">can only search and fill a form</text>
+
+<path class="own" d="M110 130V230" marker-end="url(#o)"/><text x="100" y="184" text-anchor="end">question</text>
+<path class="ok" d="M170 230V130" marker-end="url(#k)"/><text class="tk" x="180" y="184">answer</text>
+<path class="own" d="M240 250H330V100H420" marker-end="url(#o)"/><text x="340" y="160">log, question,</text><text x="340" y="177">hours</text>
+<path class="own" d="M540 130V230" marker-end="url(#o)"/><text x="550" y="184">1. count</text>
+<path class="own" d="M660 100H1066V419H1020" marker-end="url(#o)"/><text x="850" y="91" text-anchor="middle">2. read: the question</text>
+<path class="own" d="M660 250H800" marker-end="url(#o)"/><text x="715" y="242" text-anchor="middle">fixed queries</text>
+<path class="raw" d="M800 278H660" marker-end="url(#r)"/><text class="tr" x="715" y="296" text-anchor="middle">totals, values</text>
+<path class="raw" d="M540 296V386" marker-end="url(#r)"/><text class="tr" x="550" y="345">values</text>
+<path class="raw" d="M870 386V296" marker-end="url(#r)"/><text class="tr" x="860" y="345" text-anchor="end">query</text>
+<path class="raw" d="M950 296V386" marker-end="url(#r)"/><text class="tr" x="960" y="338">sample of</text><text class="tr" x="960" y="354">events</text>
+<path class="raw" d="M800 419H660" marker-end="url(#r)"/><text class="tr" x="715" y="411" text-anchor="middle">filled-in form</text>
+<path class="ok" d="M420 419H330V276H240" marker-end="url(#k)"/><text class="tk" x="320" y="340" text-anchor="end">checked counts</text><text class="tk" x="320" y="357" text-anchor="end">and findings</text>
+<path class="see" d="M910 452V505H18V100H40" marker-end="url(#r)"/><text class="tr" x="470" y="496" text-anchor="middle">searches, events and notes: shown to you on the page, never given to another model</text>
+
+<g transform="translate(40 552)"><path class="own" d="M0 0H36"/><text x="44" y="4">our own text</text><path class="raw" d="M170 0H206"/><text x="214" y="4">untrusted: may carry an attacker's text</text><path class="ok" d="M490 0H526"/><text x="534" y="4">checked values, or an answer from them</text><path class="see" d="M852 0H888"/><text x="896" y="4">for a person only</text></g>
+</svg>

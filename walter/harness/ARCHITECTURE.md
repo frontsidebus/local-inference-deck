@@ -2527,6 +2527,8 @@ content: `file.upload`, `file.delete`, `file.class_added`, `file.saved_answer`, 
 
 ### 9.14 The log reader
 
+Design, data flow diagram and bounds: [LOG-READER.md](LOG-READER.md). This section is the contract with the engine.
+
 Attackers write part of every security log. With the setting `logs.reader_only` on, one restricted run reads the
 log connection and every other run gets only values that code has checked. Off (the default), nothing here applies
 and the connection's tools are offered as in 11.1.
@@ -2551,6 +2553,17 @@ reader writes the query alone. A form that names an unknown event or leaves one 
 with the reader, events not analysed) and, from the harness, the log, the time range and the counts of matches and
 of failed searches. Never the reader's queries, notes or summary, an event, or an error text of the connection. No
 successful search, or no usable form, is an error that says so: it is never reported as an empty log.
+
+**Counts.** The reader opens a sample. Before it starts, the harness runs the queries the operator wrote in
+`[logs.<name>.counts]` over the whole time range: a total, a timeline of at most 25 steps, and the top values of
+checked fields of the profile. No model writes, changes or chooses them, and the reader does not get the results.
+Every number is range-checked and every value goes through the library's `checked_value`; what fails the check is
+counted in `other`. A count that fails is named in `failed_counts`, never shown as zero, and does not stop the reader.
+They have 30 seconds together and use none of the turn's tool calls. In the report they come first, so a cut at
+`TOOL_RESULT_CHARS` does not reach them.
+
+**Pace.** All calls to the log connection, of all readers, go through one `_LogServer` that spaces them
+(`limits.calls_per_minute`), because a log server may refuse a faster caller.
 
 **What a person gets:** the reader's run under the `ask_reader` card, with its queries, the events and its form.
 Tool results and worker messages are never replayed to a model (9.3), so they stay there.
