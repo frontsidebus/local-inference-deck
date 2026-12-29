@@ -30,7 +30,7 @@ const SPAN_CLASS = {
   approval: "tl-span tl-approval", retry: "tl-span tl-retry",
 };
 /* a delegate or swarm call is the time its workers took, which their own lanes show: drawn as an outline */
-const WORKER_CALLS = new Set(["delegate", "swarm"]);
+const WORKER_CALLS = new Set(["delegate", "swarm", "ask_reader"]);
 const WORKERS_CLASS = "tl-span tl-workers";
 const BAND_CLASS = ["tl-band tl-band-a", "tl-band tl-band-b"];
 const KIND_KEYS = { queue: "queue", model_wait: "model_wait", model: "model", tool: "tool", approval: "approval", retry: "retry" };

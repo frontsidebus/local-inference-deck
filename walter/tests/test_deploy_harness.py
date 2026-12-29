@@ -171,6 +171,7 @@ def test_harness_on_installs_the_stack(tmp_path):
               "build/web/Dockerfile", "build/web/requirements.txt", "build/web/app/main.py",
               "build/mcp/Dockerfile", "build/mcp/requirements.txt", "build/mcp/spark_mcp/kit.py"):
         assert (h / f).is_file(), f
+    assert (h / "config/log-source").is_dir() and not list((h / "config/log-source").iterdir())   # the operator's
     # the two build contexts are the repo's, byte for byte, and nothing else of the component is installed
     for ctx in ("web", "mcp"):
         src = REPO / "walter/harness" / ctx
@@ -219,7 +220,7 @@ def test_harness_compose_is_production_mode_hardened_and_bound_as_designed(tmp_p
         "BIND": "10.100.0.2:3500", "STATE_DIR": "/state", "SECRETS_DIR": "/secrets",
         "LITELLM_URL": "http://10.100.0.2:4000/v1", "LITELLM_KEY_FILE": "/run/secrets/litellm-key",
         "FALLBACK_MODEL": "coder", "EDGE_AUTH_FILE": "/run/secrets/edge-auth",
-        "MODEL_INDEX_FILE": "/config/model-index.toml", "ADMIN_GROUP": "deck-admins",
+        "MODEL_INDEX_FILE": "/config/model-index.toml", "LOG_SOURCE_DIR": "/config/log-source", "ADMIN_GROUP": "deck-admins",
         "ADMIN_USERS": "alice 0b7c2d4e-admin", "MCP_TRACES_URL": "http://127.0.0.1:3510/mcp",
         "MCP_TRACES_TOKEN_FILE": "/run/secrets/mcp-traces.token", "MCP_TELEMETRY_URL": "http://127.0.0.1:3511/mcp",
         "MCP_TELEMETRY_TOKEN_FILE": "/run/secrets/mcp-telemetry.token",
@@ -232,7 +233,8 @@ def test_harness_compose_is_production_mode_hardened_and_bound_as_designed(tmp_p
     assert "DEV_IDENTITY" not in code and "dev/login" not in code and "EGRESS_PRIVATE_ALLOW" not in code
     assert app["user"] == "10004:10004" and app["build"] == {"context": "./build/web"}
     assert app["volumes"] == ["./state:/state", "harness-secrets:/secrets",
-                              "./config/model-index.toml:/config/model-index.toml:ro", "./secrets/app:/run/secrets:ro"]
+                              "./config/model-index.toml:/config/model-index.toml:ro",
+                              "./config/log-source:/config/log-source:ro", "./secrets/app:/run/secrets:ro"]
     assert "http://10.100.0.2:3500/healthz" in app["healthcheck"]["test"][-1]
     for name, bind in (("mcp-traces", "127.0.0.1:3510"), ("mcp-telemetry", "127.0.0.1:3511")):
         assert c[name]["environment"]["BIND"] == bind and c[name]["user"] == "10005:10005"

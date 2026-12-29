@@ -25,6 +25,7 @@ const WITHHELD = {
   not_selected: "not switched on for this conversation",
   frontier_confidential: "may return local-only data, which never goes to a frontier model",
   trusted_input_only: "returns text from outside, which this model may not read; choose another model to use it",
+  log_reader_only: "read by the log reader only; ask about these logs in a chat on a local model such as coder",
 };
 
 const LIMITS = {

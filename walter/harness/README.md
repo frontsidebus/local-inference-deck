@@ -206,6 +206,25 @@ It still chats, and works on what you type. **Text you paste is not checked**, s
 model. To lift the rule, set `trusted_input_only = false` and restart the app. A model without the mark is not
 proven safe: it was only not misled in this check.
 
+### The log reader
+
+Security logs hold text that attackers wrote, some of it aimed at the AI that reads them. With the setting
+`logs.reader_only` on (Admin, Limits and privacy; off by default):
+
+- No chat, worker or team can use the log connection directly any more.
+- A chat on a local model gets the tool `ask_reader`. It starts a separate reader that can only search the logs and
+  fill in a form. The chat gets categories, severities, times, addresses and counts, never text from a log.
+- You see everything: open the reader's run under the `ask_reader` card for its searches, the events and its notes.
+
+The reader can still be fooled about what an event is, so check anything important against the events. **Text you
+paste into a chat is not covered.** Chats on frontier models and on `trusted_input_only` models cannot ask the reader.
+
+It needs a log source: a directory with `source.toml`, one profile per log, and the wheel of Glovebox, the library
+that does the reading and the checks (not published yet). `log-source.example/` is a commented example, section 9.14
+of ARCHITECTURE.md the full text, and the
+[runbook](../../docs/runbooks/harness-deploy.md#9-the-log-reader-optional) the installation. If something in it is wrong, the logs stay
+closed and Admin, Routing says why.
+
 Sections 11, 12 and 14 are the full text. In short:
 
 | Source | Tools | Who gets them |
@@ -333,6 +352,7 @@ files live.
 | `EGRESS_PRIVATE_ALLOW` | `host:port` pairs that URLs entered in the UI may use although the address is private |
 | `SEARXNG_URL` | base URL of the deployment's own SearXNG instance (`http://127.0.0.1:3520`). Set: web search is on by default and uses it, and only the search provider may reach that address. Empty: no instance, search is off until an admin configures a provider. |
 | `METRICS_TOKEN_FILE` | version 2, optional: file holding the bearer token of `/metrics` and `/readyz` (`/run/secrets/metrics.token`), at least 32 characters and not the edge secret. Without the variable, without the file or with a shorter content both routes answer 404 and the app says so once in its log. |
+| `LOG_SOURCE_DIR` | optional: the directory of the log reader's log source, its profiles and its library (`/config/log-source`). Without it, or without a `source.toml` in it, there is no log reader. |
 
 Development only, never in a production file:
 

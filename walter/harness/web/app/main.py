@@ -284,6 +284,8 @@ def create_app(config: "Config | None" = None, *, engine: Any = None, toolbox: A
             # `files` is an argument of the version 2 build_engine (16.3); the engine of version 1, which
             # stays in place until its own wave, does not take it.
             more = {"files": files.port} if _accepts(build_engine, "files") else {}
+            if _accepts(build_engine, "log_source_dir"):
+                more["log_source_dir"] = config.log_source_dir
             engine = build_engine(
                 litellm_url=config.litellm_url, litellm_key=key, fallback_model=config.fallback_model,
                 model_index_file=config.model_index_file, user_salt=user_salt, toolbox=toolbox, settings=settings,

@@ -48,12 +48,12 @@ NOTICE_CODES = ("frontier_fallback", "tools_withheld", "server_down", "thinking_
                 "file_refused")  # fmt: skip
 WITHHELD_REASONS = ("admin_only", "frontier_private", "frontier_hostile", "tainted", "needs_approval",
                     "server_down", "disabled_by_user", "not_selected", "frontier_confidential",
-                    "trusted_input_only")  # fmt: skip
+                    "trusted_input_only", "log_reader_only")  # fmt: skip
 SERVER_STATES = ("ok", "down", "unconfigured", "disabled", "auth_failed")
 
 TURN_MODES = ("single", "orchestrator", "swarm")  # of a turn; a conversation's mode is one of the first two
-ENGINE_TOOLS = ("delegate", "swarm", "artifact_write", "file_list", "file_read", "file_search")
-ROOT_ONLY_TOOLS = ("delegate", "swarm")  # depth 1: never offered to, and denied for, a worker
+ENGINE_TOOLS = ("delegate", "swarm", "ask_reader", "artifact_write", "file_list", "file_read", "file_search")
+ROOT_ONLY_TOOLS = ("delegate", "swarm", "ask_reader")  # depth 1: never offered to, and denied for, a worker
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
          "needs_approval", "none", "limit", "invalid_arguments", "model_unavailable", "denied",
          "internal", "trusted_input")  # fmt: skip  ("internal": a policy check raised; the call is denied)

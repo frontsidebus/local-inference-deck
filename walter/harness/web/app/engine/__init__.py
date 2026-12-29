@@ -114,6 +114,11 @@ class NativeEngine:
             tools = self.deps.tools = {**self._delegate, **tools}
         return tools
 
+    def _log_reader_warning(self) -> list[str]:
+        """What an admin reads when only the log reader may read the logs and there is no log reader (9.14)."""
+        on = self._setting("logs.reader_only", False) is True
+        return [f"nobody can read the logs: {self.deps.log_reader_problem}"] if on and self.deps.log_reader_problem else []
+
     def _swarm_tool(self) -> Any:
         return self._tools().get("swarm")
 
@@ -235,7 +240,7 @@ class NativeEngine:
                           "models": list(task.models), "effective": record.get("chosen"), "selection": record})  # fmt: skip
         return {
             "index": {"version": int(self.index.version),
-                      "warnings": [*self.index.warnings, *self.pricing.unlisted(self.index)]},
+                      "warnings": [*self.index.warnings, *self.pricing.unlisted(self.index), *self._log_reader_warning()]},
             "models": [self._routing_model(model, queues) for model in self.index.models.values()],
             "tasks": tasks,
             "gateway": {"in_flight": int(gateway.get("in_flight") or 0),
@@ -597,22 +602,23 @@ def build_engine(*, litellm_url: str, litellm_key: str, fallback_model: str, mod
                  clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
                  rng: Callable[[], float] = random.random,
-                 files: Any = None,
+                 files: Any = None, log_source_dir: Path | None = None,
                  nonce: Callable[[], str] = lambda: secrets.token_hex(4),
                  tool_builders: "list[Callable[[Deps], dict]] | None" = None) -> NativeEngine:  # fmt: skip
     """The engine the core runs (section 16.3). An invalid model index stops the app with its problems.
 
     `files`: the `Files` port, or None (the file tools are not offered). `tool_builders` None: the swarm tool
     and the file tools, imported here; a test passes [] or stand-ins. The admin's holds of the setting
-    routing.holds are applied to the breaker before the engine is returned."""
+    routing.holds are applied to the breaker before the engine is returned. `log_source_dir`: the log source of
+    the log reader (9.14), or None."""
     try:
         index = load_model_index(Path(model_index_file))
     except ModelIndexError as exc:
         raise SystemExit("model index " + str(model_index_file) + " is invalid:\n  - " + "\n  - ".join(exc.problems)) from None
     if tool_builders is None:
-        from . import filetools, swarm
+        from . import filetools, logreader, swarm
 
-        tool_builders = [swarm.build, filetools.build]
+        tool_builders = [swarm.build, filetools.build, lambda deps: logreader.build(deps, log_source_dir)]
     scheduler = Scheduler(index, total=int(contracts.limit("GATEWAY_PARALLEL")), clock=clock)
     health = ModelHealth(index, clock, sleep=sleep)
     gateway = Gateway(litellm_url, litellm_key, scheduler=scheduler, health=health, transport=transport, clock=clock,
