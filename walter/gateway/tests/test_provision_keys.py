@@ -215,8 +215,8 @@ def test_failed_update_exits_nonzero(pk):
 
 
 def litellm_key_allows(model, key_models):
-    """Mirror of LiteLLM v1.103.1 key model check for our case (no access groups, no team):
-    exact name, or a wildcard entry matched as ^pattern-with-*-as-.*$ (auth_checks.py:6127)."""
+    """Mirror of LiteLLM v1.108.35 key model check for our case (no access groups, no team):
+    exact name, or a wildcard entry matched as ^pattern-with-*-as-.*$ (auth_checks.py:7659)."""
     return model in key_models or any(
         "*" in p and re.match("^" + p.replace("*", ".*") + "$", model) for p in key_models)
 

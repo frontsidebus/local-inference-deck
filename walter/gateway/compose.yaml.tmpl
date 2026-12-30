@@ -21,8 +21,8 @@ services:
       start_period: 10s
 
   litellm:
-    # ghcr.io/berriai/litellm:v1.103.1 == main-stable (pinned 2026-09-30, cosign-verified)
-    image: ghcr.io/berriai/litellm@sha256:df15400b5b80925c45d3fd53f8f7a6c0eaa8a25a86833e1b358002e129018943
+    # ghcr.io/berriai/litellm:v1.108.35 (LTS line, pinned 2026-12-30, cosign-verified)
+    image: ghcr.io/berriai/litellm@sha256:131a01b2ca3ae85d279c5d99b5e97de4aceaee3167d15de8fd344baef80d3556
     restart: unless-stopped
     depends_on:
       db:
