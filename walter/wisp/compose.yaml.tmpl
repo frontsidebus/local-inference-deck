@@ -48,6 +48,8 @@ services:
       # WISP's own gateway key (alias wisp): the served local aliases, no frontier route
       WISP_LLM_BASE_URL: http://${BACKEND_WG_IP}:4000/v1
       WISP_LLM_MODEL: coder-fast
+      # room to reason, on top of the 300 tokens of the answer; WISP shows and sounds the wait. "0" = answer at once
+      WISP_LLM_THINKING_TOKENS: "4000"
       WISP_LLM_KEY_FILE: /run/secrets/litellm-key
       WISP_TTS_URL: http://127.0.0.1:3610
     volumes:

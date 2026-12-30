@@ -173,7 +173,7 @@ def test_compose_is_hardened_bound_and_limited_as_designed(tmp_path):
     assert app["environment"] == {
         "WISP_BIND": "10.100.0.2", "WISP_PORT": "3600", "WISP_DEVICES_FILE": "/state/devices.json",
         "WISP_ALLOWED_ORIGINS": f"https://{HOST}", "WISP_LLM_BASE_URL": "http://10.100.0.2:4000/v1",
-        "WISP_LLM_MODEL": "coder-fast", "WISP_LLM_KEY_FILE": "/run/secrets/litellm-key",
+        "WISP_LLM_MODEL": "coder-fast", "WISP_LLM_THINKING_TOKENS": "4000", "WISP_LLM_KEY_FILE": "/run/secrets/litellm-key",
         "WISP_TTS_URL": "http://127.0.0.1:3610"}
     assert app["volumes"] == ["./state:/state", "./secrets:/run/secrets:ro"]
     assert tts["image"] == TTS_IMAGE and tts["user"] == "1000:1000" and "volumes" not in tts
