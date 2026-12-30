@@ -69,7 +69,7 @@ Templates of installed docs (`*.md.tmpl`) render to the host copy of the doc.
 |---|---|
 | llama-swap | v260 (`fcefa7b`), binary sha256 `1392a6cdb3fec96845d091254b43ed42768082ed9c511e5708ed4a1d1ba95101` (`deploy.sh` verifies it) |
 | llama.cpp server | `ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:7149a45c…` (build 11277), in `config.yaml.tmpl` |
-| LiteLLM | v1.103.1 by digest; Postgres 17 by digest (`gateway/compose.yaml.tmpl`) |
+| LiteLLM | v1.108.35 (LTS) by digest; Postgres 17 by digest (`gateway/compose.yaml.tmpl`) |
 | Open WebUI / Pocket-ID | v0.11.4 / v2.16.0, tag + digest (`webui/compose.yaml.tmpl`) |
 | monitoring / telemetry images | all tag + digest in their compose files; Python deps fully pinned in `telemetry/build/requirements.txt` |
 | NVIDIA driver | `nvidia-driver-580` from the Ubuntu archive (live: 580.178.04-0ubuntu0.24.04.1, DKMS) |
