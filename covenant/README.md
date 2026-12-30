@@ -8,13 +8,12 @@ application state lives on the backend.
 
 ```
 Internet ──443──> nginx ──wg0 (EDGE_WG_IP -> BACKEND_WG_IP)──> backend
-  SPARK_DOMAIN          301 -> chat.
   SPARK_CHAT_HOST       Open WebUI   :WEBUI_PORT     (websockets; /api/v1/auths/ 5r/m)
   SPARK_ID_HOST         Pocket-ID    :POCKETID_PORT  (auth 10r/m, OIDC 10r/s)
   SPARK_API_HOST        LiteLLM      :LITELLM_PORT   (/v1 allowlist, 401 w/o creds, 10r/s b40, 20 conns)
   SPARK_TELEMETRY_HOST  telemetry    :TELEMETRY_PORT behind oauth2-proxy (127.0.0.1:4180, Pocket-ID, TELEMETRY_GROUP)
   SPARK_DIGEST_HOST     digest       :DIGEST_PORT    behind oauth2-proxy-digest (127.0.0.1:4181, Pocket-ID, DIGEST_GROUP); optional
-  unknown Host          444
+  unknown Host          no answer: 444 on :80, TLS handshake refused on :443 (SPARK_DOMAIN itself included)
 ```
 
 ## Layout
@@ -24,7 +23,7 @@ Internet ──443──> nginx ──wg0 (EDGE_WG_IP -> BACKEND_WG_IP)──> b
 | `nginx/nginx.conf` | `/etc/nginx/nginx.conf` | Ubuntu stock, except `ssl_protocols TLSv1.2 TLSv1.3` |
 | `nginx/conf.d/phase3-http.conf` | `/etc/nginx/conf.d/` | `server_tokens off`, limit zones, websocket + no-credentials maps |
 | `nginx/snippets/{proxy,tls}-common.conf` | `/etc/nginx/snippets/` | proxy headers; certbot TLS params + HSTS etc. |
-| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,10-apex,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set, `70-traces` when `SPARK_TRACES_HOST` is set, `80-harness` when `SPARK_HARNESS_HOST` is set, `90-wisp` when `SPARK_WISP_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
+| `nginx/sites-available/*.tmpl` | `/etc/nginx/sites-available/{00-default,20-chat,30-id,40-api,50-telemetry}` (+ `60-digest` when `SPARK_DIGEST_HOST` is set, `70-traces` when `SPARK_TRACES_HOST` is set, `80-harness` when `SPARK_HARNESS_HOST` is set, `90-wisp` when `SPARK_WISP_HOST` is set) | all symlinked into `sites-enabled/`; the stock `sites-enabled/default` link is removed (the package's `sites-available/default` file stays, unused) |
 | `nginx/bootstrap/00-acme-bootstrap.tmpl` | `sites-available/00-acme-bootstrap` | temporary port-80-only site for the first certs |
 | `nginx/bootstrap/60-digest-acme.tmpl` | `sites-available/60-digest-acme` | digest only: ACME-only port-80 stub that `sites-enabled/60-digest` points at until the digest cert exists (removed once the full site is linked) |
 | `nginx/bootstrap/70-traces-acme.tmpl` | `sites-available/70-traces-acme` | traces only: the same ACME-only stub for `sites-enabled/70-traces` |
@@ -185,7 +184,7 @@ group and client are created in the UI (or with the API method in walter/README.
 
 - **Instance:** t3.small (2 vCPU / 2 GiB is plenty; oauth2-proxy is capped at 96M), Ubuntu 24.04, default `ubuntu` user with your key pair.
 - **Elastic IP** associated with the instance = `EDGE_PUBLIC_IP`. Point DNS A records for
-  `SPARK_DOMAIN`, `SPARK_CHAT_HOST`, `SPARK_API_HOST`, `SPARK_ID_HOST`, `SPARK_TELEMETRY_HOST`
+  `SPARK_CHAT_HOST`, `SPARK_API_HOST`, `SPARK_ID_HOST`, `SPARK_TELEMETRY_HOST`
   (and `SPARK_DIGEST_HOST` if the digest is on) at it.
 - **Security group, inbound** (outbound: default allow-all):
 
@@ -277,7 +276,7 @@ Enabling it on a live edge:
    Pocket-ID group and client (step 4) **before** the deploy, so that the client id in `site.env` is
    the real one (`/meta` probe) and the client secret is at hand for step 5.
 2. **Do not issue the cert by hand first.** `00-default` does not answer ACME for the digest
-   name: its `:80 default_server` returns 444 and its ACME block lists only the apex, chat, api
+   name: its `:80 default_server` returns 444 and its ACME block lists only the chat, api
    and id names. The digest's own `:80` ACME block lives in `60-digest`, next to a `:443` server
    that needs the cert, so linking the full site before the cert exists fails `nginx -t`.
    `deploy.sh` resolves this itself, with no downtime and no manual nginx edit (step 3).
@@ -407,13 +406,12 @@ sudo wg show wg0 latest-handshakes
 sudo ufw status verbose                   # 22, 80, 443/tcp + WG_PORT/udp; plus any fail2ban REJECT lines
 sudo fail2ban-client status            # jails: nginx-limit-req, recidive, sshd
 sudo certbot certificates; sudo certbot renew --dry-run   # every cert Key Type: ECDSA
-curl -sI https://SPARK_DOMAIN | grep -i location                     # -> https://SPARK_CHAT_HOST/...
 curl -s -o /dev/null -w '%{http_code}\n' https://SPARK_API_HOST/v1/models   # 401 (no key)
 curl -s -o /dev/null -w '%{http_code}\n' https://SPARK_API_HOST/metrics     # 404
 curl -s https://SPARK_TELEMETRY_HOST/api/v1/telemetry                       # {"error":"unauthorized"}
 curl -s https://SPARK_DIGEST_HOST/api/watches                                # {"error":"unauthorized"} (digest on)
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://SPARK_DIGEST_HOST/  # 302 -> SPARK_ID_HOST/authorize?client_id=...
-curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: nope' -k https://EDGE_PUBLIC_IP/   # 000 (444)
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: nope' -k https://EDGE_PUBLIC_IP/   # 000 (handshake refused)
 sudo sshd -T | grep -E 'permitrootlogin|passwordauthentication'               # no / no
 ```
 

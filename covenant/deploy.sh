@@ -100,7 +100,7 @@ HARNESS_VARS=(SPARK_HARNESS_HOST HARNESS_GROUP OAUTH2_PROXY_HARNESS_CLIENT_ID HA
 # added when the WISP site is on (SPARK_WISP_HOST set); the other three have defaults
 WISP_VARS=(SPARK_WISP_HOST WISP_GROUP OAUTH2_PROXY_WISP_CLIENT_ID WISP_PORT)
 
-SITES=(00-default 10-apex 20-chat 30-id 40-api 50-telemetry)
+SITES=(00-default 20-chat 30-id 40-api 50-telemetry)
 # Optional sites, SITE -> its host name. Their :443 server needs a cert that does not exist
 # when the site is first enabled on a live edge, so until it does, sites-enabled/SITE points at
 # an ACME-only port-80 stub (nginx/bootstrap/SITE-acme.tmpl) and the other sites stay up.
@@ -425,7 +425,7 @@ done
 
 # Core names: a missing cert means the port-80-only bootstrap (443 down, needs the flag on a
 # live edge). Optional sites' names: a missing cert only puts that site on its ACME stub.
-NAMES=("$SPARK_DOMAIN" "$SPARK_CHAT_HOST" "$SPARK_API_HOST" "$SPARK_ID_HOST" "$SPARK_TELEMETRY_HOST")
+NAMES=("$SPARK_CHAT_HOST" "$SPARK_API_HOST" "$SPARK_ID_HOST" "$SPARK_TELEMETRY_HOST")
 need=() need_opt=() opt_stub=()
 for n in "${NAMES[@]}"; do has_cert "$n" || need+=("$n"); done
 for s in "${SITES[@]}"; do
@@ -515,6 +515,13 @@ for s in "${SITES[@]}"; do
   if [[ -n $n ]] && unlink_if "/etc/nginx/sites-available/$s-acme"; then NGX_CHANGED=1; fi
 done
 if unlink_if /etc/nginx/sites-enabled/default; then NGX_CHANGED=1; fi
+# The apex site is retired: SPARK_DOMAIN itself is not served here any more.
+if unlink_if /etc/nginx/sites-enabled/10-apex; then NGX_CHANGED=1; fi
+if unlink_if /etc/nginx/sites-available/10-apex; then NGX_CHANGED=1; fi
+if has_cert "$SPARK_DOMAIN" && [[ " ${NAMES[*]} " != *" $SPARK_DOMAIN "* ]]; then
+  warn "nothing uses the certificate of $SPARK_DOMAIN any more, and its renewal fails once the name points elsewhere.
+    When nginx has been reloaded: sudo certbot delete --cert-name $SPARK_DOMAIN"
+fi
 if ((DIGEST == 0)) && [[ -e $DESTDIR/etc/nginx/sites-enabled/60-digest || -L $DESTDIR/etc/nginx/sites-enabled/60-digest ]]; then
   warn "digest is off but sites-enabled/60-digest is still linked (left alone; see README Digest > Rollback)"
 fi

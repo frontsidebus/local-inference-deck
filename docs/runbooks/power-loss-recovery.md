@@ -74,7 +74,6 @@ sudo umount /boot/efi && sudo fsck.vfat -n /dev/vda15; sudo mount /boot/efi   # 
 ### 3. End to end, from outside
 
 ```bash
-curl -sI https://${SPARK_DOMAIN} | head -1                  # 301 to chat.
 curl -sI https://${SPARK_CHAT_HOST} | head -1               # 200
 curl -sI https://${SPARK_ID_HOST} | head -1                 # Pocket-ID up
 curl -s  -o /dev/null -w '%{http_code}\n' https://${SPARK_API_HOST}/v1/models   # 401 (no key)

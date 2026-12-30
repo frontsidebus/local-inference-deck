@@ -1,4 +1,5 @@
-# Catch-all: unknown Host headers get 444 (connection closed)
+# Catch-all: unknown names get no answer. On :80 that is 444 (connection closed). On :443 the TLS handshake itself is
+# refused, so this server needs no certificate and none has to be kept alive for it.
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -9,8 +10,7 @@ server {
     listen 443 ssl http2 default_server;
     listen [::]:443 ssl http2 default_server;
     server_name _;
-    ssl_certificate     /etc/letsencrypt/live/${SPARK_DOMAIN}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${SPARK_DOMAIN}/privkey.pem;
+    ssl_reject_handshake on;
     include /etc/letsencrypt/options-ssl-nginx.conf;
     return 444;
 }
@@ -20,7 +20,7 @@ server {
 server {
     listen 80;
     listen [::]:80;
-    server_name ${SPARK_DOMAIN} ${SPARK_CHAT_HOST} ${SPARK_API_HOST} ${SPARK_ID_HOST};
+    server_name ${SPARK_CHAT_HOST} ${SPARK_API_HOST} ${SPARK_ID_HOST};
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/letsencrypt;
         default_type text/plain;
