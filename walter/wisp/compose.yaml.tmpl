@@ -52,6 +52,9 @@ services:
       WISP_LLM_THINKING_TOKENS: "4000"
       WISP_LLM_KEY_FILE: /run/secrets/litellm-key
       WISP_TTS_URL: http://127.0.0.1:3610
+      # @@if SPARK_TRACES_HOST@@
+      WISP_TRACES_URL: http://${BACKEND_WG_IP}:7280   # one record per turn -> Quickwit ingest (walter/traces)
+      # @@endif@@
     volumes:
       - ./state:/state
       - ./secrets:/run/secrets:ro

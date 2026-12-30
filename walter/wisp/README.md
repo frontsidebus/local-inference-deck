@@ -10,7 +10,8 @@ it. The operator copies one commit of it to `/srv/wisp/src` (runbook, step 4), a
 ```
 browser ── passkey session + device token ── wss /ws ────────┐
                                                              ├─ Covenant 90-wisp ── wg0 ── wisp :3600 ─┬─ LiteLLM :4000 (coder-fast)
-kit ────── device token only ─────────────── wss /ws/device ─┘                                         └─ tts 127.0.0.1:3610
+kit ────── device token only ─────────────── wss /ws/device ─┘                                         ├─ tts 127.0.0.1:3610
+                                                                                                       └─ Quickwit :7280 (trace store on)
 ```
 
 ## Services
@@ -53,7 +54,10 @@ digits per device, stored only as a SHA-256.
   and the gateway's trace callback ships every call with its full prompt and response, whatever key made it: there is
   no per-key switch. The text of each question and answer (not the audio) is then kept `TRACES_RETENTION_DAYS` days
   (default 90) and is readable by everyone in `${TRACES_GROUP}`, by the web harness's admins through its trace tools,
-  in Grafana, and by anybody with a shell on Walter. Tell the people who use WISP, or leave the trace store off. See
+  in Grafana, and by anybody with a shell on Walter. WISP also sends one record per turn to the index
+  `spark-agent-events`: what was heard (`goal`), what was spoken (`summary`), the outcome, timings, the device and its
+  owner, and `llm_call_ids`, the `call_id` of each model call behind it. Find them with `event:wisp_turn`, or under
+  Sessions with the profile `wisp`. While the store is down up to 2,000 records wait in WISP's memory. Tell the people who use WISP, or leave the trace store off. See
   [walter/traces/README.md](../traces/README.md#what-is-stored-read-this-first).
 
 ## Gateway key

@@ -1,6 +1,6 @@
 """Field catalogue of the two trace indexes, written here by hand from the index mappings
 (walter/traces/indexes/*.yaml) and the two writers (walter/gateway/hooks/spark_traces.py,
-clients/hermes/traces/spark-trace-hook.py). It drives the query box's completion, the default
+clients/hermes/traces/spark-trace-hook.py; the voice assistant's source is private). It drives the query box's completion, the default
 columns, the facets, what may be sorted on, and everything a model is told about the indexes when it
 writes a query from a question (translate.py).
 
@@ -81,12 +81,12 @@ CATALOGUE: dict[str, tuple[Field, ...]] = {
     ),
     AGENT_EVENTS: (
         Field("timestamp", "datetime", "when the event happened"),
-        Field("event_kind", "keyword", "group of the event", ("session", "tool", "llm", "delegation", "kanban", "other")),
+        Field("event_kind", "keyword", "group of the event", ("session", "tool", "llm", "delegation", "kanban", "turn", "other")),
         Field("event", "keyword", "the agent hook that fired",
               ("on_session_start", "on_session_end", "on_session_finalize", "post_tool_call", "post_api_request",
                "api_request_error", "subagent_start", "subagent_stop", "kanban_task_claimed", "kanban_task_completed",
-               "kanban_task_blocked")),
-        Field("profile", "keyword", "the agent profile that ran", ("default", "orchestrator")),
+               "kanban_task_blocked", "wisp_turn")),
+        Field("profile", "keyword", "the agent profile that ran", ("default", "orchestrator", "wisp")),
         Field("session_id", "keyword", "the agent session"),
         Field("parent_session_id", "keyword", "on delegation events: the session that delegated"),
         Field("child_session_id", "keyword", "on delegation events: the session of the sub-agent"),
@@ -98,13 +98,13 @@ CATALOGUE: dict[str, tuple[Field, ...]] = {
         Field("error_message", "text", "error text", fast=False),
         Field("duration_ms", "number", "how long the tool call or model request took, in milliseconds"),
         Field("model", "keyword", "the model the agent was using"),
-        Field("platform", "keyword", "where the agent ran (cli, gateway, ...)"),
-        Field("agent", "keyword", "the agent software", ("hermes",)),
+        Field("platform", "keyword", "where the agent ran (cli, gateway, ...); on wisp_turn events the device"),
+        Field("agent", "keyword", "the agent software", ("hermes", "wisp")),
         Field("host", "keyword", "the machine the agent ran on"),
         Field("cwd", "text", "working directory"),
         Field("tool_input", "text", "the tool call's arguments: file paths, shell commands, search queries", fast=False),
-        Field("summary", "text", "summary a sub-agent or task returned", fast=False),
-        Field("goal", "text", "the goal given to a sub-agent", fast=False),
+        Field("summary", "text", "summary a sub-agent or task returned; on wisp_turn events what was spoken", fast=False),
+        Field("goal", "text", "the goal given to a sub-agent; on wisp_turn events what was heard", fast=False),
         Field("reason", "text", "reason text of a kanban event", fast=False),
         Field("task_id", "keyword", "kanban task"),
         Field("board", "keyword", "kanban board"),
@@ -120,7 +120,8 @@ ABOUT: dict[str, str] = {
     LLM_CALLS: "One document per call to a language model through the gateway, successful or failed: who called "
                "(key alias), which model, tokens, cost, latency, and the full text of the request and the response.",
     AGENT_EVENTS: "One document per event of the Hermes coding agent: sessions starting and ending, every tool call "
-                  "with its arguments and outcome, delegations to sub-agents, kanban task events.",
+                  "with its arguments and outcome, delegations to sub-agents, kanban task events. Also one "
+                  "wisp_turn event per turn of the voice assistant WISP: what was heard and spoken, and timings.",
 }  # fmt: skip
 
 KNOWN_FIELDS: dict[str, tuple[str, ...]] = {i: tuple(f.name for f in fs) for i, fs in CATALOGUE.items()}
