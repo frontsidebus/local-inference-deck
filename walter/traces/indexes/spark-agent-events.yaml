@@ -1,6 +1,6 @@
 # Quickwit index for agent events: one document per Hermes hook event, written by the workstation
 # shipper (clients/hermes/traces/spark-trace-hook.py). The fields we aggregate on are mapped
-# explicitly; everything else an event carries lands in the dynamic part and stays searchable.
+# explicitly (WISP, the voice assistant, writes its turns here too: event wisp_turn); everything else an event carries lands in the dynamic part and stays searchable.
 # PRIVATE CONTENT: tool_input, summary, goal and reason can hold project and user text.
 # walter/deploy.sh rewrites retention.period from TRACES_RETENTION_DAYS; "90 days" is the default.
 version: 0.7

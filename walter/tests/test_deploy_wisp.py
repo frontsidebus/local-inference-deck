@@ -157,6 +157,16 @@ echo went-on
     assert not (root / "srv/wisp/.build-hash").exists() and not (root / "srv/wisp/DEPLOYED_COMMIT").exists()
 
 
+def test_turn_records_go_to_the_trace_store_only_when_it_is_on(tmp_path):
+    def environment(name, **over):
+        td.deploy(tmp_path / name, wisp_env(tmp_path, **over))
+        text = (tmp_path / name / "srv/wisp/compose.yaml").read_text()
+        assert "@@" not in text
+        return yaml.safe_load(text)["services"]["wisp"]["environment"]
+    off, on = environment("off"), environment("on", SPARK_TRACES_HOST="traces.example.com")
+    assert on == {**off, "WISP_TRACES_URL": "http://10.100.0.2:7280"} and "WISP_TRACES_URL" not in off
+
+
 def test_compose_is_hardened_bound_and_limited_as_designed(tmp_path):
     root = tmp_path / "root"
     td.deploy(root, wisp_env(tmp_path))
