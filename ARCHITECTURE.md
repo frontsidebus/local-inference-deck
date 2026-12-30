@@ -144,11 +144,12 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
                                                 /srv/digest/state (runs, per-source cutoffs)
 ```
 
-- Each site has its own oauth2-proxy instance, OIDC client, Pocket-ID group, cookie and secrets. A telemetry session does not open the digest. No route skips auth except `/oauth2/*`; `/api/*` returns a JSON 401 instead of a login redirect.
+- Each site has its own oauth2-proxy instance, OIDC client, Pocket-ID group, cookie and secrets. A telemetry session does not open the digest. No route skips auth except `/oauth2/*` and WISP's `/ws/device` (below); `/api/*` returns a JSON 401 instead of a login redirect.
 - Telemetry: `/api/v1/stream` (server-sent events every 2 s) is unbuffered in nginx. The app runs fixed server-side Prometheus queries and shares one cached snapshot between all viewers, so viewer count does not drive query load (about 28 MiB of RAM). Endpoints: `/api/v1/telemetry`, `/api/v1/stream`, `/healthz`.
 - Digest: on demand only. `POST /api/runs/<watch>/now` starts one background run per watch (collect, dedupe, LLM curation, Markdown + JSON), with progress over SSE. The only state-changing route also refuses browser cross-site requests. An operator on Walter can trigger the same route with `curl`. Deployed only when `SPARK_DIGEST_HOST` is set; otherwise both deploy scripts skip it ([walter/digest/README.md](walter/digest/README.md), [runbook](docs/runbooks/digest-deploy.md)). It was built by the local Hermes agent under the agent judge (pilot 2, [docs/agent-judge.md](docs/agent-judge.md)).
 - Both apps use host networking, which bypasses Docker's `DOCKER-USER` chain, so ufw on `wg0` is their gate ([firewall model](#network-exposure-and-firewall-layers)).
 - Traces (optional, `SPARK_TRACES_HOST`): a third site of the same shape, `70-traces` → `oauth2-proxy-traces` on `127.0.0.1:4182` (group `${TRACES_GROUP}`) → Quickwit on `${BACKEND_WG_IP}:7280`. Quickwit holds one document per gateway call, with the full prompt and response, written by a LiteLLM log callback (`spark_traces.py`: bounded queue, one background thread, drops instead of blocking), and Hermes agent events shipped from the workstation over SSH. Quickwit's API has no authentication, so the edge forwards only its UI, read-only metadata and search; ingest and index management are reachable from Walter only. The data is in `${MODELS_DIR}/traces` (0700), kept `TRACES_RETENTION_DAYS` days and not backed up ([walter/traces/README.md](walter/traces/README.md)).
+- WISP (optional, `SPARK_WISP_HOST`): a voice assistant, `90-wisp` → `oauth2-proxy-wisp` on `127.0.0.1:4184` (group `${WISP_GROUP}`) → `${BACKEND_WG_IP}:3600`. Browsers need the session and a device token. One path, `/ws/device`, reaches the app **without a session**, because a hardware kit cannot do a passkey sign-in: the edge admits only a WebSocket upgrade with a bearer token and no `Origin`, under rate and connection limits, and the app checks the token ([walter/wisp/README.md](walter/wisp/README.md)).
 
 ## Ports and bind addresses
 
@@ -162,6 +163,8 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
 | Postgres 17 | gateway docker network only | LiteLLM | not published |
 | telemetry app | `${BACKEND_WG_IP}:3200` (host network) | `${EDGE_WG_IP}` | ufw on `wg0` |
 | digest app (optional) | `${BACKEND_WG_IP}:3300` (host network) | `${EDGE_WG_IP}`, Walter | ufw on `wg0` |
+| WISP (optional) | `${BACKEND_WG_IP}:3600` (host network) | `${EDGE_WG_IP}` | ufw on `wg0`; device tokens |
+| WISP speech synthesis (optional) | `127.0.0.1:3610` (bridge `br-wisp`) | WISP | loopback; no egress (`WALTER-WISP-EGRESS`) |
 | Quickwit trace store (optional) | `${BACKEND_WG_IP}:7280` (host network; gRPC 7281 and gossip udp 7280 on the same address, no rule) | `${EDGE_WG_IP}` (the edge forwards the UI and searches only), `${GATEWAY_DOCKER_SUBNET}` (ingest), Walter | ufw; no authentication of its own |
 | llama-swap | `${BACKEND_WG_IP}:8080` | `${GATEWAY_DOCKER_SUBNET}`, Walter | ufw + llama-swap API key |
 | llama-server instances | `127.0.0.1:10001+` | llama-swap | loopback |
@@ -179,6 +182,7 @@ Prometheus 127.0.0.1:9090                         |    grammar-constrained JSON,
 | oauth2-proxy (telemetry) | `127.0.0.1:4180` | nginx |
 | oauth2-proxy-digest (optional) | `127.0.0.1:4181` | nginx |
 | oauth2-proxy-traces (optional) | `127.0.0.1:4182` | nginx |
+| oauth2-proxy-wisp (optional) | `127.0.0.1:4184` | nginx |
 
 ### Workstation
 

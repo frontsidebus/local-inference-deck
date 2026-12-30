@@ -40,6 +40,9 @@ PORTS="$PORTS 7280 3400"   # traces: Quickwit and the console (host-network, lik
 # >>> harness (opt-in: walter/deploy.sh drops this block unless SPARK_HARNESS_HOST is set)
 PORTS="$PORTS 3500"   # 3500: web harness (host-network, like telemetry)
 # <<< harness
+# >>> wisp (opt-in: walter/deploy.sh drops this block unless SPARK_WISP_HOST is set)
+PORTS="$PORTS 3600"   # 3600: WISP (host-network, like telemetry)
+# <<< wisp
 
 $IPT -w -N DOCKER-USER 2>/dev/null || true
 $IPT -w -N "$CHAIN" 2>/dev/null || true
@@ -69,3 +72,17 @@ for c in "$LLAMA_CHAIN" "$CHAIN"; do
   while $IPT -w -D DOCKER-USER -j "$c" 2>/dev/null; do :; done
   $IPT -w -I DOCKER-USER 1 -j "$c"
 done
+# >>> wisp (opt-in: walter/deploy.sh drops this block unless SPARK_WISP_HOST is set)
+
+# WISP's speech synthesis container (bridge br-wisp, walter/wisp/compose.yaml): no egress, exactly like llama-net.
+# WISP reaches it through its 127.0.0.1 published port, which is host-originated and not FORWARD.
+WISP_CHAIN=WALTER-WISP-EGRESS
+WISP_IF=br-wisp
+$IPT -w -N "$WISP_CHAIN" 2>/dev/null || true
+$IPT -w -F "$WISP_CHAIN"
+$IPT -w -A "$WISP_CHAIN" -i "$WISP_IF" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+$IPT -w -A "$WISP_CHAIN" -i "$WISP_IF" -m comment --comment "walter: no egress from wisp-tts ($WISP_IF)" -j DROP
+$IPT -w -A "$WISP_CHAIN" -j RETURN
+while $IPT -w -D DOCKER-USER -j "$WISP_CHAIN" 2>/dev/null; do :; done
+$IPT -w -I DOCKER-USER 1 -j "$WISP_CHAIN"
+# <<< wisp

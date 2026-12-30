@@ -13,7 +13,7 @@
 #   --skip-packages    do not apt-get install / pin the NVIDIA, Docker and tool packages
 #   --no-start         install and enable, but do not start units or compose stacks
 #   --with-hermes      also configure Hermes Agent for BACKEND_SSH_USER (needs Hermes installed)
-#   --rebuild          rebuild the telemetry, digest, traces console and web harness images even when their build
+#   --rebuild          rebuild the telemetry, digest, traces console, web harness and WISP images even when their build
 #                      inputs are unchanged
 #
 # Optional components (off unless site.env turns them on):
@@ -26,6 +26,10 @@
 #                      SPARK_HARNESS_HOST is set. Off: no /srv/harness, no 3500 firewall rule, no probe, no scrape
 #                      job, no backup step, no stack; deploy prints one "harness: off" line. HARNESS_SEARXNG adds the
 #                      search service.
+#   wisp               walter/wisp (the WISP voice assistant and its speech synthesis): on when SPARK_WISP_HOST is
+#                      set. Off: no /srv/wisp, no 3600 firewall rule, no stack; deploy prints one "wisp: off" line.
+#                      Its source is not in this repo: without /srv/wisp/src/core, or without its gateway key, the
+#                      stack is installed but not started, with a warning.
 #   offsite backups    walter/backup/OFFSITE.md: on when RESTIC_BUCKET is set (not empty, not CHANGEME).
 #                      Off: the offsite script, units, timer and IAM policy are not rendered, offsite-setup
 #                      is not run, RESTORE.md says offsite is not configured; one "offsite: off" line.
@@ -39,8 +43,8 @@
 #        after the model containers' egress rule and llama-net) ->
 #        env files -> gen-secrets -> systemd units + firewall -> (offsite backups) -> (traces: Quickwit + indexes) ->
 #        gateway -> keys -> webui -> monitoring -> telemetry -> (digest: key copy + stack) ->
-#        (traces console: key copy + build) -> (harness: key copy + build) -> (hermes). Never
-#        deletes anything; never overwrites a secret.
+#        (traces console: key copy + build) -> (harness: key copy + build) -> (wisp: key copy + build) ->
+#        (hermes). Never deletes anything; never overwrites a secret.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -65,6 +69,7 @@ TRACES_UID=10002                               # the quickwit container's user (
 TRACES_CONSOLE_UID=10003                       # the traces console's user (walter/traces/console/Dockerfile)
 HARNESS_UID=10004                              # the web harness app's user (walter/harness/web/Dockerfile)
 HARNESS_MCP_UID=10005                          # its MCP servers' user (walter/harness/mcp/Dockerfile)
+WISP_UID=10006                                 # WISP's user (walter/wisp/compose.yaml)
 APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables)
 
 # ---- options -------------------------------------------------------------------------
@@ -184,6 +189,24 @@ if [[ $HARNESS == 1 ]]; then
   fi
 fi
 
+# Optional voice assistant (walter/wisp): opt-in, on only when SPARK_WISP_HOST is set. With it off, nothing
+# WISP-related is rendered, installed, opened in the firewall or started, and every other file renders exactly as it
+# did before the component existed.
+WISP=0; [[ -n ${SPARK_WISP_HOST:-} ]] && WISP=1
+if [[ $WISP == 1 ]]; then
+  [[ $SPARK_WISP_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+    || die "SPARK_WISP_HOST must be a host name (lower-case letters, digits, dots and dashes) or empty (off) in $SITE_ENV_FILE"
+  [[ ${WISP_PORT:-3600} == 3600 ]] \
+    || die "WISP_PORT must be 3600 (walter/wisp/compose.yaml and the firewall templates use 3600)"
+  for v in SPARK_CHAT_HOST SPARK_API_HOST SPARK_ID_HOST SPARK_TELEMETRY_HOST SPARK_DIGEST_HOST SPARK_TRACES_HOST SPARK_HARNESS_HOST; do
+    [[ ${!v:-} != "$SPARK_WISP_HOST" ]] || die "SPARK_WISP_HOST is the name $v already serves: choose another name for WISP"
+  done
+  case " ${HARNESS_KEYS:-} " in
+    *" wisp "*) ;;
+    *) warn "wisp is on but 'wisp' is not in HARNESS_KEYS: provision-keys.py will not create its LiteLLM key" ;;
+  esac
+fi
+
 # Optional offsite backups (walter/backup/OFFSITE.md): on only when RESTIC_BUCKET is set. CHANGEME counts
 # as off (older site.env files used it to get past the render before empty was supported).
 OFFSITE=0; [[ -n ${RESTIC_BUCKET:-} && $RESTIC_BUCKET != CHANGEME ]] && OFFSITE=1
@@ -247,6 +270,7 @@ COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telem
 [[ $SANDBOXKEY == 1 ]] && COMPONENTS+=(sandbox-key)
 [[ $TRACES == 1 ]] && COMPONENTS+=(traces)
 [[ $HARNESS == 1 ]] && COMPONENTS+=(harness)
+[[ $WISP == 1 ]] && COMPONENTS+=(wisp)
 for d in "${COMPONENTS[@]}"; do
   rx=()   # offsite off: skip its files (the IAM policy template needs RESTIC_BUCKET)
   [[ $d == backup && $OFFSITE == 0 ]] && rx=(-x 'spark-offsite*' -x 'offsite-*')
@@ -280,6 +304,11 @@ if [[ $HARNESS == 0 ]]; then
   say "  harness: off (SPARK_HARNESS_HOST is empty in site.env); skipping walter/harness, its firewall rule and its stack"
 elif [[ $TRACES == 0 ]]; then
   say "  harness: SPARK_TRACES_HOST is empty, so its trace tools (the mcp-traces server) are not rendered"
+fi
+if [[ $WISP == 0 ]]; then
+  # Same for WISP: its rules, and in docker-user-rules.sh a second block with the no-egress chain of its bridge.
+  sed -i '/^# >>> wisp/,/^# <<< wisp/d' "$STAGE"/firewall/*.sh
+  say "  wisp: off (SPARK_WISP_HOST is empty in site.env); skipping walter/wisp, its firewall rules and its stack"
 fi
 if [[ $OFFSITE == 0 ]]; then
   say "  offsite: off (RESTIC_BUCKET is empty or CHANGEME in site.env); skipping the offsite script, units, timer, IAM policy and credentials; RESTORE.md says offsite is not configured"
@@ -571,6 +600,12 @@ if [[ $HARNESS == 1 ]]; then
   mkdir_p /srv/harness/secrets/mcp 0750 root "$HARNESS_MCP_UID"
   if [[ $HARNESS_SEARCH == 1 ]]; then mkdir_p /srv/harness/secrets/searxng 0700 root root; fi
 fi
+if [[ $WISP == 1 ]]; then
+  mkdir_p /srv/wisp 0755 root root
+  mkdir_p /srv/wisp/state 0700 "$WISP_UID" "$WISP_UID"     # devices.json: names, owners, token hashes
+  mkdir_p /srv/wisp/secrets 0750 root "$WISP_UID"          # its gateway key (mounted as a directory, read-only)
+  # /srv/wisp/src is the operator's: deploy never creates, writes or removes it
+fi
 
 install_file "$S/base/nvidia-persistenced.service.d/override.conf" /etc/systemd/system/nvidia-persistenced.service.d/override.conf 0644 root root persistenced
 # wg0.conf holds the private key once gen-secrets has filled it: compare with the key masked.
@@ -661,6 +696,11 @@ if [[ $HARNESS == 1 ]]; then
     # one settings file for staging and production: it reads no site value
     install_file "$S/harness/staging/searxng/settings.yml" /srv/harness/config/searxng/settings.yml 0644 root root harness-config
   fi
+fi
+
+if [[ $WISP == 1 ]]; then
+  install_file "$S/wisp/compose.yaml"           /srv/wisp/compose.yaml                    0644 root root wisp
+  install_file "$S/wisp/README.md"              /srv/wisp/README.md                       0644 root root wisp
 fi
 
 install_file "$S/backup/spark-backup.sh"        /usr/local/sbin/spark-backup.sh           0750 root root
@@ -950,6 +990,58 @@ else
     MORE_TAGS=()
   elif [[ -e $T/srv/harness/compose.yaml ]]; then
     say "  harness: off, but /srv/harness/compose.yaml exists (left alone; docs/runbooks/harness-deploy.md, Rollback)"
+  fi
+  if [[ $WISP == 1 ]]; then
+    # WISP's own gateway key (alias wisp, local aliases only). The copy follows the source, as for the harness.
+    step "wisp key"
+    wk_src=/srv/gateway/keys/wisp.key wk_dst=/srv/wisp/secrets/litellm-key wisp_missing=""
+    if [[ -d $T/srv/gateway/keys && ! -x $T/srv/gateway/keys ]]; then
+      say "  unreadable /srv/gateway/keys (run as root to check the key copy)"
+    elif [[ -f $T$wk_src ]]; then
+      if [[ -e $T$wk_dst ]] && { [[ ! -r $T$wk_dst ]] || cmp -s "$T$wk_src" "$T$wk_dst"; }; then
+        say "  keep     $wk_dst (same as $wk_src)"
+      elif [[ $DRY == 1 ]]; then
+        say "  would copy $wk_src -> $wk_dst (0440 root:$WISP_UID)"
+      else
+        wk_verb=create; [[ -e $T$wk_dst ]] && wk_verb=update
+        install -m 0440 "$T$wk_src" "$T$wk_dst"
+        [[ $EUID -eq 0 ]] && chown "root:$WISP_UID" "$T$wk_dst"
+        say "  $(printf '%-8s' "$wk_verb") $wk_dst (copy of $wk_src)"
+        CHANGED[wisp-config]+=" $wk_dst"   # read at start: recreate
+      fi
+    elif [[ ! -e $T$wk_dst ]]; then
+      wisp_missing=" its gateway key ($wk_src: is 'wisp' in HARNESS_KEYS?)"
+    else
+      say "  keep     $wk_dst ($wk_src does not exist)"
+    fi
+    # The source, put there by the operator: a tree (core/) and the commit it came from (COMMIT). Everything from
+    # here on only warns: WISP must not stop a deploy of the rest of the host.
+    step "wisp"
+    [[ -f $T/srv/wisp/src/core/Dockerfile ]] || wisp_missing+="${wisp_missing:+ and} its source (/srv/wisp/src/core/Dockerfile)"
+    if [[ -n $wisp_missing ]]; then
+      warn "wisp not started: missing$wisp_missing. See docs/runbooks/wisp-deploy.md, step 4, then deploy again"
+    else
+      wisp_commit=$(head -c 64 "$T/srv/wisp/src/COMMIT" 2>/dev/null | tr -d '\n\0' || true)
+      if [[ ! $wisp_commit =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+        warn "wisp: /srv/wisp/src/COMMIT does not hold a commit id, so what is deployed cannot be named (docs/runbooks/wisp-deploy.md, step 4)"
+        wisp_commit=unknown
+      fi
+      say "  source commit: $wisp_commit"
+      # Not `if ! compose_build_up`: that would switch set -e off inside it, and a failed build would be recorded
+      # as done in .build-hash.
+      set +e
+      ( set -e; EXTRA_UP=(); MORE_TAGS=(wisp-config); compose_build_up /srv/wisp wisp src/core )
+      rc=$?
+      set -e
+      if [[ $rc != 0 ]]; then
+        warn "wisp failed to build or start (rc $rc); the rest of the deploy is not affected (docker compose -f /srv/wisp/compose.yaml logs)"
+      elif [[ $DRY == 0 && $(cat "$T/srv/wisp/DEPLOYED_COMMIT" 2>/dev/null) != "$wisp_commit" ]]; then
+        printf '%s\n' "$wisp_commit" >"$T/srv/wisp/DEPLOYED_COMMIT"; chmod 0644 "$T/srv/wisp/DEPLOYED_COMMIT"
+        say "  recorded /srv/wisp/DEPLOYED_COMMIT"
+      fi
+    fi
+  elif [[ -e $T/srv/wisp/compose.yaml ]]; then
+    say "  wisp: off, but /srv/wisp/compose.yaml exists (left alone; docs/runbooks/wisp-deploy.md, Rollback)"
   fi
 fi
 

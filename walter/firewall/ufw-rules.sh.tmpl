@@ -69,4 +69,10 @@ fi
 ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3500 comment 'covenant -> web harness (host-network)'
 
 # <<< harness
+# >>> wisp (opt-in: walter/deploy.sh drops this block unless SPARK_WISP_HOST is set)
+# Edge -> WISP (host network, so it is gated here and not by DOCKER-USER). The application's port only: its speech
+# synthesis is published on 127.0.0.1 and has no rule.
+ufw allow in on wg0 proto tcp from ${EDGE_WG_IP} to ${BACKEND_WG_IP} port 3600 comment 'covenant -> wisp (host-network)'
+
+# <<< wisp
 ufw --force enable

@@ -261,3 +261,23 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Not done.** Text a user pastes. A scanner for planted instructions. Counts for a question of the moment, for example for one address.
 
 **Revisit when** the reader's library is published (then the pinned wheel can become an ordinary dependency), or questions keep needing a count that is not configured.
+
+## 19. WISP voice assistant: one edge path without a session, source from outside the repo
+
+**Date:** 2026-12-29 · **Status:** accepted · **Builds on:** the optional-site pattern of [16](#16-traces-console-our-own-read-only-ui-over-quickwit-with-questions-translated-by-a-local-model) and [17](#17-web-harness-in-production-the-shared-orchestrator-key-identity-from-the-edge-a-host-name-of-its-own)
+
+**Context.** A voice assistant with a hardware kit has to work away from home. The kit cannot do a passkey sign-in, and the application lives in a private repository.
+
+**Decision.** An optional component, off unless `SPARK_WISP_HOST` is set ([README](../walter/wisp/README.md), [runbook](runbooks/wisp-deploy.md)):
+
+- **One path without `auth_request`:** `/ws/device`, exact, on this site only. The application checks a per-device token. The edge admits only what can be a kit and limits rate and connections. Contract C2 2.2 names the exception and its reason, and a test holds it to that one path. Browsers need the session and a token.
+- **Limits that cannot ban a household:** a kit retries every 3 s, and the fail2ban jail reads rate-limit lines from `error.log`, so this path logs its refusals below that level.
+- **Source:** the operator copies one commit to Walter. No deploy key or repository credential is on the host.
+- **Gateway key:** its own (`wisp`), local aliases only.
+- **Speech synthesis:** a third-party container on loopback, with no route out and no DNS.
+
+**Cost.** The internet can reach one more parser without signing in: nginx's, then the application's WebSocket handshake. A leaked kit token works until it is revoked. Leaving the group does not end an open connection; revoking the devices does. The deck cannot say what the application's source is beyond a commit id the operator wrote down.
+
+**Not done.** A per-key opt-out from the trace store: with that store on, conversations are recorded in it. Client certificates for kits. Banning addresses that guess tokens (a token has 256 random bits).
+
+**Revisit when** kits can hold a client certificate, a second path needs the exception, or WISP is used by people who must not be in the trace store.
