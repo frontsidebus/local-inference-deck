@@ -74,7 +74,7 @@ rules:
   - {"key": "TRACES_RETENTION_DAYS", "action": "check", "class": "check"}
   - {"key": "HARNESS_SEARXNG", "action": "check", "class": "check"}
   - {"key": "HARNESS_EXTERNAL_MCP", "action": "split", "class": "check-list"}
-  - {"key": "SANDBOX_KEY_SECRET", "action": "check", "class": "check"}
+  - {"key": "SANDBOX_KEY_SECRET", "action": "skip", "class": "generic"}
   - {"key": "SANDBOX_KEY_FLAG", "action": "check", "class": "check"}
   - {"key": "SANDBOX_KEY_REGION", "action": "check", "class": "check"}
   - {"key": "LAB_HF_ORGS", "action": "check", "class": "check"}

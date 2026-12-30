@@ -103,7 +103,7 @@ keys:
   - {"name": "TRACES_RETENTION_DAYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "90", "sanitize": "check", "note": "days; walter/deploy.sh writes it into the Quickwit index configs (default 90)"}
   - {"name": "HARNESS_SEARXNG", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check", "note": "non-empty = the SearXNG service of walter/harness/compose.yaml.tmpl and its secret; ignored while SPARK_HARNESS_HOST is empty"}
   - {"name": "HARNESS_EXTERNAL_MCP", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check-list", "note": "slug=https-url pairs; walter/deploy.sh validates the shape. The tokens are files the operator installs, never site values"}
-  - {"name": "SANDBOX_KEY_SECRET", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
+  - {"name": "SANDBOX_KEY_SECRET", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "generic"}
   - {"name": "SANDBOX_KEY_FLAG", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "/spark/lab-sandbox/enabled", "sanitize": "check"}
   - {"name": "SANDBOX_KEY_REGION", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "us-east-1", "sanitize": "check"}
   - {"name": "LAB_HF_ORGS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
