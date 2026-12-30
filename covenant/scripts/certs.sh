@@ -4,7 +4,7 @@
 #
 # Prerequisite: something on port 80 serves /.well-known/acme-challenge/ from
 # /var/www/letsencrypt for these names - either the bootstrap site
-# (nginx/bootstrap/00-acme-bootstrap), the full sites (00-default for the apex, chat,
+# (nginx/bootstrap/00-acme-bootstrap), the full sites (00-default for the chat,
 # api and id names; 50-telemetry; 60-digest; 70-traces; 80-harness; 90-wisp), or an optional site's ACME-only stub
 # (nginx/bootstrap/60-digest-acme, 70-traces-acme, 80-harness-acme, 90-wisp-acme). 00-default's catch-all returns 444, so a name with
 # none of these (e.g. a new digest name before deploy.sh linked its stub) fails http-01.

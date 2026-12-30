@@ -376,8 +376,7 @@ the repository changes. Open WebUI keeps running under a new name (retiring it i
 the chat site is in the required set of contract C2).
 
 What moves with `SPARK_CHAT_HOST`, besides the nginx site `20-chat`: Open WebUI's `WEBUI_URL` and
-`CORS_ALLOW_ORIGIN` in `/srv/webui/.env`, the `open-webui` OIDC client's callback, the apex redirect
-(`10-apex`), and the public probes of monitoring and telemetry.
+`CORS_ALLOW_ORIGIN` in `/srv/webui/.env`, the `open-webui` OIDC client's callback, and the public probes of monitoring and telemetry.
 
 1. **Choose** the new Open WebUI name (below `webui.example.com`) and add its DNS record → the edge.
 2. **Pocket-ID**: on the `open-webui` client **add** the callback
