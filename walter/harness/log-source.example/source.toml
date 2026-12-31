@@ -1,0 +1,41 @@
+# The log source of the log reader (README.md, "The log reader"; ARCHITECTURE.md, 9.14). Made-up names: copy this
+# directory, put in yours, and install it with the reader's wheel in /srv/harness/config/log-source on the backend.
+server = "ext-example"          # the external connection that holds the logs (HARNESS_EXTERNAL_MCP: example=https://...)
+tool = "search"                 # its search tool. The reader uses no other
+model = "coder"                 # reads what attackers wrote: local, able to call tools, not trusted_input_only
+
+[request]                       # what the search tool calls these arguments; the harness fills them in
+query = "query"
+from = "from"                   # Unix seconds
+to = "to"
+offset = "offset"
+limit = "limit"
+fields = "fields"
+
+[response]                      # where the answer, a JSON object, holds the events and the number of matches
+events = "hits"
+total = "count"
+histogram = "histogram"         # optional: {"interval_s": 900, "buckets": [{"t": <Unix seconds>, "count": 12}, ...]}
+
+[limits]
+page = 25                       # events per search: at most what the tool allows
+events = 100                    # events one question reads
+searches = 6
+hours = 168                     # the longest time range
+calls_per_minute = 100          # of all readers together. Stay below the rate limit of the log server
+
+[counts]                        # optional: exact numbers over the whole time range (LOG-READER.md, "Counts")
+tool = "facets"                 # takes the arguments of [request] and size, answers {"facets": {"<field>": {"values":
+top = 10                        # [{"value": "...", "count": 12}, ...]}}}. top: values listed per field, at most 20
+
+[logs.ssh]
+about = "The SSH honeypot: logins and the commands typed."      # the asking model reads this: your words, never a log's
+help = "field:value, field:\"a phrase\", AND, OR, NOT; * matches all. Useful fields: src_ip, type, input."
+profile = "ssh.toml"
+arguments = { index = "example-ssh" }                           # sent with every search
+fields = ["time", "src_ip", "type", "username", "input"]        # what the reader is shown
+
+[logs.ssh.counts]               # at most 8. Your queries: no model writes or changes them. by: checked fields of the profile
+all = { query = "*", by = ["type", "src_ip"] }
+successful_logins = { query = "type:login_success", by = ["src_ip"] }
+commands = { query = "type:command", by = ["src_ip"] }

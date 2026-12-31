@@ -1355,6 +1355,10 @@ test("the composer says where an attachment goes", async () => {
   const cat = catalogue();
   const frontier = "frontier/claude-fable-5-2";
   assert.equal(attachmentDestination({ classes: ["external"] }, cat, frontier), "will be sent to anthropic");
+  const own = { models: [{ id: "small", label: "Small", route: "local", roles: ["single"], available: true, trusted_input_only: true }] };
+  assert.equal(attachmentDestination({ classes: ["external"] }, own, "small"), "cannot be sent: Small may not read files; choose another model for this conversation");
+  assert.equal(localTarget(own, "single"), null, "a model that may not read files is no way out for one");
+  assert.deepEqual(localTarget({ models: [...own.models, { ...own.models[0], id: "big", trusted_input_only: false }] }, "single"), { mode: "single", model: "big" });
   assert.equal(attachmentDestination({ classes: ["confidential", "external"] }, cat, "coder"),
     "stays on local models; calls to local models are recorded in the trace store, where the traces group can read them");
   assert.match(attachmentDestination({ classes: ["confidential"] }, cat, frontier), /^stays on local models; .*switch it to a local model to send this file$/);

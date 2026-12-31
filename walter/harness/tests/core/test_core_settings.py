@@ -15,7 +15,7 @@ DEFAULTS = {
     "search.provider": "off", "search.searxng_url": "", "search.max_results": 5, "search.daily_calls": 200,
     "search.fetch_enabled": False, "search.fetch_max_chars": 20_000, "search.blocked_domains": [],
     "limits.workers_parallel": 4, "limits.swarm_rounds": 2, "files.user_quota_mb": 50, "retention.journal_days": 30,
-    "swarm.allow_local_root": True, "files.enabled": True, "uploads.default_class": "external",
+    "logs.reader_only": False, "swarm.allow_local_root": True, "files.enabled": True, "uploads.default_class": "external",
 }  # fmt: skip
 
 

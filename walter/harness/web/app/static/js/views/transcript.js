@@ -22,13 +22,13 @@ const TOOL_CLASS = {
   timeout: "tool tool-timeout", cancelled: "tool tool-cancelled",
 };
 /* the engine tools whose card carries more than arguments and a result */
-const TOOL_KIND = { delegate: " tool-delegate", swarm: " tool-swarm", artifact_write: " tool-artifact" };
+const TOOL_KIND = { delegate: " tool-delegate", ask_reader: " tool-delegate", swarm: " tool-swarm", artifact_write: " tool-artifact" };
 const TURN_CLASS = {
   running: "turn turn-running", completed: "turn turn-completed", failed: "turn turn-failed",
   cancelled: "turn turn-cancelled", limit: "turn turn-limit", interrupted: "turn turn-interrupted",
 };
 const pick = (map, key, fallback) => (Object.hasOwn(map, key) ? map[key] : fallback);
-const spawns = (item) => item.kind === "tool" && (item.name === "delegate" || item.name === "swarm");
+const spawns = (item) => item.kind === "tool" && (item.name === "delegate" || item.name === "swarm" || item.name === "ask_reader");
 const asks = (item) => item.kind === "tool" && !!(item.approval && item.approval.pending);
 
 /* The questions a run has open, as one text: the approval ids of its own calls and of the runs under them.

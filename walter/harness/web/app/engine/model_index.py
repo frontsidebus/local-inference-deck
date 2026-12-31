@@ -46,7 +46,7 @@ KEYS_TOP = frozenset({"version", "worker_default", "orchestrator", "profiles", "
 KEYS_ORCHESTRATOR = frozenset({"default", "candidates"})
 KEYS_PROFILE = frozenset({"parallel_tool_calls", "max_tokens", "reasoning_headroom", "capabilities"})
 KEYS_MODEL = frozenset({"label", "profile", "route", "roles", "context_tokens", "forced_reasoning", "slots",
-                        "capabilities", "intermittent", "first_byte_s", "fallback"})  # fmt: skip
+                        "capabilities", "intermittent", "first_byte_s", "fallback", "trusted_input_only"})  # fmt: skip
 KEYS_TASK = frozenset({"description", "models", "needs", "spread", "steps", "tools", "prompt"})
 KEYS_SWARM = frozenset({"description", "pattern", "members", "rounds", "quorum"})
 KEYS_MEMBER = frozenset({"name", "role", "count", "lens"})
@@ -78,6 +78,7 @@ class Model:
     intermittent: bool = False  # expected to be off at times: one failure opens its breaker
     first_byte_s: float | None = None  # None: FIRST_BYTE_TIMEOUT_S
     fallback: tuple[str, ...] = ()  # what a ROOT run on this model moves to
+    trusted_input_only: bool = False  # it follows instructions planted in what it reads: no outside text (11.2)
 
     @property
     def frontier(self) -> bool:
@@ -205,6 +206,11 @@ def local_root_only(task: Task | None, frontier_block) -> bool:
     it, and the catalogue says it per team and per task (7.3), so the page can say it of a composed team too."""
     return any(selector in SELECTORS_SENSITIVE and bool(frontier_block([SELECTOR_CLASS.get(selector, contracts.PRIVATE)]))
                for selector in (task.tools if task is not None else ()))  # fmt: skip
+
+
+def reads_outside(task: Task | None) -> bool:
+    """Whether the tools of a task type return text from outside: a `trusted_input_only` model never runs it."""
+    return _has(task, SELECTORS_OPEN_WORLD | SELECTORS_SENSITIVE)
 
 
 def tools_group(task: Task | None) -> str | None:
@@ -434,6 +440,10 @@ def parse(data: dict) -> ModelIndex:
         if not isinstance(intermittent, bool):
             problems.append(f"{where}: intermittent must be true or false")
             ok = False
+        trusted_only = body.get("trusted_input_only", False)
+        if not isinstance(trusted_only, bool):
+            problems.append(f"{where}: trusted_input_only must be true or false")
+            ok = False
         first_byte = body.get("first_byte_s")
         if first_byte is not None and (not _is_number(first_byte)
                                        or not FIRST_BYTE_S_RANGE[0] <= first_byte <= FIRST_BYTE_S_RANGE[1]):  # fmt: skip
@@ -482,7 +492,7 @@ def parse(data: dict) -> ModelIndex:
                             forced_reasoning=forced, slots=slots, capabilities=frozenset(capabilities),
                             intermittent=intermittent,
                             first_byte_s=float(first_byte) if first_byte is not None else None,
-                            fallback=tuple(fallback))  # fmt: skip
+                            fallback=tuple(fallback), trusted_input_only=trusted_only)  # fmt: skip
     listed = set(models_in)  # a model with its own problems is still "in models" for the checks below
 
     def chain_problems(where: str, chain: list[str], labels: dict[str, str] | None = None) -> None:
@@ -511,6 +521,8 @@ def parse(data: dict) -> ModelIndex:
             target = models.get(other)
             if target is None:
                 continue
+            if target.trusted_input_only and not model.trusted_input_only:
+                problems.append(f"{where}: {other!r} is trusted_input_only and {mid!r} is not")
             missing = [role for role in model.roles if role not in target.roles]
             if missing:
                 problems.append(f"{where}: {other!r} lacks the role {', '.join(missing)} of {mid!r}")
@@ -598,6 +610,9 @@ def parse(data: dict) -> ModelIndex:
         if not isinstance(prompt, str):
             problems.append(f"{where}: prompt must be a string")
             prompt = ""
+        if known and len(known) == len(chain) and all(m.trusted_input_only for m in known) \
+                and chosen & (SELECTORS_OPEN_WORLD | SELECTORS_SENSITIVE):  # fmt: skip
+            problems.append(f"{where}: its tools return text from outside and every model of the chain is trusted_input_only")
         tasks[name] = Task(type=name, description=description, models=tuple(chain), tools=tuple(selectors),
                            prompt=prompt, needs=frozenset(needs), steps=steps, spread=spread)  # fmt: skip
         if strict:

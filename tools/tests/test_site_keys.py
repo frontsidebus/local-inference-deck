@@ -155,6 +155,7 @@ def test_secrets_specs_read_only_their_components_keys(by_name):
     # the covenant spec reads SPARK_DIGEST_HOST from the env file it is given (a slice must carry it)
     assert "SPARK_DIGEST_HOST" in code_refs(REPO / "scripts/secrets.d/covenant.sh", by_name)
     assert "SPARK_TRACES_HOST" in code_refs(REPO / "scripts/secrets.d/covenant.sh", by_name)
+    assert "SPARK_WISP_HOST" in code_refs(REPO / "scripts/secrets.d/covenant.sh", by_name)
 
 
 def test_trace_store_keys_are_registered_optional_and_sanitized(reg, by_name):
@@ -197,6 +198,9 @@ def test_covenant_deploy_vars_are_in_the_covenant_slice(reg, by_name):
     assert set(harness) <= keys
     for k in harness:     # optional: a deck without the web harness needs none of them
         assert not by_name[k]["required"], k
+    wisp = array(text, "WISP_VARS")
+    assert set(wisp) == {"SPARK_WISP_HOST", "WISP_GROUP", "OAUTH2_PROXY_WISP_CLIENT_ID", "WISP_PORT"}
+    assert set(wisp) <= keys and not any(by_name[k]["required"] for k in wisp)
     # what only the backend reads stays out of the edge's slice
     for k in ("HARNESS_ADMIN_GROUP", "HARNESS_ADMINS", "HARNESS_SEARXNG", "HARNESS_EXTERNAL_MCP"):
         assert k in by_name and k not in keys and k in sk.component_keys(reg, "walter"), k

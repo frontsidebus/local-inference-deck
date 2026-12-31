@@ -73,13 +73,16 @@ const linesOf = (text) => String(text || "").split("\n").map((s) => s.trim()).fi
 const modelOf = (catalogue, id) => ((catalogue && catalogue.models) || []).find((m) => m.id === id) || null;
 const isFrontier = (catalogue, id) => { const m = modelOf(catalogue, id); return !!m && m.route === "frontier"; };
 
+/* a model that follows instructions planted in what it reads: it gets no file, no web page and no log */
+const trustedInputOnly = (catalogue, id) => { const m = modelOf(catalogue, id); return !!m && m.trusted_input_only === true; };
+
 const localOnly = (file) => (file.classes || []).includes("confidential");
 
 /* The local model, and the mode, in which a conversation can be sent a local-only file: {mode, model}, or null
    when no local model is available. The mode stays when a local model has its role; a local model is an
    orchestrator only while the admins allow it (orchestrator.allow_local), and otherwise the way is single mode. */
 export function localTarget(catalogue, mode) {
-  const local = ((catalogue && catalogue.models) || []).filter((m) => m.route === "local" && m.available);
+  const local = ((catalogue && catalogue.models) || []).filter((m) => m.route === "local" && m.available && !m.trusted_input_only);
   const wanted = catalogue && catalogue.defaults ? catalogue.defaults.model : null;
   for (const role of mode === "orchestrator" ? ["orchestrator", "single"] : ["single"]) {
     const fits = local.filter((m) => (m.roles || []).includes(role));
@@ -93,6 +96,7 @@ export function localTarget(catalogue, mode) {
 export function attachmentDestination(file, catalogue, modelId, mode = "single") {
   const model = modelOf(catalogue, modelId);
   const frontier = !!model && model.route === "frontier";
+  if (model && model.trusted_input_only === true) return "cannot be sent: " + (model.label || model.id) + " may not read files; choose another model for this conversation";
   if (localOnly(file)) {
     const target = localTarget(catalogue, mode);
     // an advice that can be followed: orchestrator mode may have no local model to switch to
@@ -605,7 +609,7 @@ export function createComposer({ onSend, onStop, onConfig, ensureConversation = 
         setText(size, bytes(file.bytes));
         const key = JSON.stringify(file.classes || []);
         if (key !== classesKey) { classesKey = key; classes = classChips(file.classes); }
-        target = localOnly(file) && isFrontier(state.catalogue, state.config.model) ? localTarget(state.catalogue, state.config.mode) : null;
+        target = (localOnly(file) && isFrontier(state.catalogue, state.config.model)) || trustedInputOnly(state.catalogue, state.config.model) ? localTarget(state.catalogue, state.config.mode) : null;
         if (target) setText(move, target.mode === state.config.mode ? "Switch this conversation to " + target.model : "Switch to single mode on " + target.model);
         setDisabled(move, off);
         place(node, name, size, classes, pickClass, addClass, remove, where, target ? move : null);
@@ -671,6 +675,9 @@ export function createComposer({ onSend, onStop, onConfig, ensureConversation = 
     if (open) {
       const words = (cls) => (UPLOAD_CLASSES.find(([value]) => value === cls) || [cls, cls])[1];
       return String(open.name) + " is not marked “" + words(stagedOf(open)) + "” yet: press Add class, or choose “" + words(strongestOf(open)) + "” again.";
+    }
+    if (attached.length && trustedInputOnly(state.catalogue, state.config.model)) {
+      return state.config.model + " may not read files, because it follows instructions hidden in them. Choose another model, or remove the " + (attached.length === 1 ? "file." : "files.");
     }
     const held = isFrontier(state.catalogue, state.config.model) ? attached.filter(localOnly) : [];
     if (!held.length) return null;
@@ -1370,7 +1377,7 @@ export function createComposer({ onSend, onStop, onConfig, ensureConversation = 
     if (key === modelKey) { if (model.value !== (config.model || "")) model.value = config.model || ""; return; }
     modelKey = key;
     const options = list.map((m) => {
-      const o = el("option", { value: m.id, text: optionText(m), title: m.available ? null : modelReasonText(m.reason), disabled: !m.available });
+      const o = el("option", { value: m.id, text: optionText(m), title: !m.available ? modelReasonText(m.reason) : m.trusted_input_only === true ? "For your own text only: gets no files, web pages or logs" : null, disabled: !m.available });
       o.selected = m.id === config.model;
       return o;
     });

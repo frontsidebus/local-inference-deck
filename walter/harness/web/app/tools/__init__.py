@@ -18,7 +18,7 @@ from ..contracts import INTERNAL, EgressDenied, ToolAdminError, limit
 from . import builtin as catalog
 from . import netguard, policy, webfetch, websearch
 from .mcp_client import CONNECT_TIMEOUT_S
-from .registry import BUILTIN, ONBOARDED, Registry
+from .registry import BUILTIN, EXTERNAL_SERVER, ONBOARDED, Registry
 from .schema import DESCRIPTION_MODEL_MAX, clean_text, reduce_schema
 
 log = logging.getLogger("web_harness.tools")
@@ -56,6 +56,7 @@ class Toolbox:
             resolver=resolver, clock=clock)  # fmt: skip
         self._usage = websearch.UsageCounter(self._state_dir / "tools" / "search-usage.json", clock)
         self._runs: OrderedDict[str, dict[str, dict]] = OrderedDict()
+        self._log_server: str | None = None  # the connection the log reader reads (9.14)
 
     # ---- settings -----------------------------------------------------------------------------------
     def _privacy(self) -> dict:
@@ -89,6 +90,34 @@ class Toolbox:
 
     def web_status(self) -> dict:
         return {"provider": self._search_provider_name(), "fetch": self._fetch_enabled()}
+
+    # ---- the log connection (9.14) ------------------------------------------------------------------
+    def reserve_logs(self, slug: str) -> None:
+        """Name the connection the log reader reads. ValueError when the deployment has no external one of that name."""
+        server = self._registry.get(slug)
+        if server is None or server.kind != EXTERNAL_SERVER:
+            raise ValueError("server names no external connection of this deployment")
+        self._log_server = slug
+
+    def _log_reader_only(self, server) -> bool:
+        """With logs.reader_only on, no run may use the log connection. While nobody has said which one that is
+        (the log source is missing or wrong), that is every external connection: closed, never open by mistake."""
+        if self._settings.get("logs.reader_only") is not True:
+            return False
+        return server.slug == self._log_server if self._log_server else server.kind == EXTERNAL_SERVER
+
+    async def read_log(self, slug: str, tool: str, arguments: dict) -> dict:
+        """One call of the log connection for the log reader: {"ok", "text"}. Its text is written by attackers
+        and may go to the reader alone. The engine tool that starts the reader holds the policy."""
+        if slug != self._log_server:
+            return {"ok": False, "text": ""}
+        started = time.monotonic()
+        server = self._registry.get(slug)
+        ok = server is not None and server.enabled and await self._registry.ensure(server) == "ok"
+        out = await self._registry.call(slug, tool, arguments) if ok else {"ok": False, "text": ""}
+        size, spent = len(out["text"]), int((time.monotonic() - started) * 1000)
+        log.info("log reader search ok=%s chars=%d ms=%d", out["ok"], size, spent)
+        return {"ok": bool(out["ok"]), "text": out["text"]}
 
     # ---- the tool list of a run ---------------------------------------------------------------------
     @staticmethod
@@ -126,7 +155,10 @@ class Toolbox:
         servers = []
         for server in self._registry.fixed():
             if server.enabled and admitted(catalog.selector(server.kind, server.slug)):
-                servers.append(server)
+                if self._log_reader_only(server):
+                    withheld.append({"name": f"{server.slug}/*", "reason": "log_reader_only"})
+                else:
+                    servers.append(server)
         if admitted(catalog.SELECTOR_ONBOARDED):
             for server in self._registry.onboarded():
                 if not server.enabled:
@@ -238,7 +270,7 @@ class Toolbox:
     async def _mcp_call(self, entry: dict, arguments: dict) -> dict:
         server = self._registry.get(entry["slug"])
         gone = {"ok": False, "text": "this tool is no longer available", "code": "not_offered", "own": True}
-        if server is None or not server.enabled:
+        if server is None or not server.enabled or self._log_reader_only(server):  # also when switched on after the list was made
             return gone
         if server.kind == ONBOARDED and not any(
                 t["name"] == entry["tool"] and t["enabled"] and t["status"] == "ok" for t in server.tools):  # fmt: skip

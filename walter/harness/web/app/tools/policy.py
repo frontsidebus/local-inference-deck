@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..contracts import CONFIDENTIAL, EXTERNAL, HOSTILE, PRIVATE, SENSITIVE_CLASSES, limit, norm_url
+from ..contracts import CONFIDENTIAL, EXTERNAL, HOSTILE, INTERNAL, PRIVATE, SENSITIVE_CLASSES, limit, norm_url
 from .builtin import WEB_FETCH
 
 ASK_EXFILTRATION = "this conversation holds private data; these arguments would leave the system"
@@ -18,7 +18,7 @@ ASK_POLICY = "this tool needs approval for every call"
 SENSITIVE = SENSITIVE_CLASSES
 
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
-         "needs_approval", "none")  # fmt: skip
+         "needs_approval", "none", "trusted_input")  # fmt: skip
 
 
 def privacy_of(settings) -> dict:
@@ -43,6 +43,8 @@ def _static_denial(ctx: dict, spec: dict, privacy: dict) -> tuple[str, str] | No
     cls = spec.get("data_class")
     if cls == PRIVATE and not ctx.get("is_admin") and privacy.get("private_tools") != "everyone":
         return "admin_only", "admin_only"
+    if ctx.get("trusted_input_only") and cls != INTERNAL:  # no setting of privacy opens it; the model index does
+        return "trusted_input_only", "trusted_input"
     if ctx.get("frontier_bound"):
         if cls == CONFIDENTIAL:  # no setting opens it (D22)
             return "frontier_confidential", "frontier"

@@ -288,7 +288,7 @@ class Settings:
         "privacy.private_tools": "admins", "privacy.private_to_frontier": False,
         "privacy.hostile_to_frontier": False, "search.provider": "off", "search.searxng_url": "",
         "search.max_results": 5, "search.daily_calls": 200, "search.fetch_enabled": False,
-        "search.fetch_max_chars": 20000, "search.blocked_domains": [],
+        "search.fetch_max_chars": 20000, "search.blocked_domains": [], "logs.reader_only": False,
     }
 
     def __init__(self, **values):

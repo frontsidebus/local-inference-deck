@@ -71,10 +71,13 @@ services:
       # Optional: the scrape token of /metrics and /readyz, at least 32 characters, and never the edge
       # secret. While the file does not exist both routes answer 404 and everything else works (README.md).
       METRICS_TOKEN_FILE: /run/secrets/metrics.token
+      # The log source of the log reader (README.md); an empty directory = no log reader.
+      LOG_SOURCE_DIR: /config/log-source
     volumes:
       - ./state:/state
       - harness-secrets:/secrets
       - ../model-index.toml:/config/model-index.toml:ro
+      - ./log-source:/config/log-source:ro
       - ./secrets/app:/run/secrets:ro
     tmpfs:
       - /tmp:size=16m,mode=1777

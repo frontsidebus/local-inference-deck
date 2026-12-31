@@ -44,6 +44,7 @@ class Config:
     egress_private_allow: frozenset[str]
     searxng_url: str | None = None  # the deployment's own SearXNG instance (11.5)
     metrics_token_file: Path | None = None  # METRICS_TOKEN_FILE: the scrape token of /metrics and /readyz (7.8)
+    log_source_dir: Path | None = None  # source.toml, its profiles and the reader library (9.14)
 
 
 def _words(value: str) -> list[str]:
@@ -197,6 +198,7 @@ def load(environ: Mapping[str, str]) -> Config:
         egress_private_allow=frozenset(_words(text("EGRESS_PRIVATE_ALLOW"))),
         searxng_url=text("SEARXNG_URL").rstrip("/") or None,
         metrics_token_file=optional_path("METRICS_TOKEN_FILE"),
+        log_source_dir=optional_path("LOG_SOURCE_DIR"),
     )
     check(config)
     read_edge_secret(config)

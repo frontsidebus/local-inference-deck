@@ -2,7 +2,7 @@
 contracts/edge.yaml agree with the rendered edge (covenant) and backend (walter) files.
 
 The port part of C2 is walter/tests/test_port_invariants.py (it reads the same contract). Everything is rendered
-with scripts/render.sh and site.env.example (digest, traces and the web harness on, with fake example hosts). No site
+with scripts/render.sh and site.env.example (digest, traces, the web harness and WISP on, with fake example hosts). No site
 values.
 Run: python3 -m pytest contracts/tests -q -p no:cacheprovider
 """
@@ -14,6 +14,7 @@ from contract_helpers import CONTRACTS, OPTIONAL_HOSTS, REPO, example_env, examp
 
 EDGE = load_yaml(CONTRACTS / "edge.yaml")
 AUTHORISING = EDGE["auth_headers"]["authorising_sites"]
+UNAUTHENTICATED = EDGE["auth_headers"]["unauthenticated_paths"]
 SITES = REPO / "covenant/nginx/sites-available"
 
 
@@ -58,7 +59,7 @@ def test_every_edge_site_is_in_the_contract():
         assert f"server_name ${{{v['host']}}};" in (SITES / f"{v['edge_site']}.tmpl").read_text(), key
 
 
-@pytest.mark.parametrize("name", ["telemetry", "digest", "traces", "harness"])
+@pytest.mark.parametrize("name", ["telemetry", "digest", "traces", "harness", "wisp"])
 def test_oauth2_proxy_clients(out, name):
     c = EDGE["oidc"]["clients"][name]
     cfg = out[c["relying_party"].removesuffix(".tmpl")]
@@ -102,6 +103,9 @@ def test_gated_sites_set_identity_headers_only_from_auth_request(out, site):
     assert "auth_request_set $auth_user  $upstream_http_x_auth_request_user;" in text
     assert "auth_request_set $auth_email $upstream_http_x_auth_request_email;" in text
     locs = _backend_locations(text)
+    open_ = [b for b in locs if "auth_request /oauth2/auth;" not in b]
+    assert len(open_) == (1 if site in UNAUTHENTICATED else 0), site     # the exception: its own test below
+    locs = [b for b in locs if b not in open_]
     assert locs, site
     for b in locs:
         assert "auth_request /oauth2/auth;" in b
@@ -121,7 +125,8 @@ def test_only_the_authorising_site_sends_groups_and_the_shared_secret(out):
     secret = a["shared_secret"]
     for site in {v["edge_site"] for v in EDGE["ports"].values()} - set(AUTHORISING):
         text = out[f"covenant/nginx/sites-available/{site}"]
-        assert "X-Forwarded-Groups" not in text and secret["header"] not in text and "nginx-secrets" not in text, site
+        assert set(re.findall(r"X-Forwarded-Groups\s+(\S+);", text)) <= {'""'}, site       # blanked or absent
+        assert secret["header"] not in text and "nginx-secrets" not in text, site
 
 
 def test_the_authorising_site_sets_clears_and_signs_every_backend_request(out):
@@ -147,6 +152,28 @@ def test_the_authorising_site_sets_clears_and_signs_every_backend_request(out):
     for src, setting in a["backend_setting"].items():
         assert setting in out[src.removesuffix(".tmpl")], src
     assert a["shared_secret"]["backend_file"].endswith("/secrets/app/edge-auth")
+
+
+def test_the_only_unauthenticated_path_is_the_one_in_the_contract(out):
+    """2.2: WISP's kit cannot sign in. The contract names that one path, with a reason, and the edge refuses there
+    what it says it refuses and blanks everything that could pass for an identity."""
+    assert set(UNAUTHENTICATED) == {"90-wisp"} and set(UNAUTHENTICATED) <= set(EDGE["auth_headers"]["gated_sites"])
+    e = UNAUTHENTICATED["90-wisp"]
+    assert e["path"] == "/ws/device" and e["match"] == "exact" and e["reason"] and e["authenticated_by"]
+    text = out["covenant/nginx/sites-available/90-wisp"]
+    block, = re.findall(rf"\n    location = {re.escape(e['path'])} \{{(.*?)\n    \}}", text, re.S)
+    assert [block] == [b for b in _backend_locations(text) if "auth_request" not in b]
+    guard = {"method GET": "if ($request_method !~ ^(GET)$) { return 405; }",
+             "Upgrade: websocket": 'if ($http_upgrade !~* "^websocket$") { return 426; }',
+             "no Origin header": 'if ($http_origin != "") { return 403; }',
+             "a well-formed Authorization: Bearer header": 'if ($http_authorization !~ "^Bearer '}
+    assert set(guard) == set(e["requires"])
+    for name, line in guard.items():
+        assert line in block, name
+    set_ = dict(re.findall(r"proxy_set_header\s+([\w-]+)\s+(\S+);", block))
+    for h in e["cleared"]:
+        assert set_.get(h) == '""', h
+    assert "Authorization" not in set_          # it carries the token the app checks
 
 
 def test_ungated_sites_add_no_identity_header(out):

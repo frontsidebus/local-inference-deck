@@ -22,7 +22,7 @@ from .loop import (
     GOAL_EVENT_CHARS, LimitHit, Outcome, Planned, Run, Turn, fix_tools, model_roles, release_delegations,
     reserve_delegations, run_loop, strip_engine_tools, until_stop, visible_files,
 )  # fmt: skip
-from .model_index import Model
+from .model_index import Model, reads_outside
 from .selection import chain_of, select_or_wait
 
 # Why a candidate was skipped, in words a model and a user read (the codes are contracts.SELECT_WHY).
@@ -33,6 +33,7 @@ WHY_WORDS = {
     "no_price": "has no price, so its cost could not be capped",
     "missing_capability": "lacks a capability the task needs",
     "taint_blocks_frontier": "is a frontier model",
+    "trusted_input_only": "may not read text from outside",
     "held": "is switched off by an admin",
     "breaker_open": "is not answering",
     "half_open_busy": "is not answering",
@@ -72,7 +73,7 @@ def worker_selection(deps: Any, task, taint, load=None, under_way: bool = False)
                           taint=taint, needs=task.needs, unavailable=deps.pricing.unavailable,
                           usable=health.usable if health is not None else (lambda model_id: None),
                           frontier_block=deps.toolbox.frontier_block, spread=bool(task.spread),
-                          load=load, under_way=under_way)  # fmt: skip
+                          load=load, outside=reads_outside(task), under_way=under_way)  # fmt: skip
 
 
 def skip_reason(deps: Any, task, record: dict, taint) -> tuple[str, str]:
@@ -116,6 +117,22 @@ def grant_block(turn: Turn, parent: Run, files: Sequence[str], feeds_frontier: b
         blocked = turn.deps.toolbox.frontier_block(sorted(c for c in info.get("classes") or [] if isinstance(c, str)))
         if blocked:
             return f"{prompts._plain(name, prompts.FILE_NAME_CHARS)} holds {blocked} data, which may not go to a frontier model"
+    return None
+
+
+def outside_block(turn: Turn, parent: Run, roles: Sequence[str], files: Sequence[str]) -> str | None:
+    """The denial text when a `trusted_input_only` run would get a report on text from outside (11.2): a task
+    type whose tools return it, or a granted file that holds it. None: the work can be handed on."""
+    if not parent.trusted_input_only:
+        return None
+    way = "do this in a conversation on another model"
+    for role in roles:
+        if reads_outside(turn.deps.index.tasks.get(role)):
+            return f"{role} reads text from outside, and its report may not go to this conversation's model; {way}"
+    for name in files:
+        if contracts.outside((turn.manifest.get(name) or {}).get("classes")):
+            return (f"{prompts._plain(name, prompts.FILE_NAME_CHARS)} holds text from outside, which may not go to this "
+                    f"conversation's model; {way}")  # fmt: skip
     return None
 
 
@@ -191,7 +208,7 @@ async def spawn_worker(turn: Turn, parent: Run, *, task, goal: str, context: str
                       {"role": "user", "content": prompts.worker_user_message(goal, context)}],
                 chain=chain_of(deps.index, task), selection=record, cost_cap=cost_cap,
                 token_cap=token_cap,
-                files_scope=set(granted), swarm_id=swarm_id, member=member, round=round, after=tuple(after),
+                trusted_root=parent.trusted_input_only, files_scope=set(granted), swarm_id=swarm_id, member=member, round=round, after=tuple(after),
                 needs=frozenset(task.needs), start_taint=frozenset(start),
                 wall_s=float(limits["LIMIT_WORKER_WALL_S"]), cap=hard)  # fmt: skip
             if scheduler is not None:
@@ -205,8 +222,9 @@ async def spawn_worker(turn: Turn, parent: Run, *, task, goal: str, context: str
                          "delegate_call_id": call_id, "selection": record, "max_steps": steps,
                          "taint": sorted(start), "swarm_id": swarm_id, "member": member, "round": round,
                          "after": list(after)})  # fmt: skip
-        if record["chosen"] != record["requested"]:
-            first = next((c for c in record["candidates"] if c["model"] == record["requested"]), {})
+        first = next((c for c in record["candidates"] if c["model"] == record["requested"]), {})
+        # Passed over by the rule of 11.2: that is how the index is meant to work, and no news to anybody.
+        if record["chosen"] != record["requested"] and first.get("why") != "trusted_input_only":
             await turn.emit({"type": "notice", "level": "info" if record["reason"] == "spill_busy" else "warn",
                              "code": "worker_model_fallback", "run_id": worker.id,
                              "message": f"{record['requested']} {WHY_WORDS.get(first.get('why'), 'is not available')}; "
@@ -230,7 +248,8 @@ async def spawn_worker(turn: Turn, parent: Run, *, task, goal: str, context: str
             # The worker learns the date, what it was not given and, when it has the tools to read them, the
             # files it was granted: without it a worker looks for a withheld source in the tools it has.
             shown, hidden = visible_files(turn, worker) if "file_read" in worker.engine_tools else ([], 0)
-            block = prompts.context_block(now=turn.started, withheld=withheld, files=shown, hidden=hidden)
+            block = prompts.context_block(now=turn.started, withheld=withheld, files=shown, hidden=hidden,
+                                          hidden_as=prompts.hidden_as(worker.trusted_input_only))
             worker.head[1] = {"role": "user", "content": prompts.worker_user_message(goal, context, block)}
 
         await run_loop(turn, worker, prepare)
@@ -268,10 +287,11 @@ class Delegate:
             chosen = worker_selection(self.deps, task, root.taint).get("chosen")
             model = self.deps.index.models.get(chosen) if chosen else None
             bound = bool(model and model.frontier) or root.frontier_bound
-            key = (tuple(task.tools), bound)
+            trusted = bool(model and model.trusted_input_only) or root.trusted_input_only
+            key = (tuple(task.tools), bound, trusted)
             if key not in seen:
                 ctx = {**turn.ctx(root), "run_id": "", "role": "worker", "interactive": False,
-                       "frontier_bound": bound, "selectors": list(task.tools)}  # fmt: skip
+                       "frontier_bound": bound, "trusted_input_only": trusted, "selectors": list(task.tools)}  # fmt: skip
                 offered, held = await self.deps.toolbox.list_tools(ctx)
                 seen[key] = (list(dict.fromkeys(s.get("server") or s["name"] for s in strip_engine_tools(offered))),
                              held)  # fmt: skip
@@ -328,6 +348,9 @@ class Delegate:
         blocked = grant_block(turn, run, files)
         if blocked:
             return {"action": "deny", "reason": blocked, "rule": "frontier"}
+        blocked = outside_block(turn, run, [task_type], files)
+        if blocked:
+            return {"action": "deny", "reason": blocked, "rule": "trusted_input"}
         # The worker starts with the parent's taint at the moment of the call, not the conversation's, joined
         # with the classes of the files it is granted. Here only: is any model of the chain usable for it.
         taint = set(run.taint)

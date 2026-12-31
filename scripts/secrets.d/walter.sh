@@ -48,6 +48,8 @@
 #                      GEMINI_API_KEY                                  the names are there
 #   /srv/harness/secrets/app/litellm-key        0440  root:10004       walter/deploy.sh: a copy of
 #                                                                      /srv/gateway/keys/orchestrator.key, kept equal
+#   /srv/wisp/secrets/litellm-key               0440  root:10006       walter/deploy.sh: a copy of
+#                                                                      /srv/gateway/keys/wisp.key, kept equal
 #   /srv/harness/secrets/app/mcp-ext-<slug>.token 0440 root:10004      installed by hand by the operator, one per
 #                                                                      HARNESS_EXTERNAL_MCP pair, optional
 #   /srv/webui/hermes-gateway.key               0600  root:root        copied by hand from the workstation

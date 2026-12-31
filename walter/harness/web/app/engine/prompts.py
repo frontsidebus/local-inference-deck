@@ -85,6 +85,8 @@ WITHHELD_WORDS = {
     "disabled_by_user": "switched off for this conversation",
     "not_selected": "not part of this task",
     "frontier_confidential": "returns local-only data, which may not go to a frontier model",
+    "trusted_input_only": "returns text from outside, which this model may not read; the user can switch to another model",
+    "log_reader_only": "only the log reader may read it; ask it with ask_reader if you were given that tool, else say so",
 }
 
 # A data class in the words a model and a user read (the provenance line of 9.12 uses the same).
@@ -129,6 +131,11 @@ def _count(value) -> int:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
 
 
+def hidden_as(trusted_input_only: bool) -> str:
+    """What the files kept from a run are called where they are counted."""
+    return "outside" if trusted_input_only else "local-only"
+
+
 def file_entry(info: dict) -> str:
     """`access.log (upload, 18,220 lines, third-party)` or `report.md (artifact v3, 214 lines)`."""
     origin = "artifact" if info.get("origin") == "artifact" else "upload"
@@ -142,7 +149,8 @@ def file_entry(info: dict) -> str:
 
 
 def context_block(*, now: float, withheld: list[dict], worker_tools: dict[str, list[str]] | None = None,
-                  files: list[dict] | None = None, hidden: int = 0, teams: list[dict] | None = None) -> str:  # fmt: skip
+                  files: list[dict] | None = None, hidden: int = 0, teams: list[dict] | None = None,
+                  hidden_as: str = "local-only") -> str:  # fmt: skip
     """The short block in front of the user's message: the date, what was withheld and why. For an
     orchestrator `worker_tools` (task type -> the tool sources its workers get) and `withheld` say what its
     workers can and cannot reach; a worker gets the same block in front of its goal.
@@ -172,7 +180,7 @@ def context_block(*, now: float, withheld: list[dict], worker_tools: dict[str, l
         if len(files) > CONTEXT_FILES_MAX:
             items.append(f"and {len(files) - CONTEXT_FILES_MAX:,} more: call file_list")
         if hidden:
-            items.append(f"{'and ' if items else ''}{hidden:,} local-only file{'s' if hidden != 1 else ''} not shown")
+            items.append(f"{'and ' if items else ''}{hidden:,} {hidden_as} file{'s' if hidden != 1 else ''} not shown")
         parts.append("files: " + "; ".join(items))
     if withheld:
         items = [f"{_plain(w.get('name', ''), 80)} ({WITHHELD_WORDS.get(w.get('reason'), _plain(w.get('reason', ''), 40))})"

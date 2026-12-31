@@ -20,6 +20,7 @@ makes the store the most sensitive data on Walter after the secrets:
 |---|---|---|
 | `spark-llm-calls` | gateway call (success or failure), every route: local, lab, host, frontier | the whole request (system prompt, every message, tool calls and tool results) and the whole response (text, reasoning, tool calls), plus the metadata below |
 | `spark-agent-events` | Hermes hook event from a workstation that installed the shipper | session start and end, each tool call with its **arguments** (file paths, shell commands, search queries), delegations with goal and summary, kanban events |
+| `spark-agent-events` | turn of WISP, the voice assistant, when both are on (`event:wisp_turn`, `agent:wisp`) | what was heard (`goal`) and spoken (`summary`), outcome, timings, device, owner, and `llm_call_ids`: the `call_id` of its calls in `spark-llm-calls`. No audio |
 
 So the store holds whatever was sent to a model: source code, file contents an agent read, pasted
 logs, and any secret that was pasted into a chat or read by a tool. It does **not** hold: API keys

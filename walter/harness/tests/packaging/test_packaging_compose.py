@@ -29,7 +29,7 @@ APP_ENV = {
     "BIND", "DEV_IDENTITY", "STATE_DIR", "SECRETS_DIR", "LITELLM_URL", "LITELLM_KEY_FILE", "FALLBACK_MODEL",
     "EDGE_AUTH_FILE", "MODEL_INDEX_FILE", "ADMIN_GROUP", "ADMIN_USERS", "MCP_TRACES_URL",
     "MCP_TRACES_TOKEN_FILE", "MCP_TELEMETRY_URL", "MCP_TELEMETRY_TOKEN_FILE", "EXTERNAL_MCP",
-    "EGRESS_PRIVATE_ALLOW", "SEARXNG_URL", "METRICS_TOKEN_FILE",
+    "EGRESS_PRIVATE_ALLOW", "SEARXNG_URL", "METRICS_TOKEN_FILE", "LOG_SOURCE_DIR",
 }
 MCP_ENV = {
     "mcp-traces": {"BIND", "CONSOLE_URL", "HARNESS_KEY_ALIAS", "TOKEN_FILE"},
@@ -143,6 +143,7 @@ def test_packaging_compose_app_mounts(compose, harness_dir):
         "/state": ("./state", "rw"),
         "/secrets": ("harness-secrets", "rw"),                    # the named volume, outside the backups
         "/config/model-index.toml": ("../model-index.toml", "ro"),
+        "/config/log-source": ("./log-source", "ro"),
         "/run/secrets": ("./secrets/app", "ro"),                  # the directory, not a file
     }
     assert compose["volumes"] == {"harness-secrets": {}}

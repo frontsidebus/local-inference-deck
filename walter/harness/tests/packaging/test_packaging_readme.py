@@ -26,7 +26,8 @@ def test_packaging_readme_names_every_environment_variable_of_15_2(harness_dir, 
             "MCP_TRACES_TOKEN_FILE", "MCP_TELEMETRY_URL", "MCP_TELEMETRY_TOKEN_FILE", "EXTERNAL_MCP",
             "EGRESS_PRIVATE_ALLOW", "DEV_IDENTITY", "HARNESS_ENGINE", "DEV_DELAY_S", "CONSOLE_URL",
             "HARNESS_KEY_ALIAS", "TOKEN_FILE", "TELEMETRY_URL", "PROM_URL", "SEARXNG_URL", "GRANIAN_HOST",
-            "GRANIAN_PORT", "BIND_ADDRESS", "FORCE_OWNERSHIP", "SEARXNG_SECRET", "METRICS_TOKEN_FILE"} == names
+            "GRANIAN_PORT", "BIND_ADDRESS", "FORCE_OWNERSHIP", "SEARXNG_SECRET", "METRICS_TOKEN_FILE",
+            "LOG_SOURCE_DIR"} == names
     readme = _readme(harness_dir)
     documented = set(re.findall(r"`([A-Z][A-Z0-9_]{2,})`", readme))
     assert names <= documented, f"README.md does not name: {sorted(names - documented)}"

@@ -15,6 +15,8 @@ edge (Covenant) ──wg0──► BACKEND_WG_IP
                            :3400  traces console  (/srv/traces, host network; ufw: only EDGE_WG_IP on wg0; optional)
                            :3500  web harness     (/srv/harness, host network; ufw: only EDGE_WG_IP on wg0; optional;
                                                    its MCP servers and SearXNG on 127.0.0.1:3510/3511/3520)
+                           :3600  WISP            (/srv/wisp, host network; ufw: only EDGE_WG_IP on wg0; optional;
+                                                   its speech synthesis on 127.0.0.1:3610)
                            :7280  trace store     (/srv/traces, Quickwit, host network; ufw: only the gateway subnet; optional)
                            :8080  llama-swap      (systemd, user llamaswap; ufw: only GATEWAY_DOCKER_SUBNET)
                            :22    sshd            (all addresses; ufw: hypervisor bridge subnet on BACKEND_LAN_IF, EDGE_WG_IP on wg0)
@@ -49,6 +51,7 @@ Request path: Open WebUI → LiteLLM `:4000` (virtual keys, aliases `coder`, `co
 | `digest/*` | `/srv/digest/` | **optional** (only when `SPARK_DIGEST_HOST` is set): on-demand intelligence digest app (host network, uid 10001), `secrets/` + `state/` ([README](digest/README.md)) |
 | `traces/*` | `/srv/traces/`, data in `${MODELS_DIR}/traces` (0700, uid 10002) | **optional** (only when `SPARK_TRACES_HOST` is set): Quickwit trace store with full prompts and responses, index configs + `apply.sh`; also installs `gateway/hooks/spark_traces.py` and the Grafana Quickwit plugin, data source and dashboard ([README](traces/README.md)) |
 | `harness/*` | `/srv/harness/` (`state/` 0750 uid 10004, `secrets/` 0700 root) | **optional** (only when `SPARK_HARNESS_HOST` is set): the web harness, our own chat app with tools: `compose.yaml`, the build contexts `build/web` and `build/mcp`, `config/` ([README](harness/README.md)) |
+| `wisp/*` | `/srv/wisp/` (`state/` 0700 uid 10006, `secrets/` 0750 root:10006) | **optional** (only when `SPARK_WISP_HOST` is set): the WISP voice assistant and its speech synthesis: `compose.yaml` only; you copy the application's source to `/srv/wisp/src` ([README](wisp/README.md)) |
 | `llama-swap/BENCHMARKS.md`, `models.md` | (repo only) | benchmark log and model sources ([BENCHMARKS](llama-swap/BENCHMARKS.md), [models](models.md)) |
 | `backup/*` | `/usr/local/sbin/spark-backup*.sh`, units, `${MODELS_DIR}/backups/RESTORE.md` | nightly local backup + non-destructive restore test ([RESTORE](backup/RESTORE.md.tmpl)) |
 | `backup/spark-offsite*`, `backup/offsite-setup.sh` | `/usr/local/sbin/spark-offsite.sh`, `spark-offsite.{service,timer}`, `/usr/local/bin/restic`, `/etc/spark-restic/` | optional encrypted offsite copy of the backups (restic to S3, bucket-scoped IAM user), when `RESTIC_BUCKET` is set ([OFFSITE](backup/OFFSITE.md)) |
@@ -66,7 +69,7 @@ Templates of installed docs (`*.md.tmpl`) render to the host copy of the doc.
 |---|---|
 | llama-swap | v260 (`fcefa7b`), binary sha256 `1392a6cdb3fec96845d091254b43ed42768082ed9c511e5708ed4a1d1ba95101` (`deploy.sh` verifies it) |
 | llama.cpp server | `ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:7149a45c…` (build 11277), in `config.yaml.tmpl` |
-| LiteLLM | v1.103.1 by digest; Postgres 17 by digest (`gateway/compose.yaml.tmpl`) |
+| LiteLLM | v1.108.35 (LTS) by digest; Postgres 17 by digest (`gateway/compose.yaml.tmpl`) |
 | Open WebUI / Pocket-ID | v0.11.4 / v2.16.0, tag + digest (`webui/compose.yaml.tmpl`) |
 | monitoring / telemetry images | all tag + digest in their compose files; Python deps fully pinned in `telemetry/build/requirements.txt` |
 | NVIDIA driver | `nvidia-driver-580` from the Ubuntu archive (live: 580.178.04-0ubuntu0.24.04.1, DKMS) |
@@ -109,12 +112,14 @@ overwrites; reports drift) → `scripts/gen-secrets.sh walter` → enable units
 (`backup/offsite-setup.sh`, only when `RESTIC_BUCKET` is set and `/etc/spark-restic/aws.env` exists) → compose stacks in order:
 traces (Quickwit, then its indexes with `traces/apply.sh`; only when `SPARK_TRACES_HOST` is set; a failure here warns and does not stop the deploy) → gateway (`--wait`) → `provision-keys.py` → webui (`--wait`) → monitoring → telemetry (`--build` only when
 its build inputs changed) → digest (key copy, `--build` likewise; only when `SPARK_DIGEST_HOST` is set) →
-traces console → harness (key copy, `--build` likewise; only when `SPARK_HARNESS_HOST` is set).
+traces console → harness (key copy, `--build` likewise; only when `SPARK_HARNESS_HOST` is set) →
+WISP (key copy, `--build` likewise; only when `SPARK_WISP_HOST` is set; a missing source or key, or a failure, warns
+and does not stop the deploy).
 A stack is force-recreated only when one of its runtime files changed; docs (`*.md`, `*.example`) are
 installed but never recreate or rebuild anything.
 
 Optional parts are off unless `site.env` turns them on, and each prints one "off" line in the render step:
-the digest app (`SPARK_DIGEST_HOST`), the trace store (`SPARK_TRACES_HOST`), the web harness (`SPARK_HARNESS_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
+the digest app (`SPARK_DIGEST_HOST`), the trace store (`SPARK_TRACES_HOST`), the web harness (`SPARK_HARNESS_HOST`), WISP (`SPARK_WISP_HOST`) and offsite backups (`RESTIC_BUCKET`; empty or `CHANGEME` = off). With
 offsite off, the offsite script, units, timer and IAM policy are not rendered, `offsite-setup.sh` does not run,
 and the installed `RESTORE.md` says in section 7 that there is no offsite copy.
 
@@ -401,6 +406,19 @@ chat name and rollback: [docs/runbooks/harness-deploy.md](../docs/runbooks/harne
    `/metrics` or `/readyz`. The alert `HarnessTargetDown` fires when the scrape fails for five minutes.
 7. **Rollback.** [Runbook](../docs/runbooks/harness-deploy.md#rollback).
 
+## WISP voice assistant (optional)
+
+On `${BACKEND_WG_IP}:3600` at `https://${SPARK_WISP_HOST}` through Covenant (a fifth oauth2-proxy; hardware kits use a
+device token instead). What it is: [wisp/README.md](wisp/README.md); deploy checklist, devices and rollback:
+[docs/runbooks/wisp-deploy.md](../docs/runbooks/wisp-deploy.md).
+
+1. **Off by default.** With `SPARK_WISP_HOST` empty, `deploy.sh` prints one `wisp: off` line and every file renders as
+   before.
+2. **Its source is yours to copy** to `/srv/wisp/src`, from a private repository. Without it, or without its gateway
+   key (`wisp` in `HARNESS_KEYS`), the deploy warns and starts nothing. `/srv/wisp/DEPLOYED_COMMIT` names what runs.
+3. **It gives way to inference:** 4 CPUs at most per container, at a quarter of the default CPU weight.
+4. **The trace store records what is said to it**, like every gateway call, when that store is on.
+
 ## Frontier routes (optional)
 
 Paid provider models (Anthropic, OpenAI, Google Gemini) through the gateway, for one key only. It is the
@@ -560,6 +578,7 @@ Existing values are never overwritten and never printed.
 | web harness (only when `SPARK_HARNESS_HOST` is set) | `/srv/harness/secrets/app/{edge-auth,mcp-*.token}` (0440 root:10004), `/srv/harness/secrets/mcp/mcp-*.token` (0440 root:10005), `/srv/harness/secrets/searxng/env` (0400 root; with `HARNESS_SEARXNG`) | directories 0750 / 0700 | `openssl rand -hex 32` each, once. `edge-auth` must also be on the edge: `covenant/deploy.sh --set-edge-auth` |
 | web harness scrape token | `/srv/monitoring/secrets/harness-metrics.token` (0400 65534:65534, mounted into Prometheus), `/srv/harness/secrets/app/metrics.token` (0440 root:10004, a copy) | as above | `openssl rand -hex 32`, once: the bearer token of the app's `/metrics` and `/readyz`. Never the edge secret |
 | web harness gateway key | `/srv/harness/secrets/app/litellm-key` | 0440 root:10004 | copy of `keys/orchestrator.key`, made by `deploy.sh` after provision-keys and renewed when that key changes (never printed) |
+| WISP gateway key (only when `SPARK_WISP_HOST` is set) | `/srv/wisp/secrets/litellm-key` | 0440 root:10006 | copy of `keys/wisp.key`, made by `deploy.sh` and renewed when that key changes (never printed) |
 | web harness external MCP tokens | `/srv/harness/secrets/app/mcp-ext-<slug>.token` | 0440 root:10004 | **yours**: one per pair in `HARNESS_EXTERNAL_MCP`; never created or changed by a deploy |
 | restic repo password (offsite) | `/etc/spark-restic/password` | 0600 root, dir 0700 | `openssl rand -hex 24` by `offsite-setup.sh`, once. **Owner keeps an offline copy; without it the offsite backups are unrecoverable** |
 | AWS key of IAM user `spark-restic` | `/etc/spark-restic/aws.env` | 0600 root | `aws iam create-access-key`, piped straight to Walter (backup/OFFSITE.md) |

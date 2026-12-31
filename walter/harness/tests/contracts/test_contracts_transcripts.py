@@ -500,7 +500,7 @@ def test_swarm_transcript_names_are_in_their_constants(contracts, swarm):
     """Every verdict, why, reason and rule of the third transcript is in its constant (section 17)."""
     c = contracts
     assert c.SELECT_VERDICTS == ("chosen", "skipped", "not_tried")
-    assert "internal" in c.RULES and len(set(c.RULES)) == len(c.RULES) == 14
+    assert "internal" in c.RULES and len(set(c.RULES)) == len(c.RULES) == 15
     selections = _selections(swarm)
     assert len(selections) == 5  # the root, three members, the failover
     for record in selections:

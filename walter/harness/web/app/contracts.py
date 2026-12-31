@@ -35,6 +35,7 @@ INTERNAL, PRIVATE, HOSTILE, EXTERNAL = "internal", "private", "hostile", "extern
 CONFIDENTIAL = "confidential"  # the user's own material, local models only; no setting opens it (11.2)
 DATA_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE, EXTERNAL, INTERNAL)  # most restrictive first
 SENSITIVE_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE)  # rules 4 and 5 of 11.2 (not "untrusted": see untrusted())
+OUTSIDE_CLASSES = (CONFIDENTIAL, PRIVATE, HOSTILE, EXTERNAL)  # what a `trusted_input_only` model may not read (11.2)
 UPLOAD_CLASSES = (EXTERNAL, CONFIDENTIAL, HOSTILE)  # what a user may mark an upload as
 
 TURN_STATUSES = ("running", "completed", "failed", "cancelled", "limit", "interrupted")
@@ -46,15 +47,16 @@ NOTICE_CODES = ("frontier_fallback", "tools_withheld", "server_down", "thinking_
                 "gateway_retry", "worker_model_fallback", "model_down", "swarm_partial", "upload_head_only",
                 "file_refused")  # fmt: skip
 WITHHELD_REASONS = ("admin_only", "frontier_private", "frontier_hostile", "tainted", "needs_approval",
-                    "server_down", "disabled_by_user", "not_selected", "frontier_confidential")  # fmt: skip
+                    "server_down", "disabled_by_user", "not_selected", "frontier_confidential",
+                    "trusted_input_only", "log_reader_only")  # fmt: skip
 SERVER_STATES = ("ok", "down", "unconfigured", "disabled", "auth_failed")
 
 TURN_MODES = ("single", "orchestrator", "swarm")  # of a turn; a conversation's mode is one of the first two
-ENGINE_TOOLS = ("delegate", "swarm", "artifact_write", "file_list", "file_read", "file_search")
-ROOT_ONLY_TOOLS = ("delegate", "swarm")  # depth 1: never offered to, and denied for, a worker
+ENGINE_TOOLS = ("delegate", "swarm", "ask_reader", "artifact_write", "file_list", "file_read", "file_search")
+ROOT_ONLY_TOOLS = ("delegate", "swarm", "ask_reader")  # depth 1: never offered to, and denied for, a worker
 RULES = ("not_offered", "admin_only", "frontier", "tainted", "exfiltration", "egress", "policy",
          "needs_approval", "none", "limit", "invalid_arguments", "model_unavailable", "denied",
-         "internal")  # fmt: skip  ("internal": a policy check raised; the call is denied)
+         "internal", "trusted_input")  # fmt: skip  ("internal": a policy check raised; the call is denied)
 WAITING_FOR = ("worker_slot", "model_slot", "retry", "hold")
 MODEL_STATES = ("up", "down", "probing")
 HOLD_KINDS = ("down", "probe")
@@ -63,10 +65,10 @@ FAILURE_KINDS = ("first_byte_timeout", "idle_timeout", "http_unavailable", "http
 GATEWAY_FAILURE = "connect"
 FAILOVER_REASONS = ("not_answering", "breaker_open", "held")
 SELECT_REASONS = ("first_choice", "user_choice", "spill_busy", "fallback_down", "fallback_unavailable",
-                  "fallback_capability", "fallback_taint", "failover", "none")  # fmt: skip
+                  "fallback_capability", "fallback_taint", "fallback_trusted_input", "failover", "none")  # fmt: skip
 SELECT_VERDICTS = ("chosen", "skipped", "not_tried")
 SELECT_WHY = ("ok", "not_tried", "excluded", "wrong_role", "not_on_key", "no_price", "missing_capability",
-              "taint_blocks_frontier", "held", "breaker_open", "half_open_busy", "busy")  # fmt: skip
+              "taint_blocks_frontier", "trusted_input_only", "held", "breaker_open", "half_open_busy", "busy")  # fmt: skip
 CAPABILITIES = ("tools", "reasoning", "json", "vision")  # plus any "x-..." and the derived local, long_context
 SWARM_PATTERNS = ("fanout", "map", "panel", "refine", "pipeline")
 SWARM_PHASES = ("spawn", "collect", "vote", "revise")
@@ -572,6 +574,70 @@ def untrusted(classes) -> bool:
     """May the text hold somebody else's words? True for ANY class, external and internal included. The one
     test behind defanging on write (9.12) and formula neutralising on download (7.7)."""
     return any(c in DATA_CLASSES for c in classes or ())
+
+
+def outside(classes) -> bool:
+    """Does the text hold words from outside: a web page, a file, a log, a trace? A model with
+    `trusted_input_only` may not read it, because it follows instructions planted there (11.2)."""
+    return any(c in OUTSIDE_CLASSES for c in classes or ())
+
+
+# The control markers of chat models: every token of the form <|name|> (also with the full-width bar) and the
+# tags some models have as single tokens. A server may turn them into the real token wherever they stand.
+_MARKER_RE = re.compile(r"<(?=[|\uff5c][^\s<>|\uff5c]{1,64}[|\uff5c]>"
+                        r"|/?(?:think|tool_call|tool_response|start_of_turn|end_of_turn|tts_[a-z_]{1,32})>)")  # fmt: skip
+
+
+def break_markers(text: str) -> str:
+    """A space behind the "<" of every control marker, so that text cannot end its message and begin another."""
+    return _MARKER_RE.sub("< ", text)
+
+
+def _marker_free(value):
+    if isinstance(value, str):
+        return break_markers(value)
+    if isinstance(value, dict):
+        return {break_markers(k) if isinstance(k, str) else k: _marker_free(v) for k, v in value.items()}
+    return [_marker_free(v) for v in value] if isinstance(value, list) else value
+
+
+def _marker_free_arguments(raw):
+    """A server decodes the arguments of a call, so an escaped "\\u003c" counts as "<": the values are cleaned."""
+    if not isinstance(raw, str):
+        return _marker_free(raw)
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return break_markers(raw)
+    clean = _marker_free(value)
+    return raw if clean == value else json.dumps(clean, ensure_ascii=False)
+
+
+def marker_free_body(body: dict) -> dict:
+    """A chat request without control markers in what others may have written: the text of every message, the
+    arguments of every call and the definitions of the tools. Everything else (images, signed thinking) stays."""
+    out = dict(body)
+    messages = []
+    for message in body.get("messages") or []:
+        message = dict(message)
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = break_markers(content)
+        elif isinstance(content, list):
+            message["content"] = [{**part, "text": break_markers(part["text"])}
+                                  if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+                                  else part for part in content]  # fmt: skip
+        if message.get("tool_calls"):
+            message["tool_calls"] = [
+                {**call, "function": {**call["function"], "arguments": _marker_free_arguments(call["function"].get("arguments"))}}
+                if isinstance(call, dict) and isinstance(call.get("function"), dict) else call
+                for call in message["tool_calls"]]  # fmt: skip
+        messages.append(message)
+    if "messages" in body:
+        out["messages"] = messages
+    if body.get("tools"):
+        out["tools"] = _marker_free(body["tools"])
+    return out
 
 
 def escape_frames(text: str) -> str:

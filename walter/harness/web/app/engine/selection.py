@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Callable, Collection, Iterable
 
+from .. import contracts
+
 CANDIDATES_MAX = 8
 POLICY_CHAIN, POLICY_SPREAD = "chain", "spread"
 
@@ -19,6 +21,7 @@ REASON_BY_WHY = {
     "not_on_key": "fallback_unavailable", "no_price": "fallback_unavailable", "wrong_role": "fallback_unavailable",
     "missing_capability": "fallback_capability",
     "taint_blocks_frontier": "fallback_taint",
+    "trusted_input_only": "fallback_trusted_input",
     "excluded": "failover",
 }  # fmt: skip
 
@@ -61,15 +64,18 @@ def select(chain: list[str], *, index, role: str,
            unavailable: Callable[[object], str | None],
            usable: Callable[[str], str | None],
            frontier_block: Callable[[list[str]], str | None],
-           exclude: Iterable[str] = (), user_choice: bool = False,
+           exclude: Iterable[str] = (), outside: bool = False, user_choice: bool = False,
            spread: bool = False, load: Callable[[str], int] | None = None) -> dict:  # fmt: skip
     """Judge the candidates of `chain` and choose one. `role`: "worker" | "single" | "orchestrator", what the
     run needs of the model. Without `spread` the first candidate that passes every check is chosen; with it,
-    the least loaded (`load(model) / slots`) of those that pass and have the route of the first that passes."""
+    the least loaded (`load(model) / slots`) of those that pass and have the route of the first that passes.
+    `outside`: the run will be given text from outside whatever its taint is now (its tools return it), which
+    no `trusted_input_only` model may read."""
     chain = list(dict.fromkeys(chain))
     excluded = set(exclude)
     classes = sorted(set(taint))
     wanted = set(needs)
+    outside = outside or contracts.outside(classes)
     blocked = None  # frontier_block(classes), asked once and only when a frontier candidate gets that far
 
     def judge(model_id: str) -> str:
@@ -89,6 +95,8 @@ def select(chain: list[str], *, index, role: str,
                 blocked = frontier_block(classes) or ""
             if blocked:
                 return "taint_blocks_frontier"
+        if model.trusted_input_only and outside:
+            return "trusted_input_only"
         return usable(model_id) or "ok"
 
     whys: dict[str, str] = {}

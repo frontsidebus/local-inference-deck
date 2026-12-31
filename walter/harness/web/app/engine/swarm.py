@@ -27,7 +27,7 @@ from . import model_index, prompts
 from .assemble import add_usage, zero_usage
 from .loop import (
     LIMIT_WORDS, Outcome, Planned, Run, Turn, release_delegations, reserve_delegations, together, visible_files)  # fmt: skip
-from .orchestrator import Skipped, file_classes, first_call_worst, grant_block, skip_reason, worker_selection
+from .orchestrator import Skipped, file_classes, first_call_worst, grant_block, outside_block, skip_reason, worker_selection
 from .selection import chain_of
 
 log = logging.getLogger("web_harness.engine")
@@ -465,6 +465,9 @@ class Swarm:
         blocked = grant_block(turn, run, files, feeds_frontier=bool(slots) and all(feeds.values()))
         if blocked:  # a grant that no member could use is refused before it taints anything
             return {"action": "deny", "reason": blocked, "rule": "frontier"}
+        blocked = outside_block(turn, run, [member.role for member in spec.team.members], files)
+        if blocked:
+            return {"action": "deny", "reason": blocked, "rule": "trusted_input"}
         # 4. The size is fixed here: the swarm reserves its runs at once and gives back what it did not use.
         runs_max = spec.runs_max
         left = max(0, turn.max_delegations - turn.delegations)
@@ -802,6 +805,10 @@ class Swarm:
             return "a team needs a goal: write what it should work on"
         if bool(getattr(root_model, "frontier", False)) and self._local_root_only(spec):
             return LOCAL_ONLY_TEXT.format(name=spec.name)
+        if getattr(root_model, "trusted_input_only", False) \
+                and any(model_index.reads_outside(self.deps.index.tasks.get(m.role)) for m in spec.team.members):  # fmt: skip
+            return (f"team {spec.name} reads text from outside, which {root_model.label} may not read; "
+                    "choose another model for this conversation")  # fmt: skip
         allowed = _limit_setting(self.deps, "limits.delegations")
         if spec.runs_max > allowed:
             return f"team {spec.name} needs {spec.runs_max} runs and a turn may start {allowed}"

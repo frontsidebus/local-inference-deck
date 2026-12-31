@@ -242,3 +242,42 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Not done.** A key class of the harness's own (the original design: separate budget, separate alias in the traces). Retiring Open WebUI (the chat site stays in C2's required set). A public probe of the harness name. Automatic delivery of the edge secret (no deploy script connects from one host to the other).
 
 **Revisit when** the shared budget is exhausted by one side at the other's expense, or the trace tools need to see the workstation orchestrator's calls (both: give the harness its own key class), or a second edge or a second backend appears (then the secret needs real distribution).
+
+## 18. Security logs: one restricted reader, checked values for everyone else, counts by code
+
+**Date:** 2026-12-29 · **Status:** accepted, off by default · **Builds on:** [17](#17-web-harness-in-production-the-shared-orchestrator-key-identity-from-the-edge-a-host-name-of-its-own)
+
+**Context.** The harness can search security logs over an external MCP connection. Attackers write part of those logs, and any local chat with the connection read them directly. One local model obeyed most planted instructions in our test; the other ignored them all, which does not prove it safe.
+
+**Decision.** With `logs.reader_only` on, one restricted run reads the logs and every other run gets values that code has checked ([architecture](../walter/harness/LOG-READER.md)):
+
+- **The reader** can search and fill in a form, nothing else. The form is checked by a separate library, loaded only as a build whose hash is pinned.
+- **Counts by code.** The reader opens a sample, so the harness also counts over the whole time range. The queries are the operator's. We did not let a model write them: the reader has read attacker text, and a steered query would give a true number under a false name.
+- **Fail closed.** A wrong or missing configuration closes the logs and says why.
+- **A person sees everything** the reader saw, on the page only.
+
+**Cost.** Slower answers: a question takes a minute or more, where a direct search takes seconds. The chat cannot quote a command, so a person has to open the reader's run. One more configuration to keep, per log. The counts answer only what somebody thought of beforehand.
+
+**Not done.** Text a user pastes. A scanner for planted instructions. Counts for a question of the moment, for example for one address.
+
+**Revisit when** the reader's library is published (then the pinned wheel can become an ordinary dependency), or questions keep needing a count that is not configured.
+
+## 19. WISP voice assistant: one edge path without a session, source from outside the repo
+
+**Date:** 2026-12-29 · **Status:** accepted · **Builds on:** the optional-site pattern of [16](#16-traces-console-our-own-read-only-ui-over-quickwit-with-questions-translated-by-a-local-model) and [17](#17-web-harness-in-production-the-shared-orchestrator-key-identity-from-the-edge-a-host-name-of-its-own)
+
+**Context.** A voice assistant with a hardware kit has to work away from home. The kit cannot do a passkey sign-in, and the application lives in a private repository.
+
+**Decision.** An optional component, off unless `SPARK_WISP_HOST` is set ([README](../walter/wisp/README.md), [runbook](runbooks/wisp-deploy.md)):
+
+- **One path without `auth_request`:** `/ws/device`, exact, on this site only. The application checks a per-device token. The edge admits only what can be a kit and limits rate and connections. Contract C2 2.2 names the exception and its reason, and a test holds it to that one path. Browsers need the session and a token.
+- **Limits that cannot ban a household:** a kit retries every 3 s, and the fail2ban jail reads rate-limit lines from `error.log`, so this path logs its refusals below that level.
+- **Source:** the operator copies one commit to Walter. No deploy key or repository credential is on the host.
+- **Gateway key:** its own (`wisp`), local aliases only.
+- **Speech synthesis:** a third-party container on loopback, with no route out and no DNS.
+
+**Cost.** The internet can reach one more parser without signing in: nginx's, then the application's WebSocket handshake. A leaked kit token works until it is revoked. Leaving the group does not end an open connection; revoking the devices does. The deck cannot say what the application's source is beyond a commit id the operator wrote down.
+
+**Not done.** A per-key opt-out from the trace store: with that store on, conversations are recorded in it. Client certificates for kits. Banning addresses that guess tokens (a token has 256 random bits).
+
+**Revisit when** kits can hold a client certificate, a second path needs the exception, or WISP is used by people who must not be in the trace store.

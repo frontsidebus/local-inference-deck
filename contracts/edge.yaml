@@ -5,11 +5,11 @@
 # Versioning (contracts/README.md): minor = additive; major = a changed port, a removed or renamed key or header,
 # or a changed meaning.
 contract: edge
-contract_version: "2.1"
+contract_version: "2.2"
 
 # Backend ports on BACKEND_WG_IP that edge nginx proxies to. FIXED INVARIANTS: site.env carries them for the
-# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT, TRACES_CONSOLE_PORT and HARNESS_PORT;
-# compose and firewall use them).
+# templates, but no other value is supported (walter/deploy.sh pins DIGEST_PORT, TRACES_CONSOLE_PORT, HARNESS_PORT
+# and WISP_PORT; compose and firewall use them).
 backend_bind: BACKEND_WG_IP
 ports:
   WEBUI_PORT:     {port: 3000, edge_site: 20-chat,      host: SPARK_CHAT_HOST,      stack: webui,     backend: published}
@@ -27,6 +27,10 @@ ports:
   # its SearXNG (3520) listen on the backend's loopback: they are not on BACKEND_WG_IP and no rule names them.
   HARNESS_PORT:   {port: 3500, edge_site: 80-harness,   host: SPARK_HARNESS_HOST,   stack: harness,   backend: host-network,
                    optional: "SPARK_HARNESS_HOST empty = off (both deploy.sh skip every harness part)"}
+  # 2.2: WISP, the voice assistant (walter/wisp), the only thing 90-wisp proxies. Its speech synthesis (3610) is
+  # published on the backend's loopback: it is not on BACKEND_WG_IP and no rule names it.
+  WISP_PORT:      {port: 3600, edge_site: 90-wisp,      host: SPARK_WISP_HOST,      stack: wisp,      backend: host-network,
+                   optional: "SPARK_WISP_HOST empty = off (both deploy.sh skip every WISP part)"}
 
 # Backend ports that exist on BACKEND_WG_IP and that the edge must NOT be able to reach: no nginx site proxies to
 # them and no walter firewall rule admits EDGE_WG_IP. They stay site.env keys because backend code uses them.
@@ -80,12 +84,19 @@ oidc:
       relying_party: covenant/oauth2-proxy/oauth2-proxy-harness.cfg.tmpl
       edge_listener: "127.0.0.1:4183"
       optional: SPARK_HARNESS_HOST
+    wisp:
+      id_key: OAUTH2_PROXY_WISP_CLIENT_ID
+      group_key: WISP_GROUP
+      callback: "https://${SPARK_WISP_HOST}/oauth2/callback"
+      relying_party: covenant/oauth2-proxy/oauth2-proxy-wisp.cfg.tmpl
+      edge_listener: "127.0.0.1:4184"
+      optional: SPARK_WISP_HOST
 
-# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest, 70-traces, 80-harness). The edge sets them
-# only from auth_request_set and blanks the oauth2-proxy originals. The apps behind 50, 60 and 70 display them and
-# never authorise on them.
+# Identity headers on the oauth2-proxy-gated sites (50-telemetry, 60-digest, 70-traces, 80-harness, 90-wisp). The edge
+# sets them only from auth_request_set and blanks the oauth2-proxy originals. The apps behind 50, 60 and 70 display
+# them and never authorise on them; the one behind 90 does not read them.
 auth_headers:
-  gated_sites: [50-telemetry, 60-digest, 70-traces, 80-harness]
+  gated_sites: [50-telemetry, 60-digest, 70-traces, 80-harness, 90-wisp]
   set: [X-Forwarded-User, X-Forwarded-Email]
   cleared: [X-Auth-Request-User, X-Auth-Request-Email]
   gateway: "Authorization: Bearer <key> is passed through to LiteLLM (40-api); the edge adds no identity header"
@@ -105,3 +116,16 @@ auth_headers:
         backend_file: /srv/harness/secrets/app/edge-auth          # root:10004 0440: the value, generated on Walter
         delivery: "covenant/deploy.sh --set-edge-auth reads the value on stdin; it is in no repository, template or slice"
       backend_setting: {walter/harness/compose.yaml.tmpl: "EDGE_AUTH_FILE: /run/secrets/edge-auth"}
+  # 2.2: the only path on a gated site that reaches a backend WITHOUT auth_request. Adding another, or widening this
+  # one, is a major version. `requires` is what the edge itself refuses to do without; `cleared` is blanked, so a
+  # request on this path can never look like a signed-in user's.
+  unauthenticated_paths:
+    90-wisp:
+      path: /ws/device
+      match: exact
+      reason: "a hardware kit cannot do a passkey sign-in, so it holds no session; WISP checks the kit's own device
+               token in the Authorization header, takes kit tokens only, and refuses a request with an Origin header"
+      requires: ["method GET", "Upgrade: websocket", "no Origin header", "a well-formed Authorization: Bearer header"]
+      cleared: [X-Forwarded-User, X-Forwarded-Email, X-Forwarded-Groups, X-Auth-Request-User, X-Auth-Request-Email,
+                X-Auth-Request-Groups, X-Auth-Request-Preferred-Username, X-HTTP-Method-Override, Cookie]
+      authenticated_by: walter/wisp (device tokens in /srv/wisp/state/devices.json)

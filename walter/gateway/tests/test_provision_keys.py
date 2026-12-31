@@ -215,8 +215,8 @@ def test_failed_update_exits_nonzero(pk):
 
 
 def litellm_key_allows(model, key_models):
-    """Mirror of LiteLLM v1.103.1 key model check for our case (no access groups, no team):
-    exact name, or a wildcard entry matched as ^pattern-with-*-as-.*$ (auth_checks.py:6127)."""
+    """Mirror of LiteLLM v1.108.35 key model check for our case (no access groups, no team):
+    exact name, or a wildcard entry matched as ^pattern-with-*-as-.*$ (auth_checks.py:7659)."""
     return model in key_models or any(
         "*" in p and re.match("^" + p.replace("*", ".*") + "$", model) for p in key_models)
 
@@ -492,3 +492,15 @@ def test_every_run_prints_the_switch_state(tmp_path, capsys, value, state):
     mod = load(render(tmp_path, LAB_SANDBOX=value), tmp_path, dry=True)
     mod.main()
     assert "lab-sandbox key: LAB_SANDBOX is %s" % state in capsys.readouterr().err
+
+
+# --- WISP ------------------------------------------------------------------------------
+
+def test_wisp_key_has_the_served_aliases_only(tmp_path):
+    """No frontier, claude-*, local/* or host route: the default class for an unknown name would add some."""
+    on = load(render(tmp_path, SPARK_WISP_HOST="wisp.example.com", FRONTIER_GATEWAY="1"), tmp_path)
+    assert on.KEY_CLASSES[on.HARNESS_CLASS["wisp"]] == ["coder", "coder-fast", "vision"]
+
+
+def test_wisp_class_exists_only_with_the_component(pk):
+    assert "wisp" not in pk.KEY_CLASSES and "wisp" not in pk.HARNESS_CLASS

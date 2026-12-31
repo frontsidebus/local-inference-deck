@@ -205,7 +205,7 @@ The app now runs, but only the edge can reach it, over the tunnel. It can stay l
 ## 6. Covenant: deploy (issues the cert), client secret
 
 Do **not** run `certs.sh` for the digest name before the deploy. `00-default` does not answer ACME
-for it (its `:80 default_server` returns 444, and its ACME block lists only the apex, chat, api and
+for it (its `:80 default_server` returns 444, and its ACME block lists only the chat, api and
 id names), so the http-01 challenge would fail. Instead, `deploy.sh` links an ACME-only port-80 stub
 for the digest, issues the cert, then links the full site. All of this happens in one run, with no
 downtime for the other sites.
@@ -336,7 +336,7 @@ rotation, or a redeploy of either host.
 | anywhere | `curl -s -o /dev/null -w '%{http_code}\n' http://${SPARK_DIGEST_HOST}/` | `301` (to https) |
 | anywhere | `echo \| openssl s_client -connect ${SPARK_DIGEST_HOST}:443 -servername ${SPARK_DIGEST_HOST} 2>/dev/null \| openssl x509 -noout -text \| grep 'Public Key Algorithm'` | `Public Key Algorithm: id-ecPublicKey` |
 | anywhere | `curl -sI https://${SPARK_DIGEST_HOST}/api/watches \| grep -i strict-transport` | `strict-transport-security: max-age=31536000; includeSubDomains` |
-| anywhere | the apex, chat, id, api and telemetry probes in [covenant/README.md](../../covenant/README.md#verify) | the same codes as before the deploy |
+| anywhere | the chat, id, api and telemetry probes in [covenant/README.md](../../covenant/README.md#verify) | the same codes as before the deploy |
 | browser | open `https://${SPARK_DIGEST_HOST}`, sign in with a passkey | the dashboard with three watch cards |
 | browser | a user **not** in `${DIGEST_GROUP}` signs in | refused: Pocket-ID does not admit them to the client, or oauth2-proxy answers 403. Both layers are configured (the client's allowed group, and `allowed_groups` in the proxy config), so checking the config is enough if you have no test user |
 | browser | RUN NOW on each watch | progress streams `collecting` → `curating` → `done`, then the digest renders |

@@ -54,3 +54,14 @@ def test_llama_bridge_has_no_egress(tmp_path):
     # the existing published-port chain is unchanged in shape
     assert any(c.startswith("-w -A WALTER-PUBLISHED -i wg0 -s ") and c.endswith("-j RETURN") for c in once)
     assert calls[len(calls) // 2:] == once   # idempotent: the second run issues the same commands
+
+
+def test_wisp_speech_bridge_has_no_egress(tmp_path):
+    calls = run_script(tmp_path)
+    once = calls[: len(calls) // 2]
+    assert [c for c in once if c.startswith("-w -A WALTER-WISP-EGRESS")] == [
+        "-w -A WALTER-WISP-EGRESS -i br-wisp -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN",
+        "-w -A WALTER-WISP-EGRESS -i br-wisp -m comment --comment walter: no egress from wisp-tts (br-wisp) -j DROP",
+        "-w -A WALTER-WISP-EGRESS -j RETURN",
+    ]
+    assert "-w -F WALTER-WISP-EGRESS" in once and "-w -I DOCKER-USER 1 -j WALTER-WISP-EGRESS" in once

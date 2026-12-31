@@ -24,6 +24,8 @@ const WITHHELD = {
   disabled_by_user: "switched off for this conversation",
   not_selected: "not switched on for this conversation",
   frontier_confidential: "may return local-only data, which never goes to a frontier model",
+  trusted_input_only: "returns text from outside, which this model may not read; choose another model to use it",
+  log_reader_only: "read by the log reader only; ask about these logs in a chat on a local model such as coder",
 };
 
 const LIMITS = {
@@ -59,6 +61,7 @@ const SELECT_WHY = {
   no_price: "has no known price",
   missing_capability: "lacks a capability this task needs",
   taint_blocks_frontier: "is a frontier model, and this run holds data that stays local",
+  trusted_input_only: "may not read text from outside",
   held: "is switched off by an admin",
   breaker_open: "is not answering",
   half_open_busy: "is being tried again by another run",
@@ -73,6 +76,7 @@ const SELECT_REASONS = {
   fallback_unavailable: "the first choice is not available here",
   fallback_capability: "the first choice lacks a capability this task needs",
   fallback_taint: "the first choice is a frontier model, and this run holds data that stays local",
+  fallback_trusted_input: "the first choice may not read text from outside",
   failover: "the model stopped answering, so the run moved on",
   none: "no model is available",
 };
@@ -80,7 +84,8 @@ const SELECT_REASONS = {
 /* the why that stands for a reason when the record names no candidate */
 const REASON_WHY = {
   spill_busy: "busy", fallback_down: "breaker_open", fallback_unavailable: "not_on_key",
-  fallback_capability: "missing_capability", fallback_taint: "taint_blocks_frontier", failover: "breaker_open",
+  fallback_capability: "missing_capability", fallback_taint: "taint_blocks_frontier",
+  fallback_trusted_input: "trusted_input_only", failover: "breaker_open",
 };
 
 const SELECT_VERDICTS = { chosen: "chosen", skipped: "passed over", not_tried: "not tried" };
@@ -135,6 +140,7 @@ const RULES = {
   not_offered: "the tool was not offered to this run",
   admin_only: "admins only",
   frontier: "its result does not go to a frontier model",
+  trusted_input: "this model may not read text from outside",
   tainted: "not after private or untrusted data entered the conversation",
   exfiltration: "the arguments could carry data out of the conversation",
   egress: "the address is not allowed",
