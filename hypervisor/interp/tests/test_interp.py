@@ -4,6 +4,7 @@ helper's order of operations against fake commands.
 Building the container needs root and Incus, and running a model needs the GPU: those are the first run in
 README.md, not unit tests.
 """
+import json
 import os
 import re
 import subprocess
@@ -141,6 +142,35 @@ def test_setup_refuses_without_the_helper_that_returns_the_card():
     helper = (HERE.parent / "inference/inference-gpu").read_text()
     assert re.search(r"^stop_card_sharers\(\) \{", helper, re.M) and "    stop_card_sharers\n" in helper
     assert "grep -q '^stop_card_sharers()' \"$HELPER\"" in SETUP
+
+
+# --- the notebooks ---------------------------------------------------------------------------
+
+NOTEBOOKS = sorted((HERE / "notebooks").glob("*.ipynb"))
+
+
+def test_notebooks_are_listed_in_the_readme_and_load_only_fetched_models():
+    readme = (HERE / "README.md").read_text()
+    fetched = {r[0].split("@")[0] for r in weight_rows()}
+    assert NOTEBOOKS
+    for nb in NOTEBOOKS:
+        assert f"`{nb.name}`" in readme, nb.name
+        text = nb.read_text()
+        for repo in re.findall(r'boot_transformers\(\\"([^"\\]+)\\"', text):
+            assert repo in fetched, f"{nb.name} loads {repo}, which fetch-weights.sh does not fetch"
+        assert "boot_transformers" in text
+
+
+@pytest.mark.parametrize("nb", NOTEBOOKS, ids=lambda p: p.name)
+def test_notebook_is_committed_without_outputs_and_its_code_compiles(nb):
+    doc = json.loads(nb.read_text())
+    assert doc["nbformat"] == 4 and doc["metadata"]["kernelspec"]["name"] == "python3"
+    code = [c for c in doc["cells"] if c["cell_type"] == "code"]
+    assert code and doc["cells"][0]["cell_type"] == "markdown"
+    for cell in code:
+        # no outputs: they would carry images and whatever the last run printed
+        assert cell["outputs"] == [] and cell["execution_count"] is None
+        compile("".join(cell["source"]), nb.name, "exec")
 
 
 # --- the session helper ----------------------------------------------------------------------
