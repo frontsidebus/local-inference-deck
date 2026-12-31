@@ -252,6 +252,7 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Decision.** With `logs.reader_only` on, one restricted run reads the logs and every other run gets values that code has checked ([architecture](../walter/harness/LOG-READER.md)):
 
 - **The reader** can search and fill in a form, nothing else. The form is checked by a separate library, loaded only as a build whose hash is pinned.
+- **A sample of the whole range.** Added 2026-12-30: in the first real chats the 100 events the reader opened for a day were its last 4 to 23 minutes. The harness now takes them from equal parts of the range and states what they cover. The reader does not choose the times, for the same reason it does not write the counts.
 - **Counts by code.** The reader opens a sample, so the harness also counts over the whole time range. The queries are the operator's. We did not let a model write them: the reader has read attacker text, and a steered query would give a true number under a false name.
 - **Fail closed.** A wrong or missing configuration closes the logs and says why.
 - **A person sees everything** the reader saw, on the page only.

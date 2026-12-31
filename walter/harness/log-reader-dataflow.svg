@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 600" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13">
 <title id="t">Data flow of the log reader</title>
-<desc id="d">The chat model asks the harness. The harness counts with fixed queries and starts a reader model that searches the log server. Text from the log server reaches only the reader model and harness code. The chat model gets values that passed the checks. The person sees the reader's searches, events and notes on the page.</desc>
+<desc id="d">The chat model asks the harness. The harness counts with fixed queries and starts a reader model that searches the log server and gets events from the whole time range. Text from the log server reaches only the reader model and harness code. The chat model gets values that passed the checks. The person sees the reader's searches, events and notes on the page.</desc>
 <style>
 .bg{fill:#fff}.box{fill:#f6f8fa;stroke:#57606a;stroke-width:1.3}.zone{fill:#ffebe9;stroke:#cf222e;stroke-dasharray:3 4}
 text{fill:#1f2328}.h{font-weight:650;font-size:14px}.s{fill:#57606a;font-size:12px}
@@ -35,7 +35,7 @@ text{fill:#1f2328}.h{font-weight:650;font-size:14px}.s{fill:#57606a;font-size:12
 <path class="raw" d="M800 278H660" marker-end="url(#r)"/><text class="tr" x="715" y="296" text-anchor="middle">totals, values</text>
 <path class="raw" d="M540 296V386" marker-end="url(#r)"/><text class="tr" x="550" y="345">values</text>
 <path class="raw" d="M870 386V296" marker-end="url(#r)"/><text class="tr" x="860" y="345" text-anchor="end">query</text>
-<path class="raw" d="M950 296V386" marker-end="url(#r)"/><text class="tr" x="960" y="338">sample of</text><text class="tr" x="960" y="354">events</text>
+<path class="raw" d="M950 296V386" marker-end="url(#r)"/><text class="tr" x="960" y="330">sample from</text><text class="tr" x="960" y="346">the whole</text><text class="tr" x="960" y="362">time range</text>
 <path class="raw" d="M800 419H660" marker-end="url(#r)"/><text class="tr" x="715" y="411" text-anchor="middle">filled-in form</text>
 <path class="ok" d="M420 419H330V276H240" marker-end="url(#k)"/><text class="tk" x="320" y="340" text-anchor="end">checked counts</text><text class="tk" x="320" y="357" text-anchor="end">and findings</text>
 <path class="see" d="M910 452V505H18V100H40" marker-end="url(#r)"/><text class="tr" x="470" y="496" text-anchor="middle">searches, events and notes: shown to you on the page, never given to another model</text>

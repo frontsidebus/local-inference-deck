@@ -2554,6 +2554,12 @@ with the reader, events not analysed) and, from the harness, the log, the time r
 of failed searches. Never the reader's queries, notes or summary, an event, or an error text of the connection. No
 successful search, or no usable form, is an error that says so: it is never reported as an empty log.
 
+**Sample.** A search whose matches fit on a page is one call. One with more is divided into `limits.parts` (default 6)
+equal parts of the time range: each page takes events from the parts in turn, newest first within a part, and a part
+that has run out leaves its places to the others. The harness does this; the reader still writes the query alone and
+asks for a page. A search is one tool call of the turn, however many parts it has. `sample` in the report gives the
+number of opened events, their oldest and newest time and how many fall in each part, from checked times only.
+
 **Counts.** The reader opens a sample. Before it starts, the harness runs the queries the operator wrote in
 `[logs.<name>.counts]` over the whole time range: a total, a timeline of at most 25 steps, and the top values of
 checked fields of the profile. No model writes, changes or chooses them, and the reader does not get the results.

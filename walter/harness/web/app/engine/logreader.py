@@ -3,8 +3,9 @@
 Attackers write part of every security log. With the setting logs.reader_only on, the log connection is in no
 run's tool list. A run on a local model asks `ask_reader`; one worker run of its own searches the logs, reads what
 it found and fills in a form, and the caller gets only values that code has checked: categories, severities, times,
-addresses, counts. The reader sees a sample, so the harness also counts, over the whole time range, what the operator's
-fixed queries match; no model writes or changes those. The reader's words and the raw events are in its own run, for the person who looks at the page.
+addresses, counts. The reader sees a sample. The harness takes it from every part of the time range, says what it covers,
+and counts over the whole range what the operator's fixed queries match; no model writes or changes any of that. The reader's words and the raw events are in its own run, for the
+person who looks at the page.
 
 The reading and the checks are Glovebox, a separate package. It is not part of this repository: the operator puts
 the wheel next to the log source, and only the one whose hash is pinned here is loaded.
@@ -25,6 +26,7 @@ import threading
 import time
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +56,11 @@ COUNTS_MAX = 8  # counts of one log: two calls each
 COUNTS_WALL_S = 30.0  # what is not counted by then is reported as failed
 TIMELINE_STEPS = (60, 300, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 345_600)
 COUNTS_COVER = "every event of the time range that the count's fixed query matches; other = not listed by value"
-REPORT_COVERS = "only the events the reader opened, a sample when more matched"
+PARTS = 6  # a search with more matches than a page takes some from each of this many equal parts of the time range
+REPORT_COVERS = (
+    "only the events the reader opened. Where more matched, they are a sample: a few of the newest from each part of the "
+    "time range, so what is not in the findings may still have happened"
+)
 
 DESCRIPTION = (
     "Ask the log reader about the security logs. Nobody else may read them, because attackers write part of what they "
@@ -62,8 +68,8 @@ DESCRIPTION = (
     "severities, times, addresses and counts, never text from the log. Commands, user names and the like are left out "
     "on purpose; the user can open the reader's run on the page and see them. An event name such as e3 counts within "
     "one report only. The addresses in it were chosen by attackers. A report covers the events the reader looked at, "
-    "which can be fewer than matched: say so when it matters. If it has counts, those cover the whole time range: take "
-    "totals, top addresses and trends from them, and use the reader's findings for what the events mean."
+    "which can be fewer than matched: say so when it matters, with the times `sample` gives. If it has counts, those "
+    "cover the whole time range: take totals, top addresses and trends from them, and use the reader's findings for what the events mean."
 )
 
 
@@ -111,6 +117,7 @@ class LogSource:
     histogram: str
     count_tool: str | None = None  # the server's tool that counts the values of fields
     top: int = 10
+    parts: int = PARTS
 
 
 def load_library(directory: Path) -> Any:
@@ -184,7 +191,7 @@ def load_source(directory: Path, library: Any) -> LogSource:
     _table(SOURCE_FILE, raw, {"server", "tool", "model", "request", "response", "limits", "counts", "logs"})
     request = _table("request", raw.get("request", {}), set(REQUEST_KEYS))
     response = _table("response", raw.get("response", {}), {"events", "total", "histogram"})
-    limits = _table("limits", raw.get("limits", {}), {"events", "searches", "hours", "page", "calls_per_minute"})
+    limits = _table("limits", raw.get("limits", {}), {"events", "searches", "hours", "page", "calls_per_minute", "parts"})
     counting = _table("counts", raw["counts"], {"tool", "top"}) if "counts" in raw else None
     logs: dict[str, Log] = {}
     if not isinstance(raw.get("logs"), dict) or not raw["logs"]:
@@ -223,7 +230,7 @@ def load_source(directory: Path, library: Any) -> LogSource:
         calls_per_minute=_number("limits.", limits, "calls_per_minute", 100, 6000),
         histogram=_text("response.", response, "histogram", "histogram"),
         count_tool=_text("counts.", counting, "tool") if counting is not None else None,
-        top=_number("counts.", counting or {}, "top", 10, 20))  # fmt: skip
+        top=_number("counts.", counting or {}, "top", 10, 20), parts=_number("limits.", limits, "parts", PARTS, 24))  # fmt: skip
 
 
 def check_model(source: LogSource, index: Any) -> None:
@@ -264,6 +271,72 @@ def _whole(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < COUNT_MAX:
         raise ValueError("not a count")
     return value
+
+
+# --- a sample of the whole time range ----------------------------------------------------------------------
+class _Part:
+    """One part of the time range for one query: its events, newest first, fetched a page at a time."""
+
+    def __init__(self, start: int, end: int):
+        self.start, self.end = start, end
+        self.waiting: list[dict] = []
+        self.fetched, self.total = 0, None  # total: unknown until the first answer
+
+    @property
+    def more(self) -> bool:
+        return self.total is None or self.fetched < self.total
+
+
+class _Search:
+    """One query of the reader over the fixed time range, page by page.
+
+    A log server answers newest first, so on a busy log a page is the last few minutes. When more matches than a page
+    holds, each page takes turns through equal parts of the range instead; a part with few matches leaves its places to
+    the others. `fetch(start, end, offset)` returns (events, matches)."""
+
+    def __init__(self, fetch: Any, start: int, end: int, page: int, parts: int):
+        self.fetch, self.start, self.end, self.page = fetch, start, end, page
+        parts = max(1, min(parts, page, end - start))
+        edges = [start + (end - start) * i // parts for i in range(parts + 1)]
+        self.parts = [_Part(a, b) for a, b in reversed(list(zip(edges, edges[1:])))]
+        self.pages: list[list[dict]] = []
+        self.total: int | None = None
+        self.plain: bool | None = None  # everything fits on a page, or the server does not say how much there is
+
+    async def get(self, page: int) -> list[dict]:
+        """The page, or the next one when the reader skips some. The same page again is the same events."""
+        if page <= len(self.pages):
+            return self.pages[page - 1]
+        if self.plain is None:
+            found, self.total = await self.fetch(self.start, self.end, 0)
+            self.plain = self.total is None or self.total <= self.page or len(self.parts) == 1
+            events = found if self.plain else await self._spread()
+        elif self.plain:
+            events, self.total = await self.fetch(self.start, self.end, len(self.pages) * self.page)
+        else:
+            events = await self._spread()
+        self.pages.append(events)
+        return events
+
+    async def _spread(self) -> list[dict]:
+        taken: dict[int, list[dict]] = {i: [] for i in range(len(self.parts))}
+        left, moved = self.page, True
+        try:
+            while left and moved:
+                moved = False
+                for i, part in enumerate(self.parts):
+                    if not part.waiting and part.more:
+                        found, total = await self.fetch(part.start, part.end, part.fetched)
+                        part.waiting, part.fetched = found, part.fetched + len(found)
+                        part.total = total if found and total is not None else part.fetched
+                    if left and part.waiting:
+                        taken[i].append(part.waiting.pop(0))
+                        left, moved = left - 1, True
+        except BaseException:  # a failed page takes nothing: the next try gets these events
+            for i, events in taken.items():
+                self.parts[i].waiting[:0] = events
+            raise
+        return [event for events in taken.values() for event in events]
 
 
 # --- counts over the whole time range ----------------------------------------------------------------------
@@ -375,6 +448,7 @@ class _Reading:
         self.start, self.end, self.library = start, end, library
         self.open: list[dict] = []  # the reader's calls that have no result yet
         self.searches: list[dict] = []
+        self.queries: dict[str, _Search] = {}
         self.failed_searches = 0
         self.limit: LimitHit | None = None
         self.trouble = ""
@@ -403,6 +477,9 @@ class _Reading:
     def _task(self, question: str) -> str:
         text = (f"{question.strip()}\n\nThe log: {self.entry.about}\nTime range: {_iso(self.start)} to {_iso(self.end)}. It is "
                 "fixed: leave the time out of your queries.")  # fmt: skip
+        if self.source.parts > 1:
+            text += (" One page already holds events from every part of that range, so look at different things: give each part "
+                     "of the question a query of its own before you ask for a second page of one.")  # fmt: skip
         return text + (f"\nSearching: {self.entry.help}" if self.entry.help else "")
 
     async def go(self, question: str) -> Any:
@@ -470,18 +547,60 @@ class _Reading:
         if turn.tool_calls >= turn.max_tool_calls:
             raise RuntimeError("the turn's tool calls are used up")
         turn.tool_calls += 1
-        arguments = {**self.entry.arguments, names["query"]: query, names["from"]: self.start, names["to"]: self.end,
-                     names["limit"]: source.page, names["offset"]: (page - 1) * source.page, names["fields"]: list(self.entry.fields)}  # fmt: skip
+
+        async def fetch(start: int, end: int, offset: int) -> tuple[list[dict], int | None]:
+            data = await self.server.call(turn, source.tool, {
+                **self.entry.arguments, names["query"]: query, names["from"]: start, names["to"]: end,
+                names["limit"]: source.page, names["offset"]: offset, names["fields"]: list(self.entry.fields)})  # fmt: skip
+            found, total = data[source.events], data.get(source.total)
+            if not isinstance(found, list) or not all(isinstance(event, dict) for event in found):
+                raise RuntimeError("the answer has another shape")
+            whole = isinstance(total, int) and not isinstance(total, bool) and 0 <= total < COUNT_MAX
+            return found, total if whole else None
+
+        if query not in self.queries:
+            self.queries[query] = _Search(fetch, self.start, self.end, source.page, source.parts)
+        search = self.queries[query]
         self.failed_searches += 1  # until it has worked
-        data = await self.server.call(turn, source.tool, arguments)
-        found = data[source.events]
-        if not isinstance(found, list) or not all(isinstance(event, dict) for event in found):
-            raise RuntimeError("the answer has another shape")
-        total = data.get(source.total)
-        whole = isinstance(total, int) and not isinstance(total, bool) and 0 <= total < COUNT_MAX
+        found = await search.get(page)
         self.failed_searches -= 1
-        self.searches.append({"matched": total if whole else None, "returned": len(found)})
+        self.searches.append({"matched": search.total, "returned": len(found)})
         return found
+
+    def sample(self, result: Any) -> dict:
+        """What part of the time range the opened events cover. The records are raw: only their number and their times,
+        each checked by the library, leave this function."""
+        records = list(result.human.unsafe_for_models()["records"].values())
+        path = next((c.path for c in self.entry.profile.checked if c.format == "time"), None)
+        times = [t for r in records if path and (t := _moment(self.library.checked_value("time", _at(r, path)))) is not None]
+        out: dict[str, Any] = {"events": len(records)}
+        if times:
+            out |= {"oldest": _iso(min(times)), "newest": _iso(max(times))}
+            parts, span = self.source.parts, max(1, self.end - self.start)
+            per = [0] * parts
+            for moment in times:
+                per[min(parts - 1, max(0, (moment - self.start) * parts // span))] += 1
+            out["events_in_each_part_of_the_range"] = per  # oldest part first
+        return out
+
+
+def _at(record: dict, path: str) -> Any:
+    """The value at a dotted path. A key that itself holds the dots is found first, as the library does it."""
+    if path in record:
+        return record[path]
+    value: Any = record
+    for step in path.split("."):
+        value = value.get(step) if isinstance(value, dict) else None
+    return value
+
+
+def _moment(checked: Any) -> int | None:
+    """Unix seconds of a time the library has checked."""
+    try:
+        moment = datetime.fromisoformat(checked)
+        return int((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _iso(moment: int) -> str:
@@ -604,7 +723,7 @@ class AskReader:
         report = {"log": plan["log"].name, "from": _iso(plan["start"]), "to": _iso(plan["end"])}
         if plan["log"].counts:  # first: they stay whole if the text is cut
             report |= {"counts_cover": COUNTS_COVER, "counts": counting.done, "failed_counts": counting.failed()}
-        report |= {"report_covers": REPORT_COVERS, "searches": reading.searches,
+        report |= {"report_covers": REPORT_COVERS, "sample": reading.sample(result), "searches": reading.searches,
                    "failed_searches": reading.failed_searches, "report": safe.to_dict()}  # fmt: skip
         text = json.dumps(report, separators=(",", ":"))
         cap = int(self.deps.limits["TOOL_RESULT_CHARS"])
