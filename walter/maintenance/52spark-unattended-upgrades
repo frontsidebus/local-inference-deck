@@ -1,0 +1,12 @@
+// Installed by walter/deploy.sh. Ubuntu's nightly upgrades keep installing security fixes, except for packages that
+// stop something at once: a new NVIDIA driver leaves the GPUs unusable until a reboot, and docker/containerd restart
+// every container. Those wait for the weekly window (walter/maintenance), which upgrades everything.
+Unattended-Upgrade::Package-Blacklist {
+  "nvidia-";
+  "libnvidia-";
+  "xserver-xorg-video-nvidia";
+  "linux-";
+  "docker";
+  "containerd";
+  "runc";
+};

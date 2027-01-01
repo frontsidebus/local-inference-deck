@@ -1,0 +1,10 @@
+# Tuesday early morning, local time. Wednesday to Friday only do something when the week's run was put off because
+# Walter was in use. Not Persistent: a missed run must not start in the middle of the day.
+[Unit]
+Description=Weekly update window (Tuesday 04:00; retries until Friday)
+
+[Timer]
+OnCalendar=Tue..Fri *-*-* 04:00
+
+[Install]
+WantedBy=timers.target

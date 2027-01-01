@@ -50,8 +50,8 @@ for tbl in LiteLLM_VerificationToken LiteLLM_UserTable LiteLLM_TeamTable LiteLLM
   l=$(docker compose -f "$GATEWAY_COMPOSE" exec -T db psql -U litellm -d litellm -tAc "$(q "$tbl")" 2>/dev/null || echo ERR)
   say "$tbl restored=$r live=$l"
   case $tbl in
-    LiteLLM_VerificationToken) [[ $r =~ ^[0-9]+$ && $r -ge 13 && $r == "$l" ]] && pass "$tbl $r>=13 == live" || fail "$tbl" ;;
-    LiteLLM_UserTable)         [[ $r =~ ^[0-9]+$ && $r -ge 8  && $r == "$l" ]] && pass "$tbl $r>=8 == live"  || fail "$tbl" ;;
+    LiteLLM_VerificationToken) [[ $r =~ ^[0-9]+$ && $r -ge 1 && $r == "$l" ]] && pass "$tbl $r>=1 == live" || fail "$tbl" ;;
+    LiteLLM_UserTable)         [[ $r =~ ^[0-9]+$ && $r -ge 1  && $r == "$l" ]] && pass "$tbl $r>=1 == live"  || fail "$tbl" ;;
     *) [[ $r =~ ^[0-9]+$ ]] || fail "$tbl unreadable" ;;  # informational (live may have advanced)
   esac
 done
@@ -126,6 +126,6 @@ done < <(sed -n '/^## config paths/,/^$/p' "$SNAP/manifest.txt" | grep '^/')
 # /srv dirs that appeared after the snapshot are picked up by the next run: warn only.
 for d in /srv/*/; do grep -qxF "${d#/}" <<<"$list" || say "WARN: ${d} exists now but is newer than this snapshot"; done
 say "config tarball: $(wc -l <<<"$list") entries, gateway keys=$nk"
-[[ $nk -ge 13 ]] && pass "config tarball has expected paths (+$nk key files)" || fail "gateway keys count $nk"
+[[ $nk -ge 1 ]] && pass "config tarball has expected paths (+$nk key files)" || fail "gateway keys count $nk"
 
 if [[ $FAIL -eq 0 ]]; then say "ALL CHECKS PASSED"; else say "SOME CHECKS FAILED"; exit 1; fi

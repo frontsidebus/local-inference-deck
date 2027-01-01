@@ -1,0 +1,15 @@
+[Unit]
+Description=Spark/Walter update window: tests after its reboot, and repair after an interruption
+Documentation=file:/usr/local/lib/spark-maintenance/README.md
+ConditionPathExists=/var/lib/spark-maintenance/state.json
+Wants=network-online.target
+After=docker.service llama-swap.service wg-quick@wg0.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spark-maintenance resume
+TimeoutStartSec=3h
+SyslogIdentifier=spark-maintenance
+
+[Install]
+WantedBy=multi-user.target

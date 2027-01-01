@@ -8,6 +8,10 @@ The host that runs Walter is managed outside this repo, by a separate (private) 
 
 **Interpretability:** inside a host-mode session, `interp-session start` lends that GPU to a second unprivileged container with PyTorch, TransformerLens, SAELens and JupyterLab, for work on small safetensors models (Gemma 2 2B first). Setup and the first run are in [interp/](interp/README.md).
 
+## Updates
+
+A weekly window backs up, updates and tests Walter, then updates this machine: [maintenance/](maintenance/README.md).
+
 ## Requirements
 
 | Requirement | Why |

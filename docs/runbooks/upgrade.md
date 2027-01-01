@@ -1,6 +1,8 @@
 # Upgrade
 
-Nothing in this stack updates itself except Ubuntu security packages (unattended-upgrades). Every container image is pinned by digest and every binary by version and sha256. Upgrades are deliberate, one component at a time, driven by the weekly report.
+Routine security updates install themselves in a weekly window, with a backup before, tests after and an automatic rollback: [hypervisor/maintenance](../../hypervisor/maintenance/README.md). Every container image stays pinned by digest and every binary by version and sha256; the window moves the pins.
+
+**This runbook is for the rest:** LiteLLM, Open WebUI and Pocket-ID if you don't want to wait for the window (normally you merge its pull request), llama.cpp and llama-swap, major versions, and anything urgent. `sudo spark-window run --now` on the hypervisor starts the window at once.
 
 ## 1. Read the report
 
@@ -14,7 +16,7 @@ sudo systemctl start spark-update-check.service    # refresh now
 | Exit / section | Meaning | Action |
 |---|---|---|
 | 20, "advisories affect current version" | A published security advisory covers what is running | Upgrade that component this week. Read the advisory first: some only affect features we do not expose (the edge allowlist blocks most of LiteLLM's admin surface). |
-| 10, "digest drift" | The pinned tag now points to a rebuilt image (e.g. `postgres:17`, `server-cuda`) | Routine. Batch with the next maintenance. |
+| 10, "digest drift" | The pinned tag now points to a rebuilt image (e.g. `postgres:17`, `server-cuda`) | Routine. The weekly window installs it (not for llama.cpp). |
 | 10, "new release" | A newer version exists | Read the release notes; upgrade when useful. |
 | "check manually" | The advisory's version range could not be compared | Read it and decide. |
 | apt / reboot-required | OS updates pending | See section 5. |

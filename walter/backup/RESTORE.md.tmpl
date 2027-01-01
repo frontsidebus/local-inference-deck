@@ -3,8 +3,13 @@
 Backups are made nightly at about 03:30 UTC (plus up to 10 minutes of random delay) by
 `spark-backup.timer` running `/usr/local/sbin/spark-backup.sh`. Snapshots go to
 `${MODELS_DIR}/backups/<YYYY-mm-dd_HHMM>/`. `${MODELS_DIR}` is a separate XFS disk from the root disk.
+<!-- @@if RESTIC_BUCKET@@ -->
+Only the newest snapshot is kept here; older ones are in the offsite copy (section 7).
+<!-- @@else@@ -->
 Retention keeps the newest snapshot of each of the last 14 days plus the newest of each of the
-last 8 Sundays. `${MODELS_DIR}/backups/LAST_OK` names the last successful snapshot. Everything is
+last 8 Sundays.
+<!-- @@endif@@ -->
+`${MODELS_DIR}/backups/LAST_OK` names the last successful snapshot. Everything is
 root-only (dirs 700, files 600) and is **not encrypted** locally. Snapshots contain all secrets: .env
 files, keys and DB dumps.
 

@@ -16,15 +16,22 @@
 #                              harness.db files and /srv/harness/secrets (every file there is recreated by deploy)
 # @@endif@@
 #   manifest.txt, SHA256SUMS
-# Retention: 14 daily + 8 weekly (Sunday) snapshots. Writes LAST_OK only on full success.
+# Retention: the newest snapshot only; the history is offsite (spark-offsite.sh). An older one is removed only after
+# the new one is complete and its checksums verify. Writes LAST_OK only on full success.
 # Contains no secrets; it reads secrets from disk and writes them to root-only files.
 set -euo pipefail
 umask 077
 
 BACKUP_ROOT=${MODELS_DIR}/backups
 GATEWAY_COMPOSE=/srv/gateway/compose.yaml
+# @@if RESTIC_BUCKET@@
+KEEP_DAILY=1
+KEEP_WEEKLY=0
+# @@else@@
+# no offsite copy is configured, so this is the only history
 KEEP_DAILY=14
 KEEP_WEEKLY=8
+# @@endif@@
 # Helper image: built locally FROM alpine pinned by digest, adds sqlite + GNU tar.
 BASE_IMAGE='alpine@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8'
 HELPER_IMAGE='spark-backup-helper:alpine-5291449c'
