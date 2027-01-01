@@ -5,7 +5,7 @@
 The serving stack runs GGUF files through llama.cpp, which gives tokens and logits but no hookable activations. This directory adds a second unprivileged Incus container, `interp`, with PyTorch, TransformerLens, SAELens and JupyterLab, for mechanistic interpretability work on small safetensors models.
 
 - **Card:** GPU1, borrowed from the [inference container](../inference/README.md) inside a host-mode session. The two containers share the card one at a time.
-- **Models:** Gemma 2 2B, the chat model (`google/gemma-2-2b-it`) and the base model (`google/gemma-2-2b`), and one Gemma Scope SAE for the base model's residual stream (layer 12, 16k features).
+- **Models:** Gemma 2 2B, the chat model (`google/gemma-2-2b-it`) and the base model (`google/gemma-2-2b`), and one Gemma Scope SAE for the base model's residual stream (layer 12, 16k features). Also fetched, for work on both cards together: Gemma 3 12B (`google/gemma-3-12b-it`, 24.4 GB at bfloat16, which does not fit one card) and one Gemma Scope 2 SAE trained on it (layer 24 of 48, 65k features). Nothing in this directory runs the 12B model yet.
 - **Reach:** JupyterLab on the host's loopback only, `http://127.0.0.1:18888`, with a token. Nothing in Walter, the gateway or the edge changes.
 
 ## How it works
@@ -29,14 +29,14 @@ JupyterLab runs code as the `interp` user (uid 10020) inside the container. Unli
 
 ## One-time setup
 
-It needs [hypervisor/inference](../inference/README.md) set up first (its `headless`, `helper` and `incus` steps), and about 35 GB under `INTERP_DIR` (default `/data/interp`, the only new site key).
+It needs [hypervisor/inference](../inference/README.md) set up first (its `headless`, `helper` and `incus` steps), and about 65 GB under `INTERP_DIR` (default `/data/interp`, the only new site key).
 
 ```bash
 cd hypervisor/interp
 sudo ../inference/inference-setup.sh --apply helper    # the inference-gpu that stops every container with the card
 sudo ./interp-setup.sh                                 # plan only
 sudo ./interp-setup.sh --apply dirs
-./fetch-weights.sh --list                              # 16 GB
+./fetch-weights.sh --list                              # 42 GB
 ./fetch-weights.sh                                     # see Weights first
 sudo ./interp-setup.sh --apply container               # downloads about 5 GB of packages, then builds the environment
 ln -s "$PWD/interp-session" ~/bin/interp-session
@@ -51,6 +51,8 @@ The two Gemma repos are gated. Accept the licence on each model page with your H
 Every file is pinned by repo commit, size and sha256. The Gemma hashes were recorded on 2026-12-08 from the files of the first fetch (`./fetch-weights.sh --pins`), each downloaded from its pinned commit; they were not compared with the "LFS" details on the model pages, which is worth doing once for the `.safetensors` files.
 
 The Hub hides the hashes of a gated repo from accounts without access. To add a gated model before you have them, give its files a sha256 of `-`: the script fetches them from the pinned commit, checks the size only, and ends with exit 3. Then `./fetch-weights.sh --pins` prints the list with the sha256 of each file on disk; paste it over `WEIGHTS` and commit. The tests accept no `-`.
+
+`./fetch-weights.sh --check-hub` is a second source for the pins. It asks the Hub what each pinned commit holds and compares every file on disk with the answer: the sha256 of each large (LFS) file, and the git blob id of each small one. Run it with the token after a fetch, and before you commit pins recorded from a download. Without access the Hub masks a gated repo's hashes, and the check fails for that repo.
 
 ## A session
 
