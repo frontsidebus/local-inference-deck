@@ -567,7 +567,7 @@ While research mode is on, a named key's requests for `coder`, `coder-fast` or `
 - **What is rerouted.** Only the three aliases by exact name. `local/<id>`, lab models, `claude-*` and `host/qwen4` are untouched. Fields only llama-server understands (`chat_template_kwargs`, `top_k` and the like) are removed from a rerouted request.
 - **How to see it.** The response carries `x-spark-research-fallback: frontier/gpt-6.3-astra`, and the gateway logs one line per rerouted or refused request with the key alias and model names, never content.
 
-The harness is not on the list: it holds work while `coder` is away. Tested with the unit tests only (`walter/gateway/tests`); **not yet run against the provider**. The first live check: in research mode, one request with the digest key comes back with the header above, and the key's spend in LiteLLM is above zero afterwards.
+The harness is not on the list: it holds work while `coder` is away. Run against the provider on 2027-01-01, in research mode: a `coder` request with the `digest` key and one with the `deckhead` key each came back 200 with the header above, and each key's spend in LiteLLM was above zero afterwards. The same request with a key not on the list failed with a 500 and was not sent out. After `ai-mode` the flag was stale, and the `digest` key got the local model with no header. Not tried live: the refusal at the budget (unit tests only, `walter/gateway/tests`).
 
 ## Secrets
 

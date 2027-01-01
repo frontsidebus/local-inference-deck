@@ -77,11 +77,13 @@ The `research` step finds GPU0 itself (the host's other NVIDIA card), writes `/e
 
 `ai-mode` leaves research mode as it leaves host mode. It stops both units, refuses to start Walter while either card is not on `vfio-pci`, and restores Walter's four hostdevs and RAM from the baseline.
 
-Tested with the fake host only (`hypervisor/gaming/tests`, `hypervisor/inference/tests`); `research-mode check` ran on the real host and failed only on the unit not being installed yet. **Not run on the hardware.** The same moves, done by hand with `../interp/two-gpu-check`, worked on 2027-01-01. What a first run must show:
+Run on the hardware on 2027-01-01, first try, each step as written:
 
-1. `research-mode` ends with both cards on `nvidia`; Walter is up with no GPU and its containers other than the models are running.
-2. `interp-session start`, then `interp-session smoke12b` (Gemma 3 12B split over both cards, with the Gemma Scope 2 SAE) ends with `SMOKE OK`.
-3. `ai-mode` returns both cards; `coder` and `coder-fast` answer.
+1. `research-mode` ended with both cards on `nvidia`. Walter came up with 16 GiB and no GPU; every container was healthy except `monitoring-dcgm-exporter-1`, which exits with no card to read (it comes back with `ai-mode`).
+2. `interp-session start`, then `interp-session smoke12b` ended with `SMOKE OK`: Gemma 3 12B loaded in 21 s, 25 blocks on one card and 23 on the other, hooks read and write on both sides of the split, Gemma Scope 2 SAE explained variance 0.95, peak 15.1 and 9.6 GiB. The same numbers as the run by hand with `../interp/two-gpu-check`.
+3. `ai-mode` stopped both units, found both cards on `vfio-pci`, and restored Walter with four hostdevs and 80 GiB; `coder` and `coder-fast` answered.
+
+The fake-host tests are in `hypervisor/gaming/tests` and `hypervisor/inference/tests`.
 
 ## A session
 
