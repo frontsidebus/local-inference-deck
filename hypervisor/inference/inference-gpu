@@ -15,6 +15,10 @@
 # Refuses to start a container that listens outside loopback while its nft guard is not loaded.
 # While the card is on nvidia, the driver's persistence mode is on: with no process on the card, every
 # nvidia-smi poll (the gaming exporter runs one every 5 s) otherwise initialises and shuts down the whole card.
+#
+# Research mode (gpu-mode research) runs a second instance for GPU0 through research-gpu.service, with
+# INFERENCE_GPU_CONF=/etc/research-gpu.conf. That config has an empty CONTAINER: the instance moves its card
+# and starts no container (interp-session gives the card to the interp container).
 
 set -euo pipefail
 
@@ -30,7 +34,7 @@ say() { printf 'inference-gpu: %s\n' "$*"; }
 conf() { sed -n "s/^$1=//p" "$CONF" | tail -1; }
 GPU=$(conf GPU) CT=$(conf CONTAINER)
 [[ $GPU =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.0$ ]] || die "GPU in $CONF must be the card's .0 function (got '$GPU')"
-[[ $CT =~ ^[a-z][a-z0-9-]*$ ]] || die "CONTAINER in $CONF malformed (got '$CT')"
+[[ -z $CT || $CT =~ ^[a-z][a-z0-9-]*$ ]] || die "CONTAINER in $CONF malformed (got '$CT')"
 DEV=$SYS/bus/pci/devices/$GPU
 [[ -d $DEV ]] || die "no PCI device $GPU"
 
@@ -51,7 +55,7 @@ for h in ET.parse(sys.stdin).getroot().iter("hostdev"):
     done < <(virsh -q -c qemu:///system list --name)
 }
 
-ct_state() { incus list -f csv -c s "^$CT\$" 2>/dev/null | head -1; }
+ct_state() { [[ -n $CT ]] || return 0; incus list -f csv -c s "^$CT\$" 2>/dev/null | head -1; }
 
 # Stop every other running container that has $GPU as a gpu device. The interp container (hypervisor/interp)
 # takes the card from $CT for a session; ai-mode must not find it still holding the card.
@@ -85,7 +89,7 @@ bind_to() {
 }
 
 cmd_status() {
-    say "$GPU driver: $(driver); container $CT: $(ct_state || true)"
+    say "$GPU driver: $(driver); container ${CT:-(none)}: $(ct_state || true)"
 }
 
 cmd_start() {
@@ -109,6 +113,7 @@ cmd_start() {
     nvidia-smi --query-gpu=pci.bus_id,name --format=csv,noheader >/dev/null || die "nvidia-smi fails on the host"
     nvidia-modprobe -u -c=0 || die "could not create the nvidia-uvm device nodes"
     keep_card_initialised
+    [[ -n $CT ]] || { say "no container in $CONF: $GPU is on nvidia for whoever is given it"; return 0; }
     # A proxy device that listens outside loopback (inference-setup.sh, step gateway) is only safe behind its
     # nft guard. Without the table, anything that can reach the bridge address could reach the API.
     local wide
@@ -132,12 +137,12 @@ cmd_stop() {
     stop_card_sharers
     d=$(driver)
     if [[ $d == nvidia ]]; then
-        apps=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | tr '\n' ';' || true)
+        apps=$(nvidia-smi --id="$GPU" --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | tr '\n' ';' || true)
         [[ -z $apps ]] || die "processes still use the card ($apps); stop them, then run: sudo $0 stop"
         nvidia-smi --id="$GPU" --persistence-mode=0 >/dev/null 2>&1 || true   # let the driver release the card
         say "$GPU: nvidia -> vfio-pci"
         timeout "$UNBIND_TIMEOUT" sh -c 'printf "%s\n" "$1" >"$2"' sh "$GPU" "$SYS/bus/pci/drivers/nvidia/unbind" \
-            || die "unbinding $GPU from nvidia did not finish in ${UNBIND_TIMEOUT}s. Do not start Walter with GPU1; reboot the host (vfio-pci claims both cards at boot)."
+            || die "unbinding $GPU from nvidia did not finish in ${UNBIND_TIMEOUT}s. Do not start Walter with this card; reboot the host (vfio-pci claims both cards at boot)."
     elif [[ $d != vfio-pci && $d != none ]]; then
         die "$GPU is on '$d'; not touching it"
     fi

@@ -38,6 +38,8 @@ rules:
   - {"key": "HOST_INFERENCE", "action": "check", "class": "check"}
   - {"key": "FRONTIER_GATEWAY", "action": "check", "class": "check"}
   - {"key": "FRONTIER_MONTHLY_USD", "action": "check", "class": "check"}
+  - {"key": "RESEARCH_FALLBACK_KEYS", "action": "check", "class": "check"}
+  - {"key": "RESEARCH_FALLBACK_USD", "action": "check", "class": "check"}
   - {"key": "LAB_WEBUI", "action": "check", "class": "check"}
   - {"key": "LAB_SANDBOX", "action": "check", "class": "check"}
   - {"key": "TELEMETRY_GROUP", "action": "skip", "class": "generic"}
@@ -86,6 +88,7 @@ rules:
   - {"key": "WALTER_GPU_BUS_IDS", "action": "check", "class": "check"}
   - {"key": "WALTER_MEM_GIB", "action": "check", "class": "check"}
   - {"key": "WALTER_SPLIT_MEM_GIB", "action": "check", "class": "check"}
+  - {"key": "WALTER_RESEARCH_MEM_GIB", "action": "check", "class": "check"}
   - {"key": "GAMING_HOST_CPUS", "action": "check", "class": "check"}
   - {"key": "GAMING_GUEST_CPUS", "action": "check", "class": "check"}
   - {"key": "GAMING_SUBNET", "action": "check", "class": "check"}

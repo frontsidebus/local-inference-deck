@@ -587,6 +587,117 @@ def note_frontier_cost(kwargs, response_obj):
     return True
 
 
+# --- research fallback -----------------------------------------------------------
+# Research mode (hypervisor: gpu-mode research) takes both GPUs away from this VM: every local model is off.
+# A key the operator opted in (provision-keys.py: RESEARCH_FALLBACK_KEYS) then has its requests for a local
+# alias answered by ONE paid stand-in model, up to the key's own budget. Every other key sends nothing outside:
+# its request goes to the local model and fails there. This is the only place where a request for a local model
+# can leave the machine, so every doubt ends in "no": an unreadable flag is "research mode is off", and an
+# unreadable budget or spend refuses the request.
+#
+# The flag: gpu-mode writes this VM's boot id to RESEARCH_FLAG once it has restarted it without a GPU. Leaving
+# research mode always restarts the VM, and a flag from an earlier boot does not match, so a flag can never
+# outlive the mode. The directory is mounted read-only into this container.
+RESEARCH_FLAG = os.environ.get("SPARK_RESEARCH_FLAG", "/app/research/on")
+BOOT_ID = os.environ.get("SPARK_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id")
+# The stand-in: a frontier/ route of litellm.yaml (the tests check it exists there and in provision-keys.py).
+RESEARCH_MODEL = "frontier/gpt-6.3-astra"
+# The local aliases that are rerouted, by exact name. Not local/<id> (an eval asks for those bytes), not a lab
+# model (lab_guard comes first), not claude-* (Claude Code's background tasks).
+RESEARCH_LOCAL = ("coder", "coder-fast", "vision")
+# Key metadata field with the key's research budget in USD; a key without it is never rerouted.
+RESEARCH_BUDGET_META = "research_budget_usd"
+RESEARCH_TAG = "spark_research_fallback"
+# Response header on a rerouted request: its value is the stand-in model that answered.
+RESEARCH_HEADER = "x-spark-research-fallback"
+# Request fields only llama-server understands; a provider answers 400 to some of them.
+RESEARCH_DROP_FIELDS = ("chat_template_kwargs", "top_k", "min_p", "typical_p", "repeat_penalty", "repetition_penalty",
+                        "mirostat", "mirostat_tau", "mirostat_eta", "cache_prompt", "samplers", "grammar",
+                        "id_slot", "n_probs", "reasoning_format")
+_research_calls = {}
+
+
+def _read_id(path):
+    with open(path) as f:
+        return f.read(128).strip()
+
+
+def research_mode_on():
+    """True only when the flag holds this boot's id. Any error is False."""
+    try:
+        flag = _read_id(RESEARCH_FLAG)
+        return len(flag) >= 16 and flag == _read_id(BOOT_ID)
+    except Exception:
+        return False
+
+
+def research_fallback(user_api_key_dict, data, call_type):
+    """Reroute an opted-in key's request for a local alias to RESEARCH_MODEL while research mode is on.
+    Returns True when it did. Raises 503 when the key is opted in but may not spend (budget used up or
+    unreadable, cost tracking blind): the local model it asked for is off, so a clear refusal is the answer.
+    Logs model names, the key alias and the reason, never request content."""
+    if not isinstance(data, dict):
+        return False
+    requested = data.get("model")
+    if not isinstance(requested, str) or requested.strip().lower() not in RESEARCH_LOCAL:
+        return False
+    meta = getattr(user_api_key_dict, "metadata", None)
+    if not isinstance(meta, dict) or RESEARCH_BUDGET_META not in meta:
+        return False                        # not opted in: nothing leaves
+    if not research_mode_on():
+        return False
+    alias = getattr(user_api_key_dict, "key_alias", None)
+    budget = _usd(meta[RESEARCH_BUDGET_META])
+    spend = _usd(getattr(user_api_key_dict, "spend", None))
+    if frontier_state.cost_blind:
+        reason = "cost tracking is blind"
+    elif budget is None or spend is None:
+        reason = "the key's research budget or spend is unreadable"
+    elif spend >= budget:
+        reason = "the key's research budget is used up (%s of %s USD)" % (_fmt_usd(spend), _fmt_usd(budget))
+    else:
+        reason = None
+    if reason:
+        log.warning("spark_hooks: research fallback REFUSED: %r, key %r, %s (%s)", requested, alias, reason, call_type)
+        raise _HTTPException(status_code=503, detail="Research mode: the local models are off, and this key gets "
+                             "no external stand-in: %s." % reason)
+    data["model"] = RESEARCH_MODEL
+    for field in RESEARCH_DROP_FIELDS:
+        data.pop(field, None)
+    extra = data.get("extra_body")
+    if isinstance(extra, dict):
+        for field in RESEARCH_DROP_FIELDS:
+            extra.pop(field, None)
+    try:
+        md = data.setdefault("metadata", {}) if call_type in _LITELLM_METADATA_IN_METADATA else data.get("litellm_metadata")
+        if isinstance(md, dict):
+            md[RESEARCH_TAG] = requested
+        call_id = data.get("litellm_call_id")
+        if isinstance(call_id, str) and call_id:
+            while len(_research_calls) >= _FALLBACK_CALLS_MAX:
+                _research_calls.pop(next(iter(_research_calls)))
+            _research_calls[call_id] = requested
+    except Exception:
+        pass
+    log.warning("spark_hooks: research fallback: %r -> %s, key %r (%s)", requested, RESEARCH_MODEL, alias, call_type)
+    return True
+
+
+def research_fallback_headers(data):
+    """{RESEARCH_HEADER: RESEARCH_MODEL} when this request was rerouted, else None."""
+    if not isinstance(data, dict):
+        return None
+    hit = False
+    for field in ("metadata", "litellm_metadata"):
+        md = data.get(field)
+        if isinstance(md, dict) and isinstance(md.get(RESEARCH_TAG), str):
+            hit = True
+    call_id = data.get("litellm_call_id")
+    if isinstance(call_id, str) and _research_calls.pop(call_id, None) is not None:
+        hit = True
+    return {RESEARCH_HEADER: RESEARCH_MODEL} if hit else None
+
+
 # --- lab guard -----------------------------------------------------------------
 try:
     from fastapi import HTTPException as _HTTPException
@@ -815,6 +926,8 @@ class SparkHooks(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         strip_client_routing(data, call_type)           # first: the guard below reads data["model"] only
         lab_guard(user_api_key_dict, data, call_type)   # outside the try blocks: never skipped
+        if research_fallback(user_api_key_dict, data, call_type):
+            return data                                  # a provider's model now: nothing below applies
         if isinstance(data, dict) and is_frontier_model(data.get("model")) and not is_lab_model(data.get("model")):
             reason = frontier_breaker(user_api_key_dict)
             if reason is None:
@@ -871,7 +984,7 @@ class SparkHooks(CustomLogger):
                                                     request_headers=None, litellm_call_info=None):
         """Mark a breaker fallback on the response (success or failure). Never raises."""
         try:
-            return frontier_fallback_headers(data)
+            return research_fallback_headers(data) or frontier_fallback_headers(data)
         except Exception as e:
             log.warning("spark_hooks: fallback header skipped: %r", e)
             return None

@@ -96,6 +96,40 @@ def test_stop_refuses_while_a_process_uses_the_card(host):
     assert host.sys.joinpath("bus/pci/drivers/nvidia/unbind").read_text() == ""     # never unbound
 
 
+def test_stop_asks_about_processes_on_its_own_card_only(host):
+    # In research mode two instances run, one per card: a process on the other card must not block this one.
+    host.set_driver("nvidia")
+    log = host.bindir.parent / "smi.log"
+    fake_cmd(host.bindir, "nvidia-smi", f'echo "$*" >>"{log}"')
+    host("stop")
+    asked = [ln for ln in log.read_text().splitlines() if "compute-apps" in ln]
+    assert asked and all(f"--id={GPU}" in ln for ln in asked)
+
+
+def test_an_empty_container_moves_the_card_and_starts_nothing(host):
+    # research-gpu.service: GPU0's config names no container
+    host.conf.write_text(f"GPU={GPU}\nCONTAINER=\n")
+    log = host.bindir.parent / "incus.log"
+    fake_cmd(host.bindir, "incus", f'echo "$*" >>"{log}"')
+    host.set_driver("nvidia")
+    r = host("start")
+    assert r.returncode == 0 and "no container" in r.stdout, r.stderr
+    assert not log.exists() or not [ln for ln in log.read_text().splitlines() if ln.split()[0] in ("start", "stop")]
+    r = host("status")
+    assert r.returncode == 0 and "container (none)" in r.stdout
+
+
+def test_research_unit_runs_the_same_helper_with_its_own_config_and_returns_the_card_after_a_failed_start():
+    unit = (HERE / "research-gpu.service").read_text()
+    assert "Environment=INFERENCE_GPU_CONF=/etc/research-gpu.conf" in unit
+    for line in ("ExecStart=/usr/local/sbin/inference-gpu start", "ExecStop=/usr/local/sbin/inference-gpu stop",
+                 "ExecStopPost=/usr/local/sbin/inference-gpu stop"):
+        assert line in unit
+    assert "[Install]" not in unit                       # never enabled: both cards boot on vfio-pci
+    assert 'RES_CONF=/etc/research-gpu.conf' in SETUP and 'action.lookup("unit") == "$RES_UNIT"' in SETUP
+    assert "ALL_STEPS=(\"${DEFAULT_STEPS[@]}\" gateway research)" in SETUP   # optional: only when named
+
+
 def test_stop_on_vfio_clears_the_override(host):
     host.dev.joinpath("driver_override").write_text("nvidia\n")
     r = host("stop")
@@ -236,6 +270,7 @@ def test_gpu_mode_has_host_mode():
     assert os.readlink(gaming / "host-mode") == "gpu-mode"
     r = subprocess.run(["bash", str(gaming / "gpu-mode"), "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "host-mode" in r.stdout and "ai-mode" in r.stdout
+    assert os.readlink(gaming / "research-mode") == "gpu-mode" and "research-mode" in r.stdout
 
 
 # --- the gateway step: a listener outside loopback only behind its nft guard ---------------------------------

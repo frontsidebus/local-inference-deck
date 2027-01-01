@@ -26,7 +26,7 @@ CHANGES = ("virsh", ("shutdown", "start", "destroy", "detach-device", "attach-de
 
 
 class Host:
-    def __init__(self, tmp, unit):
+    def __init__(self, tmp, unit, runit=None):
         self.home, self.sys, self.bindir = tmp / "home", tmp / "sys", tmp / "bin"
         self.state_json, self.log, self.phases = tmp / "state.json", tmp / "calls.log", tmp / "phases.log"
         self.state_file = self.home / ".local/state/gpu-mode"
@@ -34,7 +34,7 @@ class Host:
             d.mkdir(parents=True)
         for drv in ("vfio-pci", "nvidia"):
             (self.sys / "bus/pci/drivers" / drv).mkdir(parents=True)
-        for bdf in fake.GPU1:
+        for bdf in fake.GPU0 + fake.GPU1:
             (self.sys / "bus/pci/devices" / bdf).mkdir(parents=True)
             (self.sys / "bus/pci/devices" / bdf / "driver").symlink_to(self.sys / "bus/pci/drivers/vfio-pci")
         (self.sys / "devices/system/cpu/online").write_text("0-31\n")
@@ -49,12 +49,14 @@ class Host:
         (self.home / "vm-backups/walter-baseline.xml").write_text(fake.walter_xml(ALL, 80))
         (self.home / "vm-backups/hostdev-gpu1.xml").write_text(fake.hostdev_xml(fake.GPU1[0]))
         (self.home / "vm-backups/hostdev-gpu1a.xml").write_text(fake.hostdev_xml(fake.GPU1[1]))
+        (self.home / "vm-backups/hostdev-gpu0.xml").write_text(fake.hostdev_xml(fake.GPU0[0]))
+        (self.home / "vm-backups/hostdev-gpu0a.xml").write_text(fake.hostdev_xml(fake.GPU0[1]))
         for name in ("virsh", "systemctl", "ssh", "journalctl", "pgrep", "sleep", "date"):
             self._cmd(name, f'exec {sys.executable} {fake.__file__} {name} "$@"')
         # write_state replaces the state file with mv: record every phase it writes, then really move it
         self._cmd("mv", 'case "$2" in */gpu-mode) echo "$(sed -n s/^mode=//p "$1") $(sed -n s/^phase=//p "$1")" '
                         f'>>"$FAKE_PHASES" ;; esac\nexec {shutil.which("mv")} "$@"')
-        self.set(**fake.initial(unit))
+        self.set(**fake.initial(unit, runit))
 
     def _cmd(self, name, body):
         p = self.bindir / name
@@ -82,10 +84,10 @@ class Host:
         st["dom"]["linux-gaming"]["state"] = state
         self.set(dom=st["dom"])
 
-    def driver(self, name="?"):
+    def driver(self, name="?", card=fake.GPU1):
         if name != "?":
-            fake.set_driver(self.sys, name)
-        link = self.sys / "bus/pci/devices" / fake.GPU1[0] / "driver"
+            fake.set_driver(self.sys, name, card)
+        link = self.sys / "bus/pci/devices" / card[0] / "driver"
         return os.path.basename(os.readlink(link)) if link.is_symlink() else None
 
     def write_state(self, mode, phase, judge=JUDGE_LINE):
@@ -125,6 +127,7 @@ class Host:
         assert (w["state"], sorted(w["live"]), sorted(w["cfg"]), w["mem"], w["maxmem"]) == ("running", ALL, ALL, 80, 80)
         assert st["dom"]["linux-gaming"]["state"] == "shut off" and st["net"] == "no"
         assert self.driver() == "vfio-pci" and st["unit"] in (None, "inactive", "failed")
+        assert self.driver(card=fake.GPU0) == "vfio-pci" and st["runit"] in (None, "inactive", "failed")
         assert not self.state_file.exists()
 
 
@@ -525,3 +528,119 @@ def test_status_changes_nothing(host):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "state file: none (AI mode)" in r.stdout and "GPU1 driver: vfio-pci vfio-pci" in r.stdout
     assert host.changes() == [] and not host.state_file.exists()
+
+
+# --- research mode: both cards to the host, Walter with no GPU --------------------------------
+@pytest.fixture
+def lab(tmp_path):
+    """A host in AI mode with both card units installed (inference-setup.sh --apply helper research)."""
+    return Host(tmp_path, "inactive", "inactive")
+
+
+def at_research_phase(h, phase):
+    h.write_state("research", phase)
+    if phase == "walter-shutdown":
+        h.walter("shut off", ALL, 80)
+    elif phase == "walter-reconfig":
+        h.walter("shut off", [], 16)
+    elif phase != "judge-paused":
+        h.walter("running", [], 16)
+    if phase == "done":
+        h.set(unit="active", runit="active")
+        h.driver("nvidia")
+        h.driver("nvidia", fake.GPU0)
+
+
+def test_research_mode_check_runs_its_own_list_and_changes_nothing(lab):
+    r = lab.run("research-mode", "check")
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = oks(r)
+    assert any(g.startswith("research-gpu.service is installed and not active") for g in got)
+    assert any(g.startswith("GPU0 (0000:02:00.0 0000:02:00.1) is passed to Walter") for g in got)
+    assert lab.changes() == [] and not lab.state_file.exists()
+
+
+def test_research_mode_refuses_without_its_unit(pilot):
+    r = pilot.run("research-mode", "--yes")
+    assert r.returncode == 1 and "pre-checks failed; nothing changed" in r.stderr
+    assert any(f.startswith("research-gpu.service is installed and not active") for f in fails(r))
+    assert pilot.changes() == [] and not pilot.state_file.exists()
+
+
+def test_research_mode_steps_and_phases(lab):
+    r = lab.run("research-mode", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert lab.phase_log() == ["research " + p for p in
+                               ("judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "research-start", "done")]
+    ch = [c.replace(str(lab.home), "HOME") for c in lab.changes()]
+    detached = [c.split("/")[-1] for c in ch if "detach-device" in c]
+    assert detached == ["hostdev-gpu1a.xml", "hostdev-gpu1.xml", "hostdev-gpu0a.xml", "hostdev-gpu0.xml"]
+    assert "virsh setmem walter 16G" in ch and "virsh setmaxmem walter 16G" in ch
+    # the cards move only after Walter is running without them
+    assert ch.index("virsh start walter") < ch.index("systemctl start inference-gpu.service") < ch.index("systemctl start research-gpu.service")
+    st, w = lab.st, lab.st["dom"]["walter"]
+    assert (w["state"], w["live"], w["cfg"], w["mem"]) == ("running", [], [], 16)
+    assert st["unit"] == "active" and st["runit"] == "active"
+    assert lab.driver() == "nvidia" and lab.driver(card=fake.GPU0) == "nvidia"
+    assert "mode=research\nphase=done\n" in lab.state_file.read_text()
+    assert st["judge"] == []
+    # no local model is asked for: Walter has no card to load one on
+    assert not [c for c in lab.calls("ssh") if "ask coder" in c]
+    # the gateway is told, with Walter's boot id, after he is up without a GPU
+    flag = [c for c in lab.calls("ssh") if "/srv/gateway/research/on" in c]
+    assert len(flag) == 1 and "/proc/sys/kernel/random/boot_id" in flag[0]
+    assert "keys in RESEARCH_FALLBACK_KEYS get their external stand-in" in r.stdout
+
+
+@pytest.mark.parametrize("phase", ["judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "research-start", "done"])
+def test_ai_mode_restores_from_every_research_mode_phase(lab, phase):
+    at_research_phase(lab, phase)
+    r = lab.run("ai-mode", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lab.assert_ai_mode()
+    assert lab.st["judge"] == fake.JUDGE and lab.st["unit"] == "inactive" and lab.st["runit"] == "inactive"
+    for unit in ("inference-gpu.service", "research-gpu.service"):
+        assert (f"systemctl stop {unit}" in lab.changes()) == (phase == "done")
+
+
+def test_research_mode_then_ai_mode_then_the_other_modes(lab):
+    for name in ("research-mode", "ai-mode", "host-mode", "ai-mode", "game-mode", "ai-mode"):
+        r = lab.run(name, "--yes")
+        assert r.returncode == 0, name + r.stdout + r.stderr
+    lab.assert_ai_mode()
+
+
+@pytest.mark.parametrize("other", ["game-mode", "host-mode"])
+def test_other_modes_are_refused_in_research_mode(lab, other):
+    assert lab.run("research-mode", "--yes").returncode == 0
+    n = len(lab.changes())
+    r = lab.run(other, "--yes")
+    assert r.returncode == 1 and "pre-checks failed; nothing changed" in r.stderr
+    assert "no gpu-mode state (found mode=research phase=done: run ai-mode first)" in fails(r)
+    assert lab.changes()[n:] == []
+
+
+def test_research_mode_is_not_done_when_gpu0_never_reached_nvidia(lab):
+    lab.set(rstart="no-bind")
+    r = lab.run("research-mode", "--yes")
+    assert r.returncode == 1 and "GPU0 is on 'vfio-pci', not nvidia. Run ai-mode." in r.stderr
+    assert "mode=research\nphase=research-start\n" in lab.state_file.read_text()
+    assert lab.run("ai-mode", "--yes").returncode == 0
+    lab.assert_ai_mode()
+
+
+def test_ai_mode_never_starts_walter_while_gpu0_is_off_vfio(lab):
+    assert lab.run("research-mode", "--yes").returncode == 0
+    lab.set(rstop="refused")                                                     # a process still uses GPU0
+    n = len(lab.changes())
+    r = lab.run("ai-mode", "--yes")
+    assert r.returncode == 1
+    assert "GPU0 is on 'nvidia', not vfio-pci" in r.stderr and "Don't start Walter" in r.stderr
+    assert "INFERENCE_GPU_CONF=/etc/research-gpu.conf /usr/local/sbin/inference-gpu stop" in r.stderr
+    assert not [c for c in lab.changes()[n:] if c.startswith("virsh")]           # Walter was never touched
+    assert lab.st["dom"]["walter"]["live"] == []
+    # what the helper's stop does, then ai-mode again
+    lab.driver("vfio-pci", fake.GPU0)
+    r = lab.run("ai-mode", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lab.assert_ai_mode()

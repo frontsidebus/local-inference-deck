@@ -8,7 +8,11 @@
 #   interp-session url      print JupyterLab's address with its token (a secret: it lets a browser run code)
 #   interp-session shell    a shell in the container as the interp user, in /work
 #   interp-session smoke    run /opt/interp/smoke.py: load Gemma 2 2B on the GPU, cache activations, apply the SAE
+#   interp-session smoke12b research mode: this checkout's smoke.py on Gemma 3 12B, split over both cards
 #   interp-session run CMD  run a command in the container as the interp user, in /work, with the offline environment
+#
+# In research mode (gpu-mode research) both cards are on the host's driver, and start gives interp both:
+# a model too large for one card is split over them (smoke.py --n-devices 2).
 #
 # The two containers share one 24 GB card, one at a time: while interp runs, llama-swap in the inference
 # container (and the gateway route host/qwen4) is off. ai-mode stops whichever is running and takes the card back.
@@ -18,6 +22,9 @@ set -euo pipefail
 CT=interp INF_CT=inference
 INF_UNIT=inference-gpu.service
 HELPER=/usr/local/sbin/inference-gpu
+RES_UNIT=research-gpu.service  # research mode's unit for GPU0 (inference-setup.sh, step research)
+RES_CONF=/etc/research-gpu.conf
+DEV0=gpu0                      # the incus device for GPU0: on the container only for a research-mode session
 LAB_URL=http://127.0.0.1:18888
 RUN_UID=10020                  # the interp user in the container (interp-setup.sh)
 ENVV=(HOME=/var/lib/interp PATH=/opt/interp/venv/bin:/usr/local/bin:/usr/bin:/bin
@@ -35,7 +42,22 @@ as_interp() {
 }
 need_running() { [[ $(state "$CT") == RUNNING ]] || die "$CT is not running (interp-session start)"; }
 
+# In research mode add GPU0 to the stopped container; outside it, remove a device a research session left.
+second_card() {
+    local gpu0 has=0
+    grep -q "^$DEV0:" <<<"$(sudo incus config device show "$CT" 2>/dev/null)" && has=1
+    if [[ $(systemctl is-active "$RES_UNIT" 2>/dev/null || true) == active ]]; then
+        gpu0=$(sed -n 's/^GPU=//p' "$RES_CONF" 2>/dev/null | tail -1)
+        [[ $gpu0 =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.0$ ]] || die "$RES_UNIT is active but $RES_CONF names no card"
+        ((has)) || sudo incus config device add "$CT" "$DEV0" gpu gputype=physical "pci=$gpu0" >/dev/null
+        CARDS="both cards (research mode)"
+    elif ((has)); then
+        sudo incus config device remove "$CT" "$DEV0" >/dev/null
+    fi
+}
+
 cmd_start() {
+    local CARDS=GPU1
     [[ $(systemctl is-active "$INF_UNIT" 2>/dev/null || true) == active ]] \
         || die "not in host mode ($INF_UNIT is not active). Run host-mode first: it puts GPU1 on the host's NVIDIA driver."
     [[ -n $(state "$CT") ]] || die "no container $CT (sudo ./interp-setup.sh --apply)"
@@ -45,8 +67,9 @@ cmd_start() {
             say "stopping $INF_CT (llama-swap and host/qwen4 are off until interp-session stop)"
             sudo incus stop "$INF_CT" --timeout 90
         fi
+        second_card
         sudo incus start "$CT"
-        say "$CT started with GPU1"
+        say "$CT started with $CARDS"
     fi
     say "JupyterLab: $LAB_URL (address with token: interp-session url). First run: interp-session smoke"
 }
@@ -82,11 +105,24 @@ cmd_shell() { need_running; as_interp bash -l; }
 
 cmd_smoke() { need_running; shift || true; as_interp python /opt/interp/smoke.py "$@"; }
 
+# Gemma 3 12B does not fit one card. The script is pushed from this checkout, so it does not depend on the
+# copy the container was built with.
+cmd_smoke12b() {
+    need_running
+    [[ $(systemctl is-active "$RES_UNIT" 2>/dev/null || true) == active ]] \
+        || die "not in research mode ($RES_UNIT is not active): the 12B model needs both cards. Run research-mode, then interp-session start."
+    local here
+    here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+    sudo incus file push --uid "$RUN_UID" --gid "$RUN_UID" --mode 0644 "$here/smoke.py" "$CT/work/smoke-12b.py" >/dev/null
+    as_interp python /work/smoke-12b.py --model google/gemma-3-12b-it --n-devices 2 --layer 24 \
+        --sae-repo google/gemma-scope-2-12b-it --sae-file resid_post/layer_24_width_65k_l0_medium/params.safetensors
+}
+
 cmd_run() { need_running; shift || true; (($#)) || die "run needs a command"; as_interp "$@"; }
 
 case ${1:-} in
-    start|stop|status|url|shell) "cmd_$1" ;;
+    start|stop|status|url|shell|smoke12b) "cmd_$1" ;;
     smoke) cmd_smoke "$@" ;;
     run) cmd_run "$@" ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

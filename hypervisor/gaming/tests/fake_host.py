@@ -16,17 +16,19 @@ GPU1 = ("0000:03:00.0", "0000:03:00.1")
 GUEST = {GPU0[0]: "05:00.0", GPU0[1]: "06:00.0", GPU1[0]: "09:00.0", GPU1[1]: "0a:00.0"}   # guest bus:slot.fn
 CODER, CODER_FAST = "muse-glimmer-1.5-30b", "qwen3.6-35b-a3b"
 INF_UNIT = "inference-gpu.service"
+RES_UNIT = "research-gpu.service"
 HOST_LISTS = ("8-15,24-31", "8-9")           # CPU lists in these tests that keep off the game's cores
 JUDGE = ["judge-review.path", "judge-review.timer", "judge-runaway-watch.service"]
 
 
-def initial(unit="inactive"):
-    """AI mode. unit=None: the pilot is not installed on this host."""
+def initial(unit="inactive", runit=None):
+    """AI mode. unit=None: the pilot is not installed on this host. runit: the same for research mode's unit."""
     return {
         "dom": {"walter": {"state": "running", "live": list(GPU0 + GPU1), "cfg": list(GPU0 + GPU1), "mem": 80,
                            "maxmem": 80},
                 "linux-gaming": {"state": "shut off"}},
         "net": "no", "judge": list(JUDGE), "unit": unit, "start": "ok", "stop": "ok", "walter_ssh": True,
+        "runit": runit, "rstart": "ok", "rstop": "ok",
     }
 
 
@@ -47,9 +49,9 @@ def walter_xml(devs, mem, maxmem=None):
             + "".join(hostdev_xml(d) for d in sorted(devs)) + "</devices></domain>")
 
 
-def set_driver(sysfs, name):
-    """GPU1's VGA function: name = a driver, or None for no driver bound."""
-    link = Path(sysfs) / "bus/pci/devices" / GPU1[0] / "driver"
+def set_driver(sysfs, name, card=GPU1):
+    """The card's VGA function: name = a driver, or None for no driver bound."""
+    link = Path(sysfs) / "bus/pci/devices" / card[0] / "driver"
     if link.is_symlink():
         link.unlink()
     if name:
@@ -145,38 +147,40 @@ def systemctl(st, a):
         return 0
     cmd, units = a[0], [x for x in a[1:] if not x.startswith("-") and x.endswith(".service")]
     unit = units[0]
-    if unit != INF_UNIT:                       # gaming-guard.service
+    if unit not in (INF_UNIT, RES_UNIT):       # gaming-guard.service
         if cmd == "is-active" and "-q" not in a:
             print("active")
         return 0
+    # The two card units behave alike: the inference unit moves GPU1, the research unit GPU0.
+    k, start, stop, card = ("unit", "start", "stop", GPU1) if unit == INF_UNIT else ("runit", "rstart", "rstop", GPU0)
     if cmd == "is-active":
         if "-q" not in a:
-            print(st["unit"] or "inactive")
-        return 0 if st["unit"] == "active" else 3
-    if st["unit"] is None:
+            print(st[k] or "inactive")
+        return 0 if st[k] == "active" else 3
+    if st[k] is None:
         print(f"Unit {unit} could not be found.", file=sys.stderr)
         return 5 if cmd == "stop" else 1
     if cmd == "cat":
         print("# fake unit")
     elif cmd == "show":
-        print(f"ActiveState={st['unit']}\nResult={'exit-code' if st['unit'] == 'failed' else 'success'}")
+        print(f"ActiveState={st[k]}\nResult={'exit-code' if st[k] == 'failed' else 'success'}")
     elif cmd == "start":
-        if st["start"] == "ok":
-            st["unit"] = "active"
-            set_driver(sysfs, "nvidia")
-        elif st["start"] == "no-bind":            # the start reports success, the card never moved
-            st["unit"] = "active"
+        if st[start] == "ok":
+            st[k] = "active"
+            set_driver(sysfs, "nvidia", card)
+        elif st[start] == "no-bind":          # the start reports success, the card never moved
+            st[k] = "active"
         else:                                  # "fail": card left on nvidia; "fail-stoppost": ExecStopPost returned it
-            st["unit"] = "failed"
-            set_driver(sysfs, "nvidia" if st["start"] == "fail" else "vfio-pci")
+            st[k] = "failed"
+            set_driver(sysfs, "nvidia" if st[start] == "fail" else "vfio-pci", card)
             return 1
     elif cmd == "stop":
-        if st["unit"] in ("active", "activating"):
-            if st["stop"] == "ok":
-                st["unit"] = "inactive"
-                set_driver(sysfs, "vfio-pci")
+        if st[k] in ("active", "activating"):
+            if st[stop] == "ok":
+                st[k] = "inactive"
+                set_driver(sysfs, "vfio-pci", card)
             else:                              # "refused": ExecStop died, the card stays where it was
-                st["unit"] = "failed"
+                st[k] = "failed"
     return 0
 
 
@@ -186,6 +190,8 @@ def ssh(st, a):
     if w["state"] != "running" or not st["walter_ssh"]:
         return 255
     if "nvidia-smi" in line:
+        if GPU0[0] not in w["live"]:
+            return 9                           # no card: nvidia-smi cannot talk to the driver
         print("0, 00000000:05:00.0")
         if GPU1[0] in w["live"]:
             print("1, 00000000:09:00.0")
@@ -196,6 +202,8 @@ def ssh(st, a):
             return 22
         print(CODER_FAST)
     elif "bash -s -- ask coder" in line:
+        if GPU0[0] not in w["live"]:
+            return 22
         print(CODER)
     return 0                                   # idle: nothing busy
 
