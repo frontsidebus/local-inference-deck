@@ -1,0 +1,18 @@
+# Installed by inference-setup.sh (step research). Never enabled: both cards boot on vfio-pci, and only
+# `gpu-mode research` starts this unit (ai-mode stops it). A polkit rule lets the libvirt group start and stop it.
+[Unit]
+Description=GPU0 on the host NVIDIA driver, for research mode (hypervisor/inference)
+Documentation=https://github.com/frontsidebus/local-inference-deck/tree/main/hypervisor/inference
+After=incus.service libvirtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The same helper as inference-gpu.service, for the other card and with no container of its own.
+Environment=INFERENCE_GPU_CONF=/etc/research-gpu.conf
+ExecStart=/usr/local/sbin/inference-gpu start
+ExecStop=/usr/local/sbin/inference-gpu stop
+# As in inference-gpu.service: runs after a failed start too, so the card never stays on nvidia.
+ExecStopPost=/usr/local/sbin/inference-gpu stop
+TimeoutStartSec=180
+TimeoutStopSec=300

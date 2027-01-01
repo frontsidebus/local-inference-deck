@@ -62,6 +62,27 @@ ln -s "$PWD/../gaming/gpu-mode" ~/bin/host-mode
 
 Before the first `host-mode`, check NVIDIA's latest driver bulletin against the host's driver (`dpkg -l nvidia-driver-580-open`). On 2026-12-04 the host had 580.196.07; the fixed R580 version for the September 30, 2026 bulletin was not confirmed.
 
+## Research mode: both cards on the host
+
+`research-mode` gives the host both cards, for a model that does not fit one (Gemma 3 12B at bf16 in [../interp/](../interp/README.md)). Walter keeps running, with no GPU and `WALTER_RESEARCH_MEM_GIB` (default 16) of RAM: the gateway, chat, the harness and telemetry stay up, and **every local model is off** until `ai-mode`. What answers for the local models meanwhile is the gateway's business, not this mode's.
+
+One-time, in AI mode, after the steps above:
+
+```bash
+sudo ./inference-setup.sh --apply helper research    # the newer helper, then GPU0's config, unit and polkit rule
+ln -s "$PWD/../gaming/gpu-mode" ~/bin/research-mode
+```
+
+The `research` step finds GPU0 itself (the host's other NVIDIA card), writes `/etc/research-gpu.conf` with no container, and installs `research-gpu.service`, which runs the same `inference-gpu` helper for that card. `research-mode` then does what `host-mode` does, with two differences: Walter restarts with both cards detached, and both units are started. The inference container starts on GPU1 as in host mode; `interp-session start` gives the interp container both cards.
+
+`ai-mode` leaves research mode as it leaves host mode. It stops both units, refuses to start Walter while either card is not on `vfio-pci`, and restores Walter's four hostdevs and RAM from the baseline.
+
+Tested with the fake host only (`hypervisor/gaming/tests`, `hypervisor/inference/tests`); `research-mode check` ran on the real host and failed only on the unit not being installed yet. **Not run on the hardware.** The same moves, done by hand with `../interp/two-gpu-check`, worked on 2027-01-01. What a first run must show:
+
+1. `research-mode` ends with both cards on `nvidia`; Walter is up with no GPU and its containers other than the models are running.
+2. `interp-session start`, then `interp-session smoke` with `--model google/gemma-3-12b-it --n-devices 2` and the Gemma Scope 2 SAE, ends with `SMOKE OK`.
+3. `ai-mode` returns both cards; `coder` and `coder-fast` answer.
+
 ## A session
 
 ```bash

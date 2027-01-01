@@ -8,7 +8,7 @@
 #   ~/.config/deck/site.env; keys GAMING_GPU_PCI, INFERENCE_MODELS_DIR, and BACKEND_LAN_IP, HYPERVISOR_BRIDGE_IP
 #   for the gateway step; read, never sourced).
 #
-# Steps (in this order; `gateway` is optional and runs only when it is named):
+# Steps (in this order; `gateway` and `research` are optional and run only when they are named):
 #   headless   /etc/modprobe.d: nvidia_drm and nvidia_modeset never load on the host. The host uses the
 #              NVIDIA driver for compute only; a DRM device would let the desktop open the card, and an open
 #              card cannot be given back to vfio-pci
@@ -29,6 +29,10 @@
 #              inference-api-guard.service and added to the 5-minute nft-guard-check; then a second proxy
 #              device on the container, listening on HYPERVISOR_BRIDGE_IP:18080. The guard comes first, and
 #              inference-gpu refuses to start the container without it
+#   research   optional: research mode's second card (gpu-mode research). /etc/research-gpu.conf names GPU0,
+#              the host's other NVIDIA card, and no container; research-gpu.service (never enabled) runs the
+#              same inference-gpu helper with it; a polkit rule lets the libvirt group start and stop that
+#              one unit. Needs the helper step first
 #
 # It never touches Walter, the gaming VM, GRUB or the boot-time vfio-pci binding, never binds a GPU and never
 # starts the container for use: `gpu-mode host` does that. Run it in AI mode (GPU1 on vfio-pci).
@@ -52,6 +56,10 @@ HELPER_CONF=/etc/inference-gpu.conf
 UNIT=inference-gpu.service
 UNIT_FILE=/etc/systemd/system/$UNIT
 POLKIT=/etc/polkit-1/rules.d/50-inference-gpu.rules
+RES_CONF=/etc/research-gpu.conf
+RES_UNIT=research-gpu.service
+RES_UNIT_FILE=/etc/systemd/system/$RES_UNIT
+RES_POLKIT=/etc/polkit-1/rules.d/50-research-gpu.rules
 SERVING=/usr/local/sbin/inference-serving
 LIBDIR=/usr/local/lib/inference
 SUDOERS=/etc/sudoers.d/inference-serving
@@ -80,7 +88,7 @@ LLAMA_SWAP_SHA256=1392a6cdb3fec96845d091254b43ed42768082ed9c511e5708ed4a1d1ba951
 HERE=$(dirname "$(readlink -f "$0")")
 
 DEFAULT_STEPS=(headless helper incus models container)
-ALL_STEPS=("${DEFAULT_STEPS[@]}" gateway)        # gateway: only when named
+ALL_STEPS=("${DEFAULT_STEPS[@]}" gateway research)        # gateway, research: only when named
 
 APPLY=0 YES=0 STEPS=() SITE=
 while (($#)); do
@@ -88,7 +96,7 @@ while (($#)); do
         --apply) APPLY=1 ;;
         --yes) YES=1 ;;
         --site-env) SITE=${2:?--site-env needs a file}; shift ;;
-        -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
         *) [[ " ${ALL_STEPS[*]} " == *" $1 "* ]] || { echo "unknown step: $1" >&2; exit 2; }
            STEPS+=("$1") ;;
     esac
@@ -234,6 +242,52 @@ EOF
     put "$SUDOERS" 440 <<<"$sudoers"
     note "then, as $U: sudo -n $SERVING    (the cmd hash per model; add --json for the eval gate's record)"
     note "undo: rm $HELPER $HELPER_CONF $UNIT_FILE $POLKIT $SERVING $SUDOERS; rm -r $LIBDIR; systemctl daemon-reload"
+}
+
+# The host's one other NVIDIA display controller (.0 function): GPU0, which Walter has outside research mode.
+other_gpu() {
+    local d found=()
+    for d in "${SYSFS:-/sys}"/bus/pci/devices/*; do
+        [[ $(cat "$d/vendor" 2>/dev/null) == 0x10de && $(cat "$d/class" 2>/dev/null) == 0x03* ]] || continue
+        [[ $(basename "$d") == "$GPU" ]] || found+=("$(basename "$d")")
+    done
+    ((${#found[@]} == 1)) || die "expected one NVIDIA card besides $GPU, found ${#found[@]} (${found[*]:-none})"
+    printf '%s' "${found[0]}"
+}
+
+step_research() {
+    hdr "research: GPU0's config, $RES_UNIT and its polkit rule (gpu-mode research)"
+    local gpu0
+    gpu0=$(other_gpu)
+    [[ $gpu0 =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.0$ ]] || die "GPU0's address '$gpu0' is not a .0 function"
+    [[ -r $HERE/$RES_UNIT ]] || die "$RES_UNIT missing next to this script"
+    grep -q 'no container in \$CONF' "$HELPER" 2>/dev/null \
+        || { todo "install the newer inference-gpu first: sudo $0 --apply helper"; ((!APPLY)) || die "$HELPER is missing or cannot run without a container"; }
+    getent group libvirt >/dev/null || die "no group libvirt"
+    ok "GPU0 is $gpu0 (GPU1 is $GPU)"
+    confirm || return 0
+    put "$RES_CONF" 644 <<EOF
+# Written by inference-setup.sh (hypervisor/inference, step research). Read by $HELPER through
+# $RES_UNIT, never sourced. No container: the helper only moves the card.
+GPU=$gpu0
+CONTAINER=
+EOF
+    put "$RES_UNIT_FILE" 644 <"$HERE/$RES_UNIT"
+    put "$RES_POLKIT" 644 <<EOF
+// hypervisor/inference (inference-setup.sh, step research): gpu-mode runs as the operator, without sudo.
+// Members of group libvirt may start and stop $RES_UNIT, and nothing else.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "$RES_UNIT" &&
+        (action.lookup("verb") == "start" || action.lookup("verb") == "stop") &&
+        subject.isInGroup("libvirt")) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+    run systemctl daemon-reload
+    note "the unit has no [Install] section: it never starts at boot"
+    note "undo: rm $RES_CONF $RES_UNIT_FILE $RES_POLKIT; systemctl daemon-reload"
 }
 
 step_incus() {

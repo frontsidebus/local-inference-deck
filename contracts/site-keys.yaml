@@ -115,6 +115,7 @@ keys:
   - {"name": "WALTER_GPU_BUS_IDS", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "\"00000000:05:00.0 00000000:09:00.0\"", "sanitize": "check"}
   - {"name": "WALTER_MEM_GIB", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "80", "sanitize": "check"}
   - {"name": "WALTER_SPLIT_MEM_GIB", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "64", "sanitize": "check"}
+  - {"name": "WALTER_RESEARCH_MEM_GIB", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "16", "sanitize": "check"}
   - {"name": "GAMING_HOST_CPUS", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "8-15,24-31", "sanitize": "check"}
   - {"name": "GAMING_GUEST_CPUS", "active": false, "owner": "hypervisor", "consumers": ["hypervisor"], "required": false, "default": "0-7,16-23", "sanitize": "check"}
   - {"name": "GAMING_SUBNET", "active": false, "owner": "hypervisor", "consumers": ["hypervisor", "judge"], "required": false, "default": "192.168.150", "sanitize": "check"}

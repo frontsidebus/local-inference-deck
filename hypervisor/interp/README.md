@@ -115,7 +115,7 @@ Record the results in the PR.
 
 Walter, with chat and the API, is off from `start` until `stop` has finished. Both commands check each step and can be run again after a failure; after `start`, in any state, the way back is `stop`. If a card does not return to `vfio-pci`, `stop` does not start Walter: reboot the host.
 
-This is a stand-in until `gpu-mode` has a research mode.
+This is a stand-in for `research-mode` ([../inference/](../inference/README.md#research-mode-both-cards-on-the-host)), which keeps Walter running without a GPU. In research mode `interp-session start` gives the container both cards, and `two-gpu-check` is not needed. It stays here until research mode has run on the hardware.
 
 On 2027-01-01 `start` ran to the end on the first try and the check ended with `SMOKE OK`:
 

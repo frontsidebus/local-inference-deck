@@ -86,6 +86,7 @@ rules:
   - {"key": "WALTER_GPU_BUS_IDS", "action": "check", "class": "check"}
   - {"key": "WALTER_MEM_GIB", "action": "check", "class": "check"}
   - {"key": "WALTER_SPLIT_MEM_GIB", "action": "check", "class": "check"}
+  - {"key": "WALTER_RESEARCH_MEM_GIB", "action": "check", "class": "check"}
   - {"key": "GAMING_HOST_CPUS", "action": "check", "class": "check"}
   - {"key": "GAMING_GUEST_CPUS", "action": "check", "class": "check"}
   - {"key": "GAMING_SUBNET", "action": "check", "class": "check"}

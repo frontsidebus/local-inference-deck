@@ -233,9 +233,14 @@ def session(tmp_path):
     for name, st in (("inference", "RUNNING"), ("interp", "STOPPED")):
         (tmp_path / f"state-{name}").write_text(st + "\n")
     fake_cmd(bindir, "sudo", 'exec "$@"')
-    fake_cmd(bindir, "systemctl", f'cat "{tmp_path}/unit"')
+    fake_cmd(bindir, "systemctl", f'case "$*" in *research-gpu*) cat "{tmp_path}/runit" 2>/dev/null ;; *) cat "{tmp_path}/unit" ;; esac')
     fake_cmd(bindir, "incus", f"""case "$1" in
   list) n=$(printf '%s' "$6" | tr -d '^$'); cat "{tmp_path}/state-$n" 2>/dev/null ;;
+  config) case "$3" in
+      show) cat "{tmp_path}/devices" 2>/dev/null ;;
+      add) echo "add $5 $8" >>"{log}"; echo "$5:" >>"{tmp_path}/devices" ;;
+      remove) echo "remove $5" >>"{log}"; : >"{tmp_path}/devices" ;;
+    esac ;;
   start) echo "start $2" >>"{log}"; echo RUNNING >"{tmp_path}/state-$2" ;;
   stop) echo "stop $2" >>"{log}"; echo STOPPED >"{tmp_path}/state-$2" ;;
 esac""")
@@ -262,6 +267,30 @@ def test_start_stops_inference_before_it_starts_interp(session):
     assert session.log.read_text() == "stop inference\nstart interp\n"
     r = session("start")                                          # already running: nothing more happens
     assert r.returncode == 0 and session.log.read_text() == "stop inference\nstart interp\n"
+
+
+def test_start_in_research_mode_gives_interp_the_second_card_and_takes_it_away_outside(session, tmp_path):
+    conf = tmp_path / "research-gpu.conf"
+    conf.write_text("GPU=0000:01:00.0\nCONTAINER=\n")
+    script = tmp_path / "interp-session"
+    script.write_text(SESSION.replace("RES_CONF=/etc/research-gpu.conf", f"RES_CONF={conf}"))
+    env = dict(os.environ, PATH=f"{session.tmp}/bin:{os.environ['PATH']}")
+
+    def run(cmd):
+        return subprocess.run(["bash", str(script), cmd], env=env, capture_output=True, text=True)
+
+    (session.tmp / "runit").write_text("active\n")
+    r = run("start")
+    assert r.returncode == 0 and "both cards (research mode)" in r.stdout, r.stderr
+    # the device is added while the container is stopped
+    assert session.log.read_text() == "stop inference\nadd gpu0 pci=0000:01:00.0\nstart interp\n"
+    # a later session in host mode: the second card is not on the host's driver, so its device must go first
+    (session.tmp / "state-interp").write_text("STOPPED\n")
+    (session.tmp / "runit").write_text("inactive\n")
+    session.log.write_text("")
+    r = run("start")
+    assert r.returncode == 0 and "started with GPU1" in r.stdout, r.stderr
+    assert session.log.read_text() == "remove gpu0\nstart interp\n"
 
 
 def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):

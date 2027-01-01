@@ -4,7 +4,7 @@ The hypervisor can lend Walter's second GPU to a gaming VM (`linux-gaming`, Bazz
 
 | File | Runs as | What it does |
 |---|---|---|
-| `gpu-mode` (with `game-mode`, `ai-mode` and `host-mode` symlinks) | the operator (group `libvirt`), no sudo | switches the GPUs between the two modes below, and to the pilot's host mode ([../inference/](../inference/README.md)) |
+| `gpu-mode` (with `game-mode`, `ai-mode`, `host-mode` and `research-mode` symlinks) | the operator (group `libvirt`), no sudo | switches the GPUs between the two modes below, and to the pilot's host mode and research mode ([../inference/](../inference/README.md)) |
 | `gaming-setup.sh` | root (`sudo`), plan by default, `--apply` to change | one-time host prep: guard firewall, NAT network, the optional [VPN exit](#vpn-exit-hide-the-hosts-address-optional), disk, libvirt hook, VM definitions, the exporter's firewall |
 | `gaming-exporter` (`gaming-exporter.service`) | the operator, a `systemd --user` unit | telemetry for Walter's Prometheus (see [Telemetry](#telemetry)) |
 
@@ -29,7 +29,7 @@ Each switch restarts Walter once (chat, API and telemetry are down for a few min
 ~/bin/game-mode      # AI -> game: pause the judge, restart Walter on GPU0, start linux-gaming on GPU1
 ~/bin/ai-mode        # game -> AI: shut linux-gaming down cleanly, Walter back to both GPUs, resume the judge
 ~/bin/gpu-mode status   # read-only: mode, Walter's GPUs and RAM, gaming VM, GPU1 driver, judge, host CPUs
-~/bin/gpu-mode check    # read-only: game mode's pre-checks (host-mode check: host mode's)
+~/bin/gpu-mode check    # read-only: game mode's pre-checks (host-mode check: host mode's; research-mode check: research mode's)
 ```
 
 `--yes` skips the confirmation. Every step is checked. On a failure the script stops and says what state it left, and **`ai-mode` recovers from any partial state**: when in doubt, run `ai-mode`.
