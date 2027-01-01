@@ -8,6 +8,7 @@
 #   interp-session url      print JupyterLab's address with its token (a secret: it lets a browser run code)
 #   interp-session shell    a shell in the container as the interp user, in /work
 #   interp-session smoke    run /opt/interp/smoke.py: load Gemma 2 2B on the GPU, cache activations, apply the SAE
+#   interp-session smoke12b research mode: this checkout's smoke.py on Gemma 3 12B, split over both cards
 #   interp-session run CMD  run a command in the container as the interp user, in /work, with the offline environment
 #
 # In research mode (gpu-mode research) both cards are on the host's driver, and start gives interp both:
@@ -104,11 +105,24 @@ cmd_shell() { need_running; as_interp bash -l; }
 
 cmd_smoke() { need_running; shift || true; as_interp python /opt/interp/smoke.py "$@"; }
 
+# Gemma 3 12B does not fit one card. The script is pushed from this checkout, so it does not depend on the
+# copy the container was built with.
+cmd_smoke12b() {
+    need_running
+    [[ $(systemctl is-active "$RES_UNIT" 2>/dev/null || true) == active ]] \
+        || die "not in research mode ($RES_UNIT is not active): the 12B model needs both cards. Run research-mode, then interp-session start."
+    local here
+    here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+    sudo incus file push --uid "$RUN_UID" --gid "$RUN_UID" --mode 0644 "$here/smoke.py" "$CT/work/smoke-12b.py" >/dev/null
+    as_interp python /work/smoke-12b.py --model google/gemma-3-12b-it --n-devices 2 --layer 24 \
+        --sae-repo google/gemma-scope-2-12b-it --sae-file resid_post/layer_24_width_65k_l0_medium/params.safetensors
+}
+
 cmd_run() { need_running; shift || true; (($#)) || die "run needs a command"; as_interp "$@"; }
 
 case ${1:-} in
-    start|stop|status|url|shell) "cmd_$1" ;;
+    start|stop|status|url|shell|smoke12b) "cmd_$1" ;;
     smoke) cmd_smoke "$@" ;;
     run) cmd_run "$@" ;;
-    *) sed -n '2,17p' "$0"; exit 2 ;;
+    *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

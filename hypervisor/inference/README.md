@@ -80,7 +80,7 @@ The `research` step finds GPU0 itself (the host's other NVIDIA card), writes `/e
 Tested with the fake host only (`hypervisor/gaming/tests`, `hypervisor/inference/tests`); `research-mode check` ran on the real host and failed only on the unit not being installed yet. **Not run on the hardware.** The same moves, done by hand with `../interp/two-gpu-check`, worked on 2027-01-01. What a first run must show:
 
 1. `research-mode` ends with both cards on `nvidia`; Walter is up with no GPU and its containers other than the models are running.
-2. `interp-session start`, then `interp-session smoke` with `--model google/gemma-3-12b-it --n-devices 2` and the Gemma Scope 2 SAE, ends with `SMOKE OK`.
+2. `interp-session start`, then `interp-session smoke12b` (Gemma 3 12B split over both cards, with the Gemma Scope 2 SAE) ends with `SMOKE OK`.
 3. `ai-mode` returns both cards; `coder` and `coder-fast` answer.
 
 ## A session

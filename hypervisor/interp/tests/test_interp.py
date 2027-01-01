@@ -293,6 +293,12 @@ def test_start_in_research_mode_gives_interp_the_second_card_and_takes_it_away_o
     assert session.log.read_text() == "remove gpu0\nstart interp\n"
 
 
+def test_smoke12b_needs_research_mode(session):
+    (session.tmp / "state-interp").write_text("RUNNING\n")
+    r = session("smoke12b")                                       # host mode: one card, the model cannot load
+    assert r.returncode == 1 and "not in research mode" in r.stderr
+
+
 def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):
     helper = tmp_path / "inference-gpu"
     helper.write_text(f'#!/bin/sh\necho "helper $*" >>"{session.log}"\n')
@@ -307,7 +313,7 @@ def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):
 
 
 def test_url_and_shell_need_a_running_container(session):
-    for cmd in ("url", "shell", "smoke", "run"):
+    for cmd in ("url", "shell", "smoke", "smoke12b", "run"):
         r = session(cmd)
         assert r.returncode == 1 and "is not running" in r.stderr, cmd
 
