@@ -17,7 +17,9 @@ SETUP = (HERE / "interp-setup.sh").read_text()
 FETCH = (HERE / "fetch-weights.sh").read_text()
 SESSION = (HERE / "interp-session").read_text()
 LOCK = (HERE / "requirements.lock").read_text()
-GATED = ("google/gemma-2-2b", "google/gemma-2-2b-it")
+GATED = ("google/gemma-2-2b", "google/gemma-2-2b-it", "google/gemma-3-12b-it")
+SAES = ("google/gemma-scope-2b-pt-res", "google/gemma-scope-2-12b-it")
+SMOKE_MODELS = GATED[:2]
 
 
 def fake_cmd(bindir, name, body):
@@ -34,14 +36,14 @@ def weight_rows():
 
 def test_every_weight_file_is_pinned_to_a_commit_a_size_and_a_sha256():
     rows = weight_rows()
-    assert {r[0].split("@")[0] for r in rows} == {*GATED, "google/gemma-scope-2b-pt-res"}
+    assert {r[0].split("@")[0] for r in rows} == {*GATED, *SAES}
     for repo, path, size, sha in rows:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", repo), repo
         assert size.isdigit() and int(size) > 0, path
         # fetch-weights.sh accepts "-" for a pin not recorded yet (a gated repo before its first fetch); a
         # committed list has none.
         assert re.fullmatch(r"[0-9a-f]{64}", sha), f"{repo} {path}: no sha256"
-    assert len({r[0] for r in rows}) == 3                         # one commit per repo
+    assert len({r[0] for r in rows}) == 5                         # one commit per repo
 
 
 def test_the_sae_is_pinned_by_sha256_and_smoke_reads_what_is_fetched():
@@ -49,7 +51,7 @@ def test_the_sae_is_pinned_by_sha256_and_smoke_reads_what_is_fetched():
     sae = [r for r in weight_rows() if r[0].startswith("google/gemma-scope-2b-pt-res@")]
     assert len(sae) == 1 and re.fullmatch(r"[0-9a-f]{64}", sae[0][3])
     assert f'"{sae[0][1]}"' in smoke and '"google/gemma-scope-2b-pt-res"' in smoke
-    for repo in GATED:
+    for repo in SMOKE_MODELS:
         assert f'"{repo}"' in smoke
 
 
@@ -73,7 +75,7 @@ def fetch(tmp_path):
 
 def test_list_and_pins_change_nothing(fetch):
     r = fetch("--list")
-    assert r.returncode == 0 and "to download: 16.0 GB" in r.stdout and "sha256 not recorded" not in r.stdout
+    assert r.returncode == 0 and "to download: 42.5 GB" in r.stdout and "sha256 not recorded" not in r.stdout
     r = fetch("--pins")
     assert r.returncode == 0 and r.stdout.splitlines() == ["|".join(row) for row in weight_rows()]
     assert list((fetch.dest / "hf").iterdir()) == []
@@ -97,6 +99,32 @@ exit 22""")
     snap = fetch.dest / "hf/hub/models--google--gemma-2-2b-it"
     assert (snap / "refs/main").read_text() == "299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8"
     assert f"{snap}/snapshots/299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8/config.json" in argv
+
+
+def test_check_hub_compares_disk_with_the_hubs_record_and_fails_on_a_masked_or_different_hash(fetch):
+    """Fake curl answers paths-info: the right git id for one small file, a masked sha256, and a wrong sha256."""
+    rows = [r for r in weight_rows() if r[0].startswith("google/gemma-scope-2-12b-it@")]
+    snap = fetch.dest / "hf/hub/models--google--gemma-scope-2-12b-it/snapshots" / rows[0][0].split("@")[1]
+    for _, path, _, _ in rows:
+        (snap / path).parent.mkdir(parents=True, exist_ok=True)
+        (snap / path).write_text("hello\n")
+    git_id = subprocess.run(["git", "hash-object", str(snap / rows[0][1])], capture_output=True, text=True).stdout.strip()
+    answers = {"good": {"oid": git_id}, "masked": {"oid": "x", "lfs": {"oid": "*" * 64}}, "bad": {"oid": "x", "lfs": {"oid": "0" * 64}}}
+
+    def run(first, second):
+        body = json.dumps([dict(answers[first], path=rows[0][1]), dict(answers[second], path=rows[1][1])])
+        (fetch.tmp / "answer.json").write_text(body)
+        fake_cmd(fetch.bindir, "curl", f"""printf '%s\\n' "$@" >>"{fetch.tmp}/argv"
+cat >/dev/null
+case "$*" in *gemma-scope-2-12b-it/paths-info/*) cat "{fetch.tmp}/answer.json" ;; *) exit 22 ;; esac""")
+        return fetch("--check-hub", HF_TOKEN="hf_SECRETTOKEN123")
+
+    r = run("good", "masked")
+    assert r.returncode == 1 and f"OK (git) google/gemma-scope-2-12b-it {rows[0][1]}" in r.stdout
+    assert "the Hub hides this hash" in r.stderr and "no answer from the Hub" in r.stderr     # the other repos: 22
+    assert "hf_SECRETTOKEN123" not in (fetch.tmp / "argv").read_text() + r.stdout + r.stderr
+    r = run("good", "bad")
+    assert r.returncode == 1 and "FAIL (sha256 differs from the Hub)" in r.stderr
 
 
 # --- the environment -------------------------------------------------------------------------
