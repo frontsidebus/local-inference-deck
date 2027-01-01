@@ -55,6 +55,17 @@ def test_the_sae_is_pinned_by_sha256_and_smoke_reads_what_is_fetched():
         assert f'"{repo}"' in smoke
 
 
+def test_smoke_reads_both_sae_formats_and_can_split_a_model_over_cards():
+    smoke = (HERE / "smoke.py").read_text()
+    assert '.endswith(".safetensors")' in smoke and "np.load(path)" in smoke       # Gemma Scope 2, Gemma Scope
+    assert '"--n-devices"' in smoke and "n_devices=n_devices" in smoke
+    # a split and an explicit device are mutually exclusive in TransformerLens: the split call names no device
+    split = smoke[smoke.index("if n_devices > 1:"):smoke.index("else:", smoke.index("if n_devices > 1:"))]
+    assert "device=" not in split
+    sae = [r for r in weight_rows() if r[0].startswith("google/gemma-scope-2-12b-it@") and r[1].endswith(".safetensors")]
+    assert len(sae) == 1
+
+
 @pytest.fixture
 def fetch(tmp_path):
     dest = tmp_path / "interp"

@@ -104,7 +104,7 @@ Both were run from start to end against Gemma 2 2B in the pinned environment: th
 Record the results in the PR.
 
 1. **Handoff:** in host mode, `interp-session start` finishes and `interp-session status` shows one 3090 and `jupyter-lab.service` active.
-2. **Smoke:** `interp-session smoke` ends with `SMOKE OK`. It checks that PyTorch sees the card, that the base model predicts a known next token, that hooks return the layer-12 residual stream, and that the SAE reconstructs it (explained variance above 0.6 and an average of 20 to 400 active features per token). `interp-session smoke --it` also loads the chat model and prints one short completion.
+2. **Smoke:** `interp-session smoke` ends with `SMOKE OK`. It checks that PyTorch sees the card, that the base model predicts a known next token, that hooks return the layer-12 residual stream, and that the SAE reconstructs it (explained variance above 0.6 and an average of 20 to 400 active features per token). `interp-session smoke --it` also loads the chat model and prints one short completion. Every option of `smoke.py` passes through: `--model`, `--layer`, `--sae-repo`, `--sae-file`, and `--n-devices 2` for a model split over two cards.
 3. **JupyterLab:** the address from `interp-session url` opens in a browser on the host; the same address without the token is refused.
 4. **Handoff back:** `interp-session stop` restarts the inference container and `qwen4` answers; then `ai-mode` returns the card, once from a session that ended with `interp` running.
 
@@ -144,6 +144,10 @@ On 2026-12-08, in host mode on GPU1 (RTX 3090, 23.3 of 23.6 GiB free): `interp-s
 | SAE active features per token | 80 (the file is the average-L0-82 SAE) |
 | SAE explained variance | 0.90 |
 | Peak GPU memory | 5.2 GiB |
+
+On 2027-01-01, on the host's CPU in the pinned environment: `smoke.py --device cpu` ended with `SMOKE OK` on Gemma 2 2B, including the new check that a hook can change the residual stream. `load_sae` read the Gemma Scope 2 file (65,536 features over 3,840 dimensions). TransformerLens built its bridge over a shrunk, randomly initialised copy of Gemma 3 12B's architecture: 48 layers, `blocks.24.hook_resid_post` reads and writes, and the logits equal the Hugging Face model's.
+
+Not tested: Gemma 3 12B with its real weights, and any model split over two cards (`smoke.py --n-devices 2`). TransformerLens refuses a split between a card and the CPU, so that check needs both cards on the host.
 
 Not tested: `interp-session smoke --it` (step 5, the chat model), the work volume's ownership inside the container, and JupyterLab behind the proxy device.
 
