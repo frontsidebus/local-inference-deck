@@ -278,6 +278,17 @@ def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):
 
 
 def test_url_and_shell_need_a_running_container(session):
-    for cmd in ("url", "shell", "smoke"):
+    for cmd in ("url", "shell", "smoke", "run"):
         r = session(cmd)
         assert r.returncode == 1 and "is not running" in r.stderr, cmd
+
+
+def test_two_gpu_check_parses_prints_its_usage_and_never_starts_walter_before_gpu0_is_back():
+    script = HERE / "two-gpu-check"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    text = script.read_text()
+    stop = text[text.index("cmd_stop() {"):text.index("case ${1:-} in")]
+    # ai-mode starts Walter; it must come after the check that GPU0 is on vfio-pci
+    assert stop.index('[[ $(driver "$GPU0") == vfio-pci ]]') < stop.index('"$GPU_MODE" ai')
+    assert "Do NOT start Walter" in stop
+    assert "two-gpu-check" in (HERE / "README.md").read_text()

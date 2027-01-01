@@ -21,6 +21,7 @@ While `interp` runs, llama-swap in the inference container is off, and so is the
 | `requirements.in`, `requirements.lock` | the Python packages: what was asked for, and the resolved list with hashes |
 | `interp-session` | the operator's helper: `start`, `stop`, `status`, `url`, `shell`, `smoke` |
 | `smoke.py` | the first run: loads Gemma 2 2B on the GPU, caches activations, applies the SAE |
+| `two-gpu-check` | one run of `smoke.py` on a model split over both cards, by hand: `start`, `stop`, `status` |
 | `notebooks/` | starter notebooks, in order; see [Notebooks](#notebooks) |
 
 The container is unprivileged with an isolated id map and has no network device. It sees the weights read-only, in a Hugging Face hub cache layout, and runs with `HF_HUB_OFFLINE=1`, so the libraries find models by their repo name and never try to download. Its root filesystem and its work volume (`/work`) live in an Incus storage pool under `${INTERP_DIR}/pool`, not on `/`. No host directory is writable from inside.
@@ -107,6 +108,14 @@ Record the results in the PR.
 2. **Smoke:** `interp-session smoke` ends with `SMOKE OK`. It checks that PyTorch sees the card, that the base model predicts a known next token, that hooks return the layer-12 residual stream, and that the SAE reconstructs it (explained variance above 0.6 and an average of 20 to 400 active features per token). `interp-session smoke --it` also loads the chat model and prints one short completion. Every option of `smoke.py` passes through: `--model`, `--layer`, `--sae-repo`, `--sae-file`, and `--n-devices 2` for a model split over two cards.
 3. **JupyterLab:** the address from `interp-session url` opens in a browser on the host; the same address without the token is refused.
 4. **Handoff back:** `interp-session stop` restarts the inference container and `qwen4` answers; then `ai-mode` returns the card, once from a session that ended with `interp` running.
+
+## Both cards, by hand
+
+`./two-gpu-check start` runs `smoke.py --n-devices 2` on Gemma 3 12B, which does not fit one card. It goes to host mode, shuts Walter down, binds GPU0 to the host's NVIDIA driver as well, gives the container both cards and saves the output under `~/.local/state/two-gpu-check/`. `./two-gpu-check stop` returns GPU0 to `vfio-pci` and runs `ai-mode`.
+
+Walter, with chat and the API, is off from `start` until `stop` has finished. Both commands check each step and can be run again after a failure; after `start`, in any state, the way back is `stop`. If a card does not return to `vfio-pci`, `stop` does not start Walter: reboot the host.
+
+**Not run yet.** Only `status`, which changes nothing, ran on the host. This is a stand-in until `gpu-mode` has a research mode.
 
 ## Updating the environment
 
