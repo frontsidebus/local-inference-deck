@@ -21,7 +21,6 @@ While `interp` runs, llama-swap in the inference container is off, and so is the
 | `requirements.in`, `requirements.lock` | the Python packages: what was asked for, and the resolved list with hashes |
 | `interp-session` | the operator's helper: `start`, `stop`, `status`, `url`, `shell`, `smoke` |
 | `smoke.py` | the first run: loads Gemma 2 2B on the GPU, caches activations, applies the SAE |
-| `two-gpu-check` | one run of `smoke.py` on a model split over both cards, by hand: `start`, `stop`, `status` |
 | `notebooks/` | starter notebooks, in order; see [Notebooks](#notebooks) |
 
 The container is unprivileged with an isolated id map and has no network device. It sees the weights read-only, in a Hugging Face hub cache layout, and runs with `HF_HUB_OFFLINE=1`, so the libraries find models by their repo name and never try to download. Its root filesystem and its work volume (`/work`) live in an Incus storage pool under `${INTERP_DIR}/pool`, not on `/`. No host directory is writable from inside.
@@ -109,19 +108,15 @@ Record the results in the PR.
 3. **JupyterLab:** the address from `interp-session url` opens in a browser on the host; the same address without the token is refused.
 4. **Handoff back:** `interp-session stop` restarts the inference container and `qwen4` answers; then `ai-mode` returns the card, once from a session that ended with `interp` running.
 
-## Both cards, by hand
+## Both cards
 
-`./two-gpu-check start` runs `smoke.py --n-devices 2` on Gemma 3 12B, which does not fit one card. It goes to host mode, shuts Walter down, binds GPU0 to the host's NVIDIA driver as well, gives the container both cards and saves the output under `~/.local/state/two-gpu-check/`. `./two-gpu-check stop` returns GPU0 to `vfio-pci` and runs `ai-mode`.
+Gemma 3 12B at bf16 does not fit one card. `research-mode` ([../inference/](../inference/README.md#research-mode-both-cards-on-the-host)) puts both cards on the host and keeps Walter running without a GPU; `interp-session start` then gives the container both cards, and `interp-session smoke12b` runs `smoke.py --n-devices 2` on Gemma 3 12B with the Gemma Scope 2 SAE. `ai-mode` is the way back, after `interp-session stop`.
 
-Walter, with chat and the API, is off from `start` until `stop` has finished. Both commands check each step and can be run again after a failure; after `start`, in any state, the way back is `stop`. If a card does not return to `vfio-pci`, `stop` does not start Walter: reboot the host.
-
-This is a stand-in for `research-mode` ([../inference/](../inference/README.md#research-mode-both-cards-on-the-host)), which keeps Walter running without a GPU. In research mode `interp-session start` gives the container both cards, and `two-gpu-check` is not needed. It stays here until research mode has run on the hardware.
-
-On 2027-01-01 `start` ran to the end on the first try and the check ended with `SMOKE OK`:
+On 2027-01-01 that sequence ran to the end on the first try and the check ended with `SMOKE OK`:
 
 | Check | Result |
 |---|---|
-| Model load, bf16 | 20 s, 48 layers, d_model 3840 |
+| Model load, bf16 | 21 s, 48 layers, d_model 3840 |
 | Split | 25 blocks on `cuda:0`, 23 on `cuda:1` |
 | Next token after "The Eiffel Tower is in the city of" | " Paris" |
 | Layer-24 residual stream | 96 token positions, all finite, mean norm 55090 |
@@ -130,7 +125,7 @@ On 2027-01-01 `start` ran to the end on the first try and the check ended with `
 | SAE explained variance | 0.95 |
 | Peak GPU memory | 15.1 GiB on `cuda:0`, 9.6 GiB on `cuda:1` |
 
-`stop` then ran to the end on the first try: GPU0 went back to `vfio-pci`, `ai-mode` returned GPU1 and started Walter with both cards and 80 GiB, `coder` and `coder-fast` answered, and the judge resumed.
+`ai-mode` then returned both cards and started Walter with 80 GiB; `coder` and `coder-fast` answered, and the judge resumed. An earlier script, `two-gpu-check`, did the same by hand with Walter shut down; it gave the same numbers and was removed once research mode had run.
 
 ## Updating the environment
 
@@ -171,7 +166,7 @@ On 2026-12-08, in host mode on GPU1 (RTX 3090, 23.3 of 23.6 GiB free): `interp-s
 
 On 2027-01-01, on the host's CPU in the pinned environment: `smoke.py --device cpu` ended with `SMOKE OK` on Gemma 2 2B, including the new check that a hook can change the residual stream. `load_sae` read the Gemma Scope 2 file (65,536 features over 3,840 dimensions). TransformerLens built its bridge over a shrunk, randomly initialised copy of Gemma 3 12B's architecture: 48 layers, `blocks.24.hook_resid_post` reads and writes, and the logits equal the Hugging Face model's.
 
-TransformerLens refuses a split between a card and the CPU, so the run on Gemma 3 12B's real weights needs both cards on the host: see [Both cards, by hand](#both-cards-by-hand).
+TransformerLens refuses a split between a card and the CPU, so the run on Gemma 3 12B's real weights needs both cards on the host: see [Both cards](#both-cards).
 
 Not tested: `interp-session smoke --it` (step 5, the chat model), the work volume's ownership inside the container, and JupyterLab behind the proxy device.
 
