@@ -264,16 +264,21 @@ Then switch on `logs.reader_only` in the admin page and ask about the logs in a 
 must show no warning about the logs. Switching it off restores direct access for the next turn.
 `walter/deploy.sh` creates the directory and never changes its files.
 
-**Two things to set for your log server:**
+**Settings to look at for your log server:**
 
 - `limits.calls_per_minute`: below its rate limit. Too high, and searches and counts fail with a refusal.
+- `limits.page`: so that `page` × `searches` fits in `events`. Otherwise the last searches get nothing.
+- `limits.parts`: from how many parts of the time range a busy search is taken (default 6). Leave it out if unsure.
 - `[counts]` and `[logs.<name>.counts]`: what to count over the whole time range. Leave both out for no counts. Check
   each query in the log server's own search first: a count is only as right as its query.
 
+In each log's `help`, name the events the log does **not** record. Otherwise the reader spends searches on them.
+List the most telling kinds of events first: it tends to search in the order of the list.
+
 A report with names in `failed_counts` means those queries, or the fields they count by, did not work.
 
-**Order.** Deploy the app before you install a `source.toml` with counts, and before a rollback to a version without
-them put the old `source.toml` back. An app that does not know a key refuses the file and closes the logs.
+**Order.** Deploy the app before you install a `source.toml` with a new key (counts, `limits.parts`), and before a
+rollback to a version without that key put the old `source.toml` back. An app that does not know a key refuses the file and closes the logs.
 
 ## Version 2 on an existing deployment
 

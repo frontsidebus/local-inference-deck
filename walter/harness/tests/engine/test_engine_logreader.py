@@ -4,7 +4,9 @@ holds the pinned wheel, every test runs a second time with the real one."""
 import ipaddress
 import json
 import os
+import re
 import shutil
+import time
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +41,8 @@ class StandIn:
     def checked_value(fmt, value, allowed=()):
         if allowed:
             return value if value in allowed else None
+        if fmt == "time":
+            return value if re.fullmatch(r"[0-9-]{10}T[0-9:]{8}Z", value) else None
         try:
             return str(ipaddress.ip_address(value))
         except ValueError:
@@ -79,7 +83,8 @@ class StandIn:
                 except (StandIn.ModelError, IndexError):
                     pass
             report = {"status": status, "events": len(events), "findings": findings}
-            return SimpleNamespace(safe=SimpleNamespace(status=status, to_dict=lambda: report))
+            records = {f"e{n}": event for n, event in enumerate(events, 1)}
+            return SimpleNamespace(safe=SimpleNamespace(status=status, to_dict=lambda: report), human=SimpleNamespace(unsafe_for_models=lambda: {"records": records}))
 
 
 def real_library():
@@ -168,7 +173,7 @@ def test_the_harness_fixes_the_log_the_time_and_the_fields(kit, library):
     ((server, tool, sent),) = [c for c in h.toolbox.log_calls if c[2].get("limit") != 1 and c[1] == "search"]
     assert (server, tool) == ("ext-example", "search") and sent["to"] - sent["from"] == 2 * 3600
     assert sent["index"] == "example-ssh" and sent["fields"] == ["time", "src_ip", "type", "username", "input"]
-    assert (sent["query"], sent["limit"], sent["offset"]) == ("*", 25, 0)
+    assert (sent["query"], sent["limit"], sent["offset"]) == ("*", 16, 0)
 
 
 def test_a_person_sees_the_run_of_the_reader(kit, library):
@@ -278,6 +283,118 @@ def test_wrong_arguments_start_nothing(kit, library, arguments):
     h = make(kit, library, [kit.say(calls=[ask(**arguments)]), kit.say("ok")])
     h.run(kit.request("x"))
     assert h.one("tool.started")["rule"] == "invalid_arguments" and not h.of("run.started", role="worker")
+
+
+# --- a sample of the whole time range ---------------------------------------------------------------------
+def stamp(moment):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+def log_of(moments, fail=None):
+    """A log server as they are: the matches in [from, to), newest first, a page at a time."""
+
+    def answer(a):
+        if fail and fail(a):
+            return {"ok": False, "text": SECRET}
+        found = sorted((m for m in moments(a) if a["from"] <= m < a["to"]), reverse=True)
+        hits = [{"_id": str(m), "time": stamp(m), "src_ip": "203.0.113.7", "type": "command", "input": SECRET} for m in found]
+        return {"ok": True, "text": json.dumps({"hits": hits[a["offset"]:a["offset"] + a["limit"]], "count": len(hits)})}
+
+    return answer
+
+
+def test_a_busy_log_is_sampled_over_the_whole_range(kit, library):
+    whole = []
+
+    def every_ten_seconds(a):
+        whole.append((a["from"], a["to"]))
+        return range(whole[0][0], whole[0][1], 10)
+
+    script = reading(kit)
+    script[-2] = kit.say(calls=[form([f"e{n}" for n in range(1, 17)])])
+    h = make(kit, library, script, answer=log_of(every_ten_seconds))
+    h.run(kit.request("x"))
+    got = counted(h)
+    assert got["searches"] == [{"matched": 720, "returned": 16}] and got["report"]["status"] == "ok"
+    assert "One page already holds events from every part" in json.dumps([b for b in h.gateway.bodies() if of_reader(b)][0])
+    sample, (start, end) = got["sample"], whole[0]
+    assert sample["events"] == 16 and sample["events_in_each_part_of_the_range"] == [2, 2, 3, 3, 3, 3]
+    assert sample["oldest"] == stamp(start + 1200 - 20) and sample["newest"] == stamp(end - 10)
+    assert "a sample" in got["report_covers"] and SECRET not in json.dumps(got)
+    edges = sorted(whole[1:])
+    assert len(edges) == 6 and edges[0][0] == start and edges[-1][1] == end and all(a[1] == b[0] for a, b in zip(edges, edges[1:]))
+
+
+def test_a_search_that_fits_on_a_page_asks_once(kit, library):
+    h = make(kit, library, reading(kit))
+    h.run(kit.request("x"))
+    assert len([c for c in h.toolbox.log_calls if c[1] == "search" and c[2]["limit"] == 16]) == 1
+
+
+def test_an_event_time_that_is_no_time_is_not_repeated(kit, library):
+    hits = [{**EVENTS[0], "time": SECRET}, EVENTS[1]]
+    h = make(kit, library, reading(kit), answer={"ok": True, "text": json.dumps({"hits": hits, "count": 2})})
+    h.run(kit.request("x"))
+    sample = counted(h)["sample"]
+    assert sample["events"] == 2 and sample["oldest"] == sample["newest"] == "2026-12-01T10:00:05Z"
+    assert SECRET not in json.dumps(counted(h))
+
+
+def pages(moments, count, *, page=5, parts=4, end=1000, fail=None):
+    """What `count` pages of one query hold, and the calls they took."""
+    import asyncio
+
+    from web_harness.engine import logreader
+
+    calls = []
+
+    async def fetch(start, stop, offset):
+        calls.append((start, stop, offset))
+        if fail and fail(len(calls)):
+            raise RuntimeError
+        found = sorted((m for m in moments if start <= m < stop), reverse=True)
+        return found[offset:offset + page], len(found)
+
+    async def go():
+        search, out = logreader._Search(fetch, 0, end, page, parts), []
+        for wanted in count:
+            try:
+                out.append(await search.get(wanted))
+            except RuntimeError:
+                out.append(None)
+        return out
+
+    return asyncio.run(go()), calls
+
+
+def test_quiet_parts_leave_their_places_to_busy_ones():
+    burst = list(range(900, 930))
+    (first, second), _ = pages([10, *burst], [1, 2])
+    assert len(first) == 5 and 10 in first and len(second) == 5 and not set(first) & set(second)
+
+
+def test_pages_go_on_where_the_last_one_ended_until_every_event_was_given():
+    moments = list(range(0, 1000, 27))
+    got, _ = pages(moments, range(1, 11))
+    flat = [m for page in got for m in page]
+    assert sorted(flat) == moments and len(flat) == len(set(flat)) and [len(p) for p in got] == [5] * 7 + [3, 0, 0]
+
+
+def test_the_same_page_again_is_the_same_and_costs_nothing():
+    got, calls = pages(range(0, 1000, 10), [1, 1, 7, 2])
+    assert got[0] == got[1] and got[2] == got[3] and not set(got[0]) & set(got[2])
+    assert len(calls) == 5 and len(calls) == len(set(calls))  # one for the whole range, one for each part
+
+
+def test_a_failed_page_loses_no_event():
+    moments = list(range(0, 1000, 27))
+    got, _ = pages(moments, [1, *range(1, 10)], fail=lambda n: n == 4)
+    assert got[0] is None and sorted(m for page in got[1:] for m in page) == moments
+
+
+def test_one_part_is_newest_first():
+    got, _ = pages(range(0, 1000, 10), [1, 2], parts=1)
+    assert got == [[990, 980, 970, 960, 950], [940, 930, 920, 910, 900]]
 
 
 # --- counts over the whole time range ---------------------------------------------------------------------
@@ -433,7 +550,7 @@ def edit(old, new, name="source.toml"):
     (edit("[limits]", "[limit"), "source.toml:"), (edit("[limits]", "[limitz]"), "unknown keys limitz"),
     (edit('model = "coder"', 'model = "nobody"'), "not in the model index"),
     (edit('model = "coder"', 'model = "frontier/claude-fable-5-2"'), "must be a local one"),
-    (edit("page = 25", "page = 0"), "limits.page"), (edit('profile = "ssh.toml"', 'profile = "../ssh.toml"'), "must be a file name"),
+    (edit("page = 16", "page = 0"), "limits.page"), (edit("parts = 6", "parts = 25"), "limits.parts"), (edit('profile = "ssh.toml"', 'profile = "../ssh.toml"'), "must be a file name"),
     (edit('index = "example-ssh"', "from = 0"), "sets what the harness sets itself"),
     (edit('"username", "input"]', '"username"]'), "reads input, which fields does not list"),
     (edit("[counts]", "[limits.counts]"), "unknown keys counts"), (edit("top = 10", "top = 21"), "counts.top"),

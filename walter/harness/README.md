@@ -216,7 +216,8 @@ Security logs hold text that attackers wrote, some of it aimed at the AI that re
 - No chat, worker or team can use the log connection directly any more.
 - A chat on a local model gets the tool `ask_reader`. It starts a separate reader that can only search the logs and
   fill in a form. The chat gets categories, severities, times, addresses and counts, never text from a log.
-- The reader opens only a sample, so the harness also counts over the **whole** time range: totals, top addresses, a
+- The reader opens only a sample. The harness takes it from every part of the time range, not just the newest events, and
+  the report says which times it covers. Because it is a sample, the harness also counts over the **whole** time range: totals, top addresses, a
   timeline. It uses queries you write in the log source, such as "successful logins, by address".
 - You see everything: open the reader's run under the `ask_reader` card for its searches, the events and its notes.
 

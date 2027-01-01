@@ -18,9 +18,11 @@ total = "count"
 histogram = "histogram"         # optional: {"interval_s": 900, "buckets": [{"t": <Unix seconds>, "count": 12}, ...]}
 
 [limits]
-page = 25                       # events per search: at most what the tool allows
+page = 16                       # events per search: at most what the tool allows, and page x searches within events
 events = 100                    # events one question reads
 searches = 6
+parts = 6                       # a search with more matches than a page takes some from each of this many equal parts of
+                                # the time range; 1: only the newest. Each part is one more call to the log server
 hours = 168                     # the longest time range
 calls_per_minute = 100          # of all readers together. Stay below the rate limit of the log server
 
