@@ -115,7 +115,22 @@ Record the results in the PR.
 
 Walter, with chat and the API, is off from `start` until `stop` has finished. Both commands check each step and can be run again after a failure; after `start`, in any state, the way back is `stop`. If a card does not return to `vfio-pci`, `stop` does not start Walter: reboot the host.
 
-**Not run yet.** Only `status`, which changes nothing, ran on the host. This is a stand-in until `gpu-mode` has a research mode.
+This is a stand-in until `gpu-mode` has a research mode.
+
+On 2027-01-01 `start` ran to the end on the first try and the check ended with `SMOKE OK`:
+
+| Check | Result |
+|---|---|
+| Model load, bf16 | 20 s, 48 layers, d_model 3840 |
+| Split | 25 blocks on `cuda:0`, 23 on `cuda:1` |
+| Next token after "The Eiffel Tower is in the city of" | " Paris" |
+| Layer-24 residual stream | 96 token positions, all finite, mean norm 55090 |
+| Hook that scales the residual stream, layer 24 (`cuda:0`) and layer 25 (`cuda:1`) | logits move by 8.5 and 8.8; an identity hook leaves them alone |
+| SAE active features per token | 74 (the file is the medium-L0 SAE) |
+| SAE explained variance | 0.95 |
+| Peak GPU memory | 15.1 GiB on `cuda:0`, 9.6 GiB on `cuda:1` |
+
+`stop` then ran to the end on the first try: GPU0 went back to `vfio-pci`, `ai-mode` returned GPU1 and started Walter with both cards and 80 GiB, `coder` and `coder-fast` answered, and the judge resumed.
 
 ## Updating the environment
 
@@ -156,7 +171,7 @@ On 2026-12-08, in host mode on GPU1 (RTX 3090, 23.3 of 23.6 GiB free): `interp-s
 
 On 2027-01-01, on the host's CPU in the pinned environment: `smoke.py --device cpu` ended with `SMOKE OK` on Gemma 2 2B, including the new check that a hook can change the residual stream. `load_sae` read the Gemma Scope 2 file (65,536 features over 3,840 dimensions). TransformerLens built its bridge over a shrunk, randomly initialised copy of Gemma 3 12B's architecture: 48 layers, `blocks.24.hook_resid_post` reads and writes, and the logits equal the Hugging Face model's.
 
-Not tested: Gemma 3 12B with its real weights, and any model split over two cards (`smoke.py --n-devices 2`). TransformerLens refuses a split between a card and the CPU, so that check needs both cards on the host.
+TransformerLens refuses a split between a card and the CPU, so the run on Gemma 3 12B's real weights needs both cards on the host: see [Both cards, by hand](#both-cards-by-hand).
 
 Not tested: `interp-session smoke --it` (step 5, the chat model), the work volume's ownership inside the container, and JupyterLab behind the proxy device.
 
