@@ -55,6 +55,17 @@ def test_the_sae_is_pinned_by_sha256_and_smoke_reads_what_is_fetched():
         assert f'"{repo}"' in smoke
 
 
+def test_smoke_reads_both_sae_formats_and_can_split_a_model_over_cards():
+    smoke = (HERE / "smoke.py").read_text()
+    assert '.endswith(".safetensors")' in smoke and "np.load(path)" in smoke       # Gemma Scope 2, Gemma Scope
+    assert '"--n-devices"' in smoke and "n_devices=n_devices" in smoke
+    # a split and an explicit device are mutually exclusive in TransformerLens: the split call names no device
+    split = smoke[smoke.index("if n_devices > 1:"):smoke.index("else:", smoke.index("if n_devices > 1:"))]
+    assert "device=" not in split
+    sae = [r for r in weight_rows() if r[0].startswith("google/gemma-scope-2-12b-it@") and r[1].endswith(".safetensors")]
+    assert len(sae) == 1
+
+
 @pytest.fixture
 def fetch(tmp_path):
     dest = tmp_path / "interp"
@@ -267,6 +278,17 @@ def test_stop_hands_the_card_back_through_the_helper(session, tmp_path):
 
 
 def test_url_and_shell_need_a_running_container(session):
-    for cmd in ("url", "shell", "smoke"):
+    for cmd in ("url", "shell", "smoke", "run"):
         r = session(cmd)
         assert r.returncode == 1 and "is not running" in r.stderr, cmd
+
+
+def test_two_gpu_check_parses_prints_its_usage_and_never_starts_walter_before_gpu0_is_back():
+    script = HERE / "two-gpu-check"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    text = script.read_text()
+    stop = text[text.index("cmd_stop() {"):text.index("case ${1:-} in")]
+    # ai-mode starts Walter; it must come after the check that GPU0 is on vfio-pci
+    assert stop.index('[[ $(driver "$GPU0") == vfio-pci ]]') < stop.index('"$GPU_MODE" ai')
+    assert "Do NOT start Walter" in stop
+    assert "two-gpu-check" in (HERE / "README.md").read_text()

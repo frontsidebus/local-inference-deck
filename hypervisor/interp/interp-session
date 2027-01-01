@@ -8,6 +8,7 @@
 #   interp-session url      print JupyterLab's address with its token (a secret: it lets a browser run code)
 #   interp-session shell    a shell in the container as the interp user, in /work
 #   interp-session smoke    run /opt/interp/smoke.py: load Gemma 2 2B on the GPU, cache activations, apply the SAE
+#   interp-session run CMD  run a command in the container as the interp user, in /work, with the offline environment
 #
 # The two containers share one 24 GB card, one at a time: while interp runs, llama-swap in the inference
 # container (and the gateway route host/qwen4) is off. ai-mode stops whichever is running and takes the card back.
@@ -81,8 +82,11 @@ cmd_shell() { need_running; as_interp bash -l; }
 
 cmd_smoke() { need_running; shift || true; as_interp python /opt/interp/smoke.py "$@"; }
 
+cmd_run() { need_running; shift || true; (($#)) || die "run needs a command"; as_interp "$@"; }
+
 case ${1:-} in
     start|stop|status|url|shell) "cmd_$1" ;;
     smoke) cmd_smoke "$@" ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    run) cmd_run "$@" ;;
+    *) sed -n '2,14p' "$0"; exit 2 ;;
 esac
