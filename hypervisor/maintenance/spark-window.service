@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly update window: disk copy, Walter, this machine (never reboots this machine)
+After=libvirtd.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spark-window run
+TimeoutStartSec=14h
+Nice=10
+IOSchedulingClass=idle
+SyslogIdentifier=spark-window

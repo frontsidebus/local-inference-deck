@@ -1,0 +1,6 @@
+[Unit]
+Description=Show open update alerts and a pending reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spark-window remind

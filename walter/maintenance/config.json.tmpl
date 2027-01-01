@@ -1,0 +1,52 @@
+{
+ "state_dir": "/var/lib/spark-maintenance",
+ "pins": "/usr/local/lib/spark-maintenance/pins.py",
+ "update_check": "/usr/local/sbin/spark-update-check.py",
+ "compose_glob": "/srv/*/compose.yaml",
+ "disk_copy_max_hours": 6,
+ "min_age_days": 3,
+ "idle_wait_seconds": 1800,
+ "image_wait_seconds": 420,
+ "boot_wait_seconds": 1200,
+ "settle_seconds": 30,
+ "gpus": 2,
+ "free_gib": {"/": 25, "/boot": 0.25, "${MODELS_DIR}": 20},
+ "backups": [
+  ["spark-backup.service", "${MODELS_DIR}/backups/LAST_OK"]
+  @@if RESTIC_BUCKET@@
+  ,["spark-offsite.service", "/var/lib/spark-offsite/LAST_OK"]
+  @@endif@@
+ ],
+ "restore_test": "/usr/local/sbin/spark-backup-restore-test.sh",
+ "units": ["docker", "llama-swap", "wg-quick@wg0", "docker-user-rules", "nvidia-persistenced"],
+ "http_checks": [
+  "http://${BACKEND_WG_IP}:4000/health/liveliness",
+  "http://${BACKEND_WG_IP}:3000/health",
+  "http://${BACKEND_WG_IP}:1411/.well-known/openid-configuration",
+  "http://${BACKEND_WG_IP}:3200/healthz",
+  "http://127.0.0.1:9090/-/ready"
+ ],
+ "gateway": "http://${BACKEND_WG_IP}:4000",
+ "gateway_keys": ["/srv/gateway/keys/traces-console.key", "/srv/gateway/keys/digest.key", "/srv/gateway/keys/open-webui.key"],
+ "models": ["coder", "coder-fast"],
+ "llama_swap": "http://${BACKEND_WG_IP}:8080",
+ "llama_swap_key": "/etc/llama-swap/api-key",
+ "harness_db": "/srv/harness/state/harness.db",
+ "nvidia_proc": "/proc/driver/nvidia/version",
+ "boot_id": "/proc/sys/kernel/random/boot_id",
+ "reboot_required": "/var/run/reboot-required",
+ "images": {
+  "docker.io/postgres": {"mode": "auto", "stop": ["litellm", "db"], "volumes": ["gateway_pgdata"]},
+  "docker.io/prom/prometheus": {"mode": "auto"},
+  "docker.io/prom/node-exporter": {"mode": "auto"},
+  "docker.io/prom/blackbox-exporter": {"mode": "auto"},
+  "docker.io/grafana/grafana": {"mode": "auto", "volumes": ["monitoring_grafana-data"]},
+  "docker.io/python": {"mode": "auto"},
+  "docker.io/alpine": {"mode": "auto"},
+  "ghcr.io/google/cadvisor": {"mode": "auto"},
+  "nvcr.io/nvidia/k8s/dcgm-exporter": {"mode": "auto"},
+  "ghcr.io/berriai/litellm": {"mode": "merge", "stop": ["litellm", "db"], "volumes": ["gateway_pgdata"]},
+  "ghcr.io/open-webui/open-webui": {"mode": "merge", "volumes": ["webui_open-webui-data"]},
+  "ghcr.io/pocket-id/pocket-id": {"mode": "merge", "volumes": ["webui_pocket-id-data"]}
+ }
+}

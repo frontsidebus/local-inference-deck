@@ -1,0 +1,10 @@
+[Unit]
+Description=Spark/Walter update window (started by the hypervisor, never by a timer)
+Documentation=file:/usr/local/lib/spark-maintenance/README.md
+After=docker.service llama-swap.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spark-maintenance run
+TimeoutStartSec=8h
+SyslogIdentifier=spark-maintenance

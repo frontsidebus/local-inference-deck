@@ -102,7 +102,7 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 
 ## 8. Report-only update checks
 
-**Date:** 2026-10-01 · **Status:** accepted
+**Date:** 2026-10-01 · **Status:** superseded by [20](#20-a-weekly-update-window-with-tests-and-automatic-rollback)
 
 **Decision.** Pin everything by digest; run a weekly checker that reports digest drift, new releases and security advisories, but never changes anything. Only Ubuntu security packages update automatically.
 
@@ -282,3 +282,25 @@ Short records of the choices behind gen3. Each says what was decided, why, and w
 **Not done.** A per-key opt-out from the trace store: with that store on, conversations are recorded in it. Client certificates for kits. Banning addresses that guess tokens (a token has 256 random bits).
 
 **Revisit when** kits can hold a client certificate, a second path needs the exception, or WISP is used by people who must not be in the trace store.
+
+## 20. A weekly update window with tests and automatic rollback
+
+**Date:** 2027-01-01 · **Status:** accepted · **Replaces:** [8](#8-report-only-update-checks)
+
+**Context.** Report-only checks did not get updates installed: published advisories for two web-facing services stayed open for weeks. What did update by itself did harm: the nightly Ubuntu job replaced the NVIDIA driver without a reboot, and the local models were down until someone noticed. And a weekly full backup had been skipped while systemd showed success.
+
+**Decision.** One window a week, started by the hypervisor ([README](../hypervisor/maintenance/README.md), [Walter's side](../walter/maintenance/README.md.tmpl)):
+
+- **Backups are a gate, with proof.** A full disk copy and a new application backup that restores, both made in this run and read from their own records, not from an exit code.
+- **Small image updates install by themselves** when they fix a published advisory or rebuild the same version. LiteLLM, Open WebUI and Pocket-ID change their databases, so they wait for a merge. llama.cpp and llama-swap stay behind the evals.
+- **Test, put back, then alert.** An image goes back with a copy of its data. Packages go back from saved files, with at most one extra reboot.
+- **Walter reboots itself when idle. The hypervisor never does:** it is somebody's workstation, so it reminds.
+- **Digest pins stay.** Installed updates are written back as a pull request; until it is merged, `walter/deploy.sh` keeps them.
+- **The nightly Ubuntu job** no longer touches the NVIDIA driver, the kernel or Docker.
+- **One local backup** where an offsite copy exists; the history is offsite.
+
+**Cost.** A bad release that passes the tests is installed without a person reading its notes; the 3-day minimum age and the small steps limit that. A driver, kernel or Docker fix can wait up to a week. The window holds root on both machines and uses the owner's GitHub sign-in to open the pull request.
+
+**Not done.** Alerts to a phone. Automatic rollback of a kernel that does not boot. The edge host (unattended upgrades cover it).
+
+**Revisit when** an update passes the tests and still breaks something (add that test), or windows are often put off.

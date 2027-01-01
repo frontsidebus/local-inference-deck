@@ -70,7 +70,7 @@ TRACES_CONSOLE_UID=10003                       # the traces console's user (walt
 HARNESS_UID=10004                              # the web harness app's user (walter/harness/web/Dockerfile)
 HARNESS_MCP_UID=10005                          # its MCP servers' user (walter/harness/mcp/Dockerfile)
 WISP_UID=10006                                 # WISP's user (walter/wisp/compose.yaml)
-APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables)
+APT_PKGS=(docker.io docker-compose-v2 wireguard-tools ufw xfsprogs zstd jq curl python3 python3-yaml gettext-base iptables rsync dpkg-repack)
 
 # ---- options -------------------------------------------------------------------------
 DRY=0 DESTDIR="" SITE_ENV_FILE="$REPO/site.env" SKIP_PKGS=0 NO_START=0 WITH_HERMES=0 REBUILD=0
@@ -265,7 +265,7 @@ USER_HOME=${USER_HOME:-/home/$BACKEND_SSH_USER}
 step "render templates"
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/walter-render.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
-COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telemetry backup update-check firewall hermes)
+COMPONENTS=(base wireguard llama-swap models maya gateway webui monitoring telemetry backup update-check maintenance firewall hermes)
 [[ $DIGEST == 1 ]] && COMPONENTS+=(digest)
 [[ $SANDBOXKEY == 1 ]] && COMPONENTS+=(sandbox-key)
 [[ $TRACES == 1 ]] && COMPONENTS+=(traces)
@@ -315,6 +315,14 @@ if [[ $OFFSITE == 0 ]]; then
 fi
 if [[ $SANDBOXKEY == 0 ]]; then
   say "  sandbox-key: off (SANDBOX_KEY_SECRET is empty in site.env); skipping walter/sandbox-key"
+fi
+# Images the update window installed before the repo's pin caught up (walter/maintenance/pins.py)
+if [[ -e $T/var/lib/spark-maintenance/overrides.json ]]; then
+  python3 "$HERE/maintenance/pins.py" overlay "$STAGE" --overrides "$T/var/lib/spark-maintenance/overrides.json" \
+    || die "cannot apply the update window's image pins (/var/lib/spark-maintenance/overrides.json)"
+fi
+if [[ $LIVE == 1 && $DRY == 0 ]] && systemctl is-active -q spark-maintenance.service spark-maintenance-resume.service 2>/dev/null; then
+  die "the update window is running (spark-maintenance status): deploy when it is done"
 fi
 say "  rendered to $STAGE"
 
@@ -714,6 +722,14 @@ install_file "$S/update-check/spark-update-check.service" /etc/systemd/system/sp
 install_file "$S/update-check/spark-update-check.timer" /etc/systemd/system/spark-update-check.timer 0644 root root units
 install_file "$S/update-check/90-spark-updates" /etc/update-motd.d/90-spark-updates      0755 root root
 install_file "$S/update-check/README.md"        /var/lib/spark-update-check/README.md     0644 root root
+install_file "$S/maintenance/spark_maintenance.py" /usr/local/sbin/spark-maintenance      0750 root root
+install_file "$S/maintenance/pins.py"           /usr/local/lib/spark-maintenance/pins.py  0644 root root
+install_file "$S/maintenance/README.md"         /usr/local/lib/spark-maintenance/README.md 0644 root root
+install_file "$S/maintenance/config.json"       /etc/spark-maintenance/config.json        0644 root root
+install_file "$S/maintenance/spark-maintenance.service" /etc/systemd/system/spark-maintenance.service 0644 root root units
+install_file "$S/maintenance/spark-maintenance-resume.service" /etc/systemd/system/spark-maintenance-resume.service 0644 root root units
+install_file "$S/maintenance/52spark-unattended-upgrades" /etc/apt/apt.conf.d/52spark-unattended-upgrades 0644 root root
+mkdir_p /var/lib/spark-maintenance 0755 root root
 
 if [[ $SANDBOXKEY == 1 ]]; then
   install_file "$S/sandbox-key/spark-sandbox-key.py"      /usr/local/sbin/spark-sandbox-key.py              0750 root root
@@ -776,7 +792,7 @@ gs_args=(walter --site-env "$SITE_ENV_FILE"); [[ $DRY == 1 ]] && gs_args+=(--dry
 step "systemd + firewall"
 run systemctl daemon-reload
 run systemctl enable nvidia-persistenced.service wg-quick@wg0.service docker-user-rules.service docker.service \
-    llama-swap.service spark-backup.timer spark-update-check.timer
+    llama-swap.service spark-backup.timer spark-update-check.timer spark-maintenance-resume.service
 run /usr/local/sbin/ufw-rules.sh
 if [[ $NO_START == 0 ]]; then
   # Restart the GPU persistence daemon only when its drop-in changed in this run; otherwise just make sure it runs.

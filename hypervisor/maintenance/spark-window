@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""spark-window -- the weekly update window, from the hypervisor. Installed by maintenance-setup.sh.
+
+  sudo spark-window run [--now]   the window (spark-window.timer: Tuesday 04:00 local; Wednesday to Friday only when
+                                  the week's run was put off). --now ignores that this week is already done
+  spark-window status             the last run, open alerts, whether this machine needs a reboot
+  sudo spark-window ack           clear the alerts
+  spark-window remind             show open alerts as desktop notifications (a user timer calls it)
+
+Order: a full copy of Walter's system disk (host-backup), then Walter's own window (walter/maintenance), then this
+machine's packages (host-patch), then one pull request for the image pins. Every step needs the one before it.
+It NEVER reboots this machine: it reminds the owner, whose command is `sudo host-patch reboot`.
+"""
+import datetime as dt
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+CONFIG = Path("/etc/spark-window.json")           # {"owner": ..., "repo": https url}
+STATE = Path("/var/lib/spark-window/state.json")
+REBOOT = Path("/var/run/reboot-required")
+HOST_BACKUP, HOST_PATCH = "/usr/local/sbin/host-backup", "/usr/local/sbin/host-patch"
+BACKUP_STATUS = Path("/var/lib/host-backup/status.json")
+COPIES = Path("/backup/host-backup/walter")
+RUNS = Path("/var/lib/host-patch")
+MAX_COPY_AGE = dt.timedelta(hours=4)
+WINDOW_SECONDS, LOST_SECONDS = 6 * 3600, 1800
+
+
+class Stop(Exception):
+    def __init__(self, result, why):
+        super().__init__(why)
+        self.result = result
+
+
+def now():
+    return dt.datetime.now().astimezone()
+
+
+class Window:
+    def __init__(self, cfg, state=STATE):
+        self.cfg, self.path = cfg, state
+        self.owner = pwd.getpwnam(cfg["owner"])
+        self.home = Path(self.owner.pw_dir)
+        try:
+            self.state = json.loads(state.read_text())
+        except FileNotFoundError:
+            self.state = {}
+
+    # ---- plumbing --------------------------------------------------------------------------------------------
+    def save(self, **kw):
+        self.state.update(kw)
+        tmp = self.path.with_name("state.tmp")
+        tmp.write_text(json.dumps(self.state, indent=1))
+        tmp.chmod(0o644)
+        os.replace(tmp, self.path)
+
+    def say(self, msg):
+        print("spark-window: " + msg, flush=True)
+
+    def run(self, cmd, timeout=600, input=None, cwd=None, env=None):
+        try:
+            p = subprocess.run(cmd, input=input, stdin=subprocess.DEVNULL if input is None else None, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, cwd=cwd,
+                               errors="replace", env=env, start_new_session=True)
+            return p.returncode, p.stdout
+        except subprocess.TimeoutExpired:
+            return 124, "timed out"
+        except OSError as e:
+            return 127, str(e)
+
+    def as_owner(self, cmd, **kw):
+        """As the owner, with the owner's session bus (desktop notifications, the gh keyring)."""
+        if os.geteuid() == self.owner.pw_uid:
+            return self.run(cmd, **kw)
+        rt = "/run/user/%d" % self.owner.pw_uid
+        return self.run(["sudo", "-H", "-u", self.owner.pw_name, "env", "XDG_RUNTIME_DIR=" + rt,
+                         "DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus" % rt, *cmd], **kw)
+
+    def site(self, key):
+        v = ""
+        for line in (self.home / ".config/deck/site.env").read_text().splitlines():
+            if line.startswith(key + "="):
+                v = re.sub(r"\s+#.*$", "", line.split("=", 1)[1]).strip("\"' ")
+        if not v:
+            raise Stop("failed", "%s is missing in site.env" % key)
+        return v
+
+    def walter(self, cmd, input=None, timeout=60):
+        target = "%s@%s" % (self.site("BACKEND_SSH_USER"), self.site("BACKEND_LAN_IP"))
+        return self.as_owner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", target, cmd],
+                             input=input, timeout=timeout)
+
+    def notify(self, title, body, urgency="critical"):
+        return self.as_owner(["notify-send", "-a", "Spark updates", "-u", urgency, title, body], timeout=20)[0] == 0
+
+    def alert(self, title, body):
+        """Kept until `ack`, and shown again every day: a notification at 4 in the morning is easily missed."""
+        self.say("ALERT %s: %s" % (title, body))
+        self.save(alerts=self.state.get("alerts", []) + [{"at": now().isoformat(timespec="minutes"),
+                                                          "title": title, "body": body}])
+        self.notify(title, body)
+
+    # ---- steps -----------------------------------------------------------------------------------------------
+    def precheck(self):
+        if (self.home / ".local/state/gpu-mode").exists():
+            raise Stop("deferred", "the second GPU is lent out (game mode or host mode)")
+        rc, out = self.run(["virsh", "-q", "-c", "qemu:///system", "domstate", self.site("WALTER_DOMAIN")])
+        if rc or out.strip() != "running":
+            raise Stop("failed", "Walter is not running")
+
+    def disk_copy(self):
+        """A full copy of Walter's disk made for this window. -> its time. host-backup exits 0 when it skips, so only
+        its own record of a completed copy counts."""
+        def last():
+            try:
+                j = json.loads(BACKUP_STATUS.read_text())["walter"]
+                return dt.datetime.fromisoformat(j["last_ok"]) if j["result"] == "ok" else None
+            except (OSError, ValueError, KeyError):
+                return None
+        t = last()
+        if t and now() - t < MAX_COPY_AGE:
+            return t
+        start = now().replace(microsecond=0)
+        self.say("copying Walter's system disk")
+        rc, out = self.run([HOST_BACKUP, "walter", "--yes", "--no-banner"], 4 * 3600,
+                           env={**os.environ, "HOST_BACKUP_OWNER": self.owner.pw_name})
+        t = last()
+        if rc or not t or t < start:
+            raise Stop("failed", "no new copy of Walter's disk was made, so nothing was updated "
+                                 "(journalctl -u spark-window)")
+        return t
+
+    def merged_pins(self):
+        """The image pins on main: what the owner has merged."""
+        with tempfile.TemporaryDirectory() as d:
+            os.chown(d, self.owner.pw_uid, self.owner.pw_gid)
+            if self.clone(d + "/repo"):
+                self.say("could not read the repo: merged pins wait for the next window")
+                return []
+            refs = set()
+            for f in sorted(Path(d, "repo/walter").glob("*/compose.yaml.tmpl")):
+                rc, out = self.as_owner(["python3", "-I", d + "/repo/walter/maintenance/pins.py", "list"],
+                                        input=f.read_text())
+                if rc == 0:
+                    refs.update(json.loads(out))
+            return sorted(refs)
+
+    def clone(self, to):
+        return self.as_owner(["git", "clone", "-q", "--depth", "1", "--branch", "main", self.cfg["repo"], to],
+                             timeout=300)[0]
+
+    def update_walter(self, copied):
+        req = {"disk_copy": copied.isoformat(), "approved": self.merged_pins()}
+        rc, out = self.walter("sudo -n /usr/local/sbin/spark-maintenance submit", json.dumps(req))
+        if rc:
+            raise Stop("failed", "Walter did not accept the update: " + out.strip()[-200:])
+        self.say("Walter's window started")
+        end, seen = time.monotonic() + WINDOW_SECONDS, time.monotonic()
+        while time.monotonic() < end:
+            time.sleep(20)
+            rc, out = self.walter("cat /var/lib/spark-maintenance/state.json")
+            try:
+                st = json.loads(out) if rc == 0 else None
+            except ValueError:
+                st = None
+            if st:
+                seen = time.monotonic()
+                if st.get("phase") == "done":
+                    return st
+            elif time.monotonic() - seen > LOST_SECONDS:
+                raise Stop("failed", "Walter has not answered for 30 minutes. Open its console in virt-manager. The "
+                                     "full copy from before the update: host-backup restore")
+        raise Stop("failed", "Walter's update is still running after 6 hours")
+
+    def drop_old_copies(self, copied):
+        """After a good update only the newest full copy stays, and only if it is this window's."""
+        if not COPIES.is_dir():
+            self.say("no copies in %s: nothing to tidy" % COPIES)
+            return
+        names = sorted(p.name for p in COPIES.iterdir() if re.fullmatch(r"\d{8}-\d{6}", p.name) and p.is_dir())
+        if not names or not (COPIES / names[-1] / "vda.qcow2").is_file():
+            return
+        made = dt.datetime.strptime(names[-1], "%Y%m%d-%H%M%S").astimezone()
+        if not dt.timedelta(0) <= copied - made < dt.timedelta(hours=4):
+            return
+        for n in names[:-1]:
+            self.say("removing the older copy " + n)
+            shutil.rmtree(COPIES / n)
+
+    def update_host(self):
+        for attempt in range(6):
+            rc, out = self.run([HOST_PATCH, "apply", "--yes", "--no-banner"], 3 * 3600,
+                               env={**os.environ, "SUDO_USER": self.owner.pw_name, "NO_COLOR": "1"})
+            bad = [line.strip() for line in out.splitlines() if "[FAIL]" in line]
+            if not (rc and len(bad) == 2 and "judge review" in bad[0]):     # the check, and the line that stops
+                break
+            time.sleep(120)         # a judge review takes a few minutes
+        print(out, flush=True)
+        if rc:
+            raise Stop("failed", "this machine's packages were not updated: " + "; ".join(bad)[:300])
+
+    def pull_request(self, st):
+        """One PR that brings the repo to what Walter runs, plus the updates that wait for the owner's merge."""
+        refs = {c["key"]: c for c in st.get("installed", []) if c["why"] != "merged"}
+        refs.update({c["key"]: c for c in st.get("waiting", [])})
+        if not refs:
+            return None
+        gh_repo = re.sub(r"^https://github\.com/|\.git$", "", self.cfg["repo"])
+        rc, out = self.as_owner(["gh", "pr", "list", "-R", gh_repo, "--json", "number,headRefName", "--limit", "100"])
+        if rc:
+            raise RuntimeError("gh: " + out.strip()[-200:])
+        for p in json.loads(out):
+            if p["headRefName"].startswith("auto/image-updates"):
+                return "pull request #%d from an earlier week still waits for you" % p["number"]
+        waits = {c["key"] for c in st.get("waiting", [])}
+        rows = ["| `%s` | %s | %s | %s | %s |" % (k, c["old_tag"], c["tag"], c["why"],
+                "**waits for this merge**" if k in waits else "already installed and tested")
+                for k, c in sorted(refs.items())]
+        body = ("Opened by the weekly update window (`hypervisor/maintenance`).\n\n"
+                "| Image | From | To | Why | State |\n|---|---|---|---|---|\n" + "\n".join(rows) +
+                "\n\n**Merging is the approval.** The next window installs what is on `main`, tests it, and puts the old "
+                "version and its data back if a test fails. Read the release notes of the waiting images first.\n")
+        with tempfile.TemporaryDirectory() as d:
+            os.chown(d, self.owner.pw_uid, self.owner.pw_gid)
+            repo, branch = d + "/repo", "auto/image-updates-" + now().strftime("%Y%m%d")
+            if self.clone(repo):
+                raise RuntimeError("could not clone the repo")
+            steps = [
+                (["git", "checkout", "-q", "-b", branch], None),
+                (["tee", d + "/refs.json"], json.dumps([c["new"] for c in refs.values()])),
+                (["python3", "-I", "walter/maintenance/pins.py", "repin", ".", "--refs", d + "/refs.json"], None),
+                (["bash", "scripts/check-sanitized.sh"], None),
+                (["git", "commit", "-q", "-a", "-m", "walter: image updates from the weekly window"], None),
+                (["git", "-c", "credential.helper=!gh auth git-credential", "push", "-q", "origin", branch], None),
+                (["gh", "pr", "create", "-R", gh_repo, "--head", branch, "--base", "main",
+                  "--title", "walter: image updates from the weekly window", "--body", body], None)]
+            for cmd, data in steps:
+                rc, out = self.as_owner(cmd, cwd=repo, input=data, timeout=300)
+                if "repin" in cmd and not rc and not out.strip():
+                    return None                      # the repo already has all of it
+                if rc:
+                    raise RuntimeError("%s: %s" % (" ".join(cmd[:3]), out.strip()[-200:]))
+            return "pull request: " + out.strip().splitlines()[-1]
+
+    # ---- commands --------------------------------------------------------------------------------------------
+    def cmd_run(self, force=False):
+        week = "%d-W%02d" % now().isocalendar()[:2]
+        if self.state.get("done_week") == week and not force:
+            self.say("this week's window is done")
+            return 0
+        self.save(started=now().isoformat(timespec="seconds"), result="running", message="")
+        notes, result = [], "ok"
+        try:
+            self.precheck()
+            copied = self.disk_copy()
+            st = self.update_walter(copied)
+            result = st["result"]
+            notes.append("Walter: " + st["message"])
+            if result == "deferred":
+                raise Stop("deferred", st["message"])
+            if result == "failed":
+                raise Stop("failed", "Walter: " + st["message"])
+            if result == "rolled-back":
+                self.alert("An update was rolled back", st["message"])
+            self.drop_old_copies(copied)
+            try:
+                pr = self.pull_request(st)
+                if pr:
+                    notes.append(pr)
+            except (RuntimeError, ValueError, KeyError) as e:
+                self.alert("The update pull request could not be opened", str(e))
+            self.update_host()
+            notes.append("this machine: updated")
+        except Stop as e:
+            result = e.result
+            if result == "deferred" and now().isoweekday() < 5:
+                notes.append("put off until tomorrow: " + str(e))
+            else:
+                self.alert("Weekly updates: " + ("not done this week" if result == "deferred" else "failed"), str(e))
+        except Exception as e:      # noqa: BLE001  (a bug must end in an alert)
+            result = "failed"
+            self.alert("Weekly updates: failed", "%s: %s" % (type(e).__name__, e))
+        kw = {} if result == "deferred" else {"done_week": week}
+        self.save(result=result, message="; ".join(notes), finished=now().isoformat(timespec="seconds"), **kw)
+        self.say("%s: %s" % (result, self.state["message"]))
+        if result != "failed" and notes:
+            self.notify("Weekly updates: " + result, self.state["message"], "normal")
+        self.cmd_remind(only_reboot=True)
+        return 1 if result == "failed" else 0
+
+    def reboot_needed(self):
+        if not REBOOT.exists():
+            return None
+        try:
+            return " ".join(sorted(set(Path(str(REBOOT) + ".pkgs").read_text().split())))
+        except OSError:
+            return "updates"
+
+    def cmd_remind(self, only_reboot=False):
+        if not only_reboot:
+            for a in self.state.get("alerts", []):
+                self.notify(a["title"], "%s\n(%s; clear with: sudo spark-window ack)" % (a["body"], a["at"]))
+        r = self.reboot_needed()
+        if r:
+            self.notify("This computer needs a reboot", "For: %s. When it suits you: sudo host-patch reboot (shuts Walter "
+                        "down cleanly first), then sudo host-patch verify" % r, "normal")
+        return 0
+
+    def cmd_status(self):
+        s = self.state
+        print("last run: %s  %s\n  %s" % (s.get("started", "never"), s.get("result", ""), s.get("message", "")))
+        for a in s.get("alerts", []):
+            print("ALERT %s  %s: %s" % (a["at"], a["title"], a["body"]))
+        r = self.reboot_needed()
+        print("reboot: " + ("needed for %s (sudo host-patch reboot)" % r if r else "not needed"))
+        return 0
+
+    def cmd_ack(self):
+        self.save(alerts=[])
+        return 0
+
+
+def main(argv):
+    if argv not in (["run"], ["run", "--now"], ["status"], ["ack"], ["remind"]):
+        print(__doc__)
+        return 2
+    w = Window(json.loads(CONFIG.read_text()))
+    if argv[0] in ("status", "remind"):
+        return getattr(w, "cmd_" + argv[0])()
+    if os.geteuid() != 0:
+        print("run it with sudo", file=sys.stderr)
+        return 1
+    with open("/run/spark-window.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("the window is running", file=sys.stderr)
+            return 1
+        return w.cmd_ack() if argv[0] == "ack" else w.cmd_run("--now" in argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

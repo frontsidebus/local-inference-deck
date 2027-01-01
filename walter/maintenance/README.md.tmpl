@@ -1,0 +1,50 @@
+# Walter's update window
+
+`spark-maintenance` updates Walter once a week. The hypervisor starts it (`hypervisor/maintenance`), normally on
+Tuesday at 04:00 its local time, after it has made a full copy of Walter's system disk. There is no timer here.
+
+## What happens
+
+1. **Gates.** Nothing changes unless the disk copy is less than 6 hours old, no package is half installed, there is
+   disk space, Walter is idle (no chat turn, no model generating), every test passes, and a new backup made now
+   restores. A job's exit code is not trusted: its own `LAST_OK` record must be newer than this run.
+2. **Container images**, one at a time. Services whose image can change their data are stopped and their volume copied
+   first. If a test fails, the old image and that copy come back, and the image is not tried again by itself.
+3. **Ubuntu packages**, including the kernel and the NVIDIA driver. The old packages are saved first.
+4. **A reboot**, only when needed and only when idle.
+5. **The same tests again.** If they fail after the reboot, the old packages are put back and Walter reboots once more.
+
+The tests: every container healthy, both GPUs visible, the web services and system units up, and a real answer from
+`coder` and `coder-fast` through the gateway.
+
+## Which images install by themselves
+
+| | Images | Rule |
+|---|---|---|
+| By themselves | Postgres, Prometheus and its exporters, Grafana, the Python and Alpine images | a rebuild of the same version, or the smallest step within the same major version that fixes a published advisory; at least 3 days old |
+| After your merge | LiteLLM, Open WebUI, Pocket-ID, and any image not listed in the config | the window proposes them in a pull request; what is on `main` is installed in the next window, with the same tests and rollback |
+| Never here | llama.cpp, llama-swap | reported by `spark-update-check`; they change model behaviour, so they need the evals |
+
+An image that was installed here before the repo has it is kept in `/var/lib/spark-maintenance/overrides.json`.
+`walter/deploy.sh` reads that file, so a deploy does not undo it. Once the repo's pin changes, the repo wins.
+
+Ubuntu's nightly `unattended-upgrades` still installs small security fixes, but not the NVIDIA driver, the kernel or
+Docker (`/etc/apt/apt.conf.d/52spark-unattended-upgrades`).
+
+## Commands
+
+```bash
+cat /var/lib/spark-maintenance/state.json       # last run: result, message, log
+sudo spark-maintenance plan                     # what the container step would do now; changes nothing
+sudo spark-maintenance check                    # run the tests now (asks each model for one short answer)
+journalctl -u spark-maintenance -u spark-maintenance-resume
+sudo rm /var/lib/spark-maintenance/refused.json # let images that failed before be tried again
+```
+
+## What it cannot undo by itself
+
+- **A new kernel that does not boot.** Choose the older kernel in the boot menu (virt-manager console), or restore the
+  disk copy on the hypervisor.
+- **A package whose old version could not be saved.** The log says how many. For NVIDIA packages the upgrade is
+  refused instead.
+- **New packages that were added** stay installed after a rollback; only changed ones go back.

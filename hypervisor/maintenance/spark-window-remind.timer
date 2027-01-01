@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily reminder of open update alerts and a pending reboot
+
+[Timer]
+OnCalendar=*-*-* 10:00
+OnStartupSec=5min
+
+[Install]
+WantedBy=timers.target
