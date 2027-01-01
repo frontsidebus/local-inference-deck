@@ -53,6 +53,9 @@ services:
       - ./litellm.yaml:/app/config.yaml:ro
       # pre-call hook: rewrites mid-conversation system messages (Claude Code) for the Qwen templates
       - ./hooks/spark_hooks.py:/app/spark_hooks.py:ro
+      # research mode's flag (spark_hooks.py RESEARCH_FLAG): the hypervisor's gpu-mode writes ./research/on.
+      # Read-only here; an empty directory means "not in research mode"
+      - ./research:/app/research:ro
       # @@if SPARK_TRACES_HOST@@
       # success/failure logger: one document per call to the trace store, full content (walter/traces/README.md)
       - ./hooks/spark_traces.py:/app/spark_traces.py:ro

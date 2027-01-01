@@ -917,3 +917,126 @@ def test_fallback_stays_readable_for_the_trace_logger_after_the_header_hook():
         hook_as(_Key(spend=60.0), {"model": "frontier/gpt-6-luna", "litellm_call_id": "b-%d" % i, "messages": []},
                 "aresponses")
     assert len(H._fallback_log) == H._FALLBACK_CALLS_MAX and H.fallback_requested("t-1") is None   # bounded
+
+
+# --- research fallback ------------------------------------------------------------------
+# The only path on which a request for a local model leaves the machine: every doubt must end in "no".
+
+class RKey:
+    def __init__(self, metadata=None, spend=0.0, key_alias="digest"):
+        self.metadata, self.spend, self.key_alias = metadata, spend, key_alias
+
+
+OPTED = {"kind": "harness", "research_budget_usd": 10.0}
+
+
+@pytest.fixture
+def research(tmp_path, monkeypatch):
+    """Research mode on: the flag holds this boot's id. Returns the flag path."""
+    boot, flag = tmp_path / "boot_id", tmp_path / "on"
+    boot.write_text("0f2c1e6a-1111-2222-3333-444455556666\n")
+    flag.write_text(boot.read_text())
+    monkeypatch.setattr(H, "BOOT_ID", str(boot))
+    monkeypatch.setattr(H, "RESEARCH_FLAG", str(flag))
+    H.frontier_state.reset()
+    H._research_calls.clear()
+    yield flag
+    H.frontier_state.reset()
+
+
+def hook(key, data, call_type="acompletion"):
+    return asyncio.run(H.proxy_handler_instance.async_pre_call_hook(key, None, data, call_type))
+
+
+def chat(model="coder", **more):
+    return dict({"model": model, "messages": [{"role": "user", "content": "hi"}], "litellm_call_id": "c1"}, **more)
+
+
+@pytest.mark.parametrize("model", ["coder", "coder-fast", "vision", "Coder"])
+def test_an_opted_in_key_is_rerouted_in_research_mode(research, model):
+    d = hook(RKey(OPTED), chat(model, chat_template_kwargs={"enable_thinking": False}, top_k=20,
+                               extra_body={"min_p": 0.1, "keep": 1}))
+    assert d["model"] == H.RESEARCH_MODEL == "frontier/gpt-6.3-astra"
+    assert "chat_template_kwargs" not in d and "top_k" not in d and d["extra_body"] == {"keep": 1}
+    assert "max_tokens" not in d                                   # no local output cap on a provider's model
+    assert d["metadata"][H.RESEARCH_TAG] == model
+    assert H.research_fallback_headers(d) == {"x-spark-research-fallback": "frontier/gpt-6.3-astra"}
+
+
+@pytest.mark.parametrize("key", [None, RKey(None), RKey({}), RKey({"kind": "harness"}),
+                                 RKey({"frontier_budget_usd": 50.0}), RKey({"research": True})])
+def test_a_key_that_is_not_opted_in_never_leaves(research, key):
+    d = hook(key, chat())
+    assert d["model"] == "coder" and H.research_fallback_headers(d) is None
+
+
+@pytest.mark.parametrize("model", ["local/muse-glimmer-1.5-30b", "local/coder", "claude-sonnet-5-6", "host/qwen4",
+                                   "openai/coder", " coder-fast-x", "coderx"])
+def test_only_the_exact_local_aliases_are_rerouted(research, model):
+    assert hook(RKey(OPTED), chat(model))["model"] == model
+
+
+def test_a_lab_request_is_refused_before_the_fallback_is_asked(research):
+    with pytest.raises(Exception) as e:
+        hook(RKey(OPTED), chat("local/lab-x"))
+    assert e.value.status_code == 403
+
+
+@pytest.mark.parametrize("flag", [None, "", "short", "ffffffff-0000-0000-0000-000000000000\n"])
+def test_without_this_boots_flag_nothing_is_rerouted(research, flag):
+    # no file, an empty one, and a flag written before the VM's last restart
+    if flag is None:
+        research.unlink()
+    else:
+        research.write_text(flag)
+    assert not H.research_mode_on()
+    assert hook(RKey(OPTED), chat())["model"] == "coder"
+
+
+def test_an_unreadable_boot_id_is_research_mode_off(research, monkeypatch):
+    monkeypatch.setattr(H, "BOOT_ID", str(research) + ".missing")
+    assert not H.research_mode_on()
+    assert hook(RKey(OPTED), chat())["model"] == "coder"
+
+
+@pytest.mark.parametrize("meta,spend,why", [
+    (OPTED, 10.0, "used up"), (OPTED, 12.5, "used up"),
+    (OPTED, None, "unreadable"), (OPTED, float("nan"), "unreadable"), (OPTED, -1.0, "unreadable"),
+    ({"research_budget_usd": "10"}, 0.0, "unreadable"), ({"research_budget_usd": True}, 0.0, "unreadable"),
+    ({"research_budget_usd": None}, 0.0, "unreadable"),
+])
+def test_an_opted_in_key_that_may_not_spend_is_refused_not_rerouted(research, meta, spend, why):
+    data = chat()
+    with pytest.raises(Exception) as e:
+        hook(RKey(meta, spend), data)
+    assert e.value.status_code == 503 and why in e.value.detail
+    assert data["model"] == "coder"                                # never changed to the paid route
+
+
+def test_cost_blindness_refuses_every_research_request(research):
+    H.frontier_state.cost_blind = True
+    with pytest.raises(Exception) as e:
+        hook(RKey(OPTED), chat())
+    assert e.value.status_code == 503 and "blind" in e.value.detail
+
+
+def test_messages_and_responses_calls_are_rerouted_and_marked_by_call_id(research):
+    for call_type, body in (("anthropic_messages", chat()), ("aresponses", {"model": "coder", "input": "hi", "litellm_call_id": "c2"})):
+        d = hook(RKey(OPTED), body, call_type)
+        assert d["model"] == H.RESEARCH_MODEL and "metadata" not in d      # never invents a field the provider would get
+        assert H.research_fallback_headers(d) == {H.RESEARCH_HEADER: H.RESEARCH_MODEL}
+        assert H.research_fallback_headers(d) is None                       # the call id is remembered once
+
+
+def test_research_logging_never_contains_request_content(research, caplog):
+    secret = "the launch code is 0000"
+    with caplog.at_level("INFO"):
+        hook(RKey(OPTED), {"model": "coder", "messages": [{"role": "user", "content": secret}]})
+        with pytest.raises(Exception):
+            hook(RKey(OPTED, 99.0), {"model": "coder", "messages": [{"role": "user", "content": secret}]})
+    assert "research fallback" in caplog.text and secret not in caplog.text
+
+
+def test_the_orchestrators_frontier_requests_are_untouched_by_research_mode(research):
+    d = hook(RKey({"frontier_budget_usd": 50.0}, 1.0, "orchestrator"), chat("frontier/claude-opus-5-6"))
+    assert d["model"] == "frontier/claude-opus-5-6"

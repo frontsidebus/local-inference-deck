@@ -586,6 +586,10 @@ def test_research_mode_steps_and_phases(lab):
     assert st["judge"] == []
     # no local model is asked for: Walter has no card to load one on
     assert not [c for c in lab.calls("ssh") if "ask coder" in c]
+    # the gateway is told, with Walter's boot id, after he is up without a GPU
+    flag = [c for c in lab.calls("ssh") if "/srv/gateway/research/on" in c]
+    assert len(flag) == 1 and "/proc/sys/kernel/random/boot_id" in flag[0]
+    assert "keys in RESEARCH_FALLBACK_KEYS get their external stand-in" in r.stdout
 
 
 @pytest.mark.parametrize("phase", ["judge-paused", "walter-shutdown", "walter-reconfig", "walter-start", "research-start", "done"])

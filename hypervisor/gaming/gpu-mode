@@ -426,6 +426,13 @@ walter_split() {
     if [[ ${MODE:-} == research ]]; then
         [[ -z $(have_live) ]] || die "Walter is running with a GPU: $(have_live | tr '\n' ' '). Run ai-mode."
         ok "Walter is up without a GPU (every local model is off until ai-mode)"
+        # Tell Walter's gateway: it sends the opted-in keys' requests to their external stand-in (walter/README.md,
+        # "Research fallback"). The flag is Walter's boot id, so it stops counting at his next restart.
+        if walter 'sudo -n install -d -m 755 /srv/gateway/research && sudo -n install -m 644 /proc/sys/kernel/random/boot_id /srv/gateway/research/on'; then
+            ok "the gateway knows: keys in RESEARCH_FALLBACK_KEYS get their external stand-in"
+        else
+            say "warning: could not set the gateway's research flag; no key gets an external stand-in (local requests fail)"
+        fi
         return 0
     fi
     [[ $(walter nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader) == "0, ${BUS[0]}" ]] \

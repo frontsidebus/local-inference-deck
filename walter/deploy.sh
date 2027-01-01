@@ -227,6 +227,11 @@ if [[ -n ${HOST_INFERENCE:-} && $HOST_INFERENCE != CHANGEME ]]; then
   fi
 fi
 
+# Research fallback sends requests to a paid provider: it needs the frontier routes.
+if [[ -n ${RESEARCH_FALLBACK_KEYS:-} && ${FRONTIER_GATEWAY:-} != 1 ]]; then
+  die 'RESEARCH_FALLBACK_KEYS is set but FRONTIER_GATEWAY is not "1": the stand-in for the local models in research mode is a frontier route (site.env)'
+fi
+
 # Optional PAID frontier routes (walter/README.md, "Frontier routes"): on when FRONTIER_GATEWAY is "1". LiteLLM
 # then reads the provider keys from /srv/gateway/frontier.env, a root 0600 file only the operator can make.
 # deploy.sh never creates, changes, prints or removes it: it checks that the three variables are there (grep -q,
@@ -238,6 +243,14 @@ if [[ -n ${FRONTIER_GATEWAY:-} && $FRONTIER_GATEWAY != CHANGEME ]]; then
     || die 'FRONTIER_GATEWAY must be "1" (on) or empty (off) in site.env: any other non-empty value, "0" included, would turn the paid frontier routes on'
   [[ ${FRONTIER_MONTHLY_USD:-} =~ ^[0-9]+(\.[0-9]+)?$ && ! ${FRONTIER_MONTHLY_USD} =~ ^[0.]+$ ]] \
     || die "FRONTIER_GATEWAY is on: FRONTIER_MONTHLY_USD must be a positive number of USD in site.env (the orchestrator key's monthly budget)"
+  if [[ -n ${RESEARCH_FALLBACK_KEYS:-} ]]; then
+    [[ ${RESEARCH_FALLBACK_USD:-} =~ ^[0-9]+(\.[0-9]+)?$ && ! ${RESEARCH_FALLBACK_USD} =~ ^[0.]+$ ]] \
+      || die "RESEARCH_FALLBACK_KEYS is set: RESEARCH_FALLBACK_USD must be a positive number of USD in site.env (each named key's budget for the paid stand-in in research mode)"
+    for n in $RESEARCH_FALLBACK_KEYS; do
+      [[ " ${HARNESS_KEYS:-} ${SPARK_USERS:-} " == *" $n "* ]] \
+        || die "RESEARCH_FALLBACK_KEYS names '$n', which is in neither HARNESS_KEYS nor SPARK_USERS (site.env)"
+    done
+  fi
   fr_env=${DESTDIR:-}/srv/gateway/frontier.env fr_missing=""
   if [[ -e $fr_env && ! -r $fr_env ]]; then :   # a dry run without root cannot tell
   elif [[ ! -f $fr_env ]]; then fr_missing="the file does not exist"

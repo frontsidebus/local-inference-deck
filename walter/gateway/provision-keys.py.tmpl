@@ -66,6 +66,15 @@ Its secret is written to keys/orchestrator.key like every other key. Turning FRO
 takes the frontier/ names and metadata.frontier_budget_usd off the key on the next run (the
 routes are gone from litellm.yaml too); the key and its LiteLLM budget stay.
 
+Research fallback (RESEARCH_FALLBACK_KEYS in site.env, names from HARNESS_KEYS or SPARK_USERS; needs
+FRONTIER_GATEWAY): in research mode Walter has no GPU and every local model is off. A key named there
+gets metadata.research_budget_usd = RESEARCH_FALLBACK_USD (USD per 30 days). spark_hooks.py reads it:
+while research mode is on, that key's requests for coder, coder-fast or vision go to one paid stand-in
+model, until the key's spend reaches the value; then they are refused. The key's allow-list does NOT
+get the stand-in's name: only the hook can send it there. The hard backstop is LiteLLM's key budget at
+2 x the value, as for the orchestrator. A key that is not named sends nothing outside, whatever the
+mode. Taking a name off the list removes the metadata field on the next run.
+
 Never prints a key. The master key is read from /srv/gateway/.env.
 
 Usage: provision-keys.py [--dry-run] [--sync-only] [--root DESTDIR]
@@ -112,6 +121,13 @@ FRONTIER_MONTHLY_USD = "${FRONTIER_MONTHLY_USD}"
 FRONTIER_GATEWAY = False
 FRONTIER_MONTHLY_USD = ""
 # @@endif@@
+# @@if RESEARCH_FALLBACK_KEYS@@
+RESEARCH_FALLBACK_KEYS = "${RESEARCH_FALLBACK_KEYS}".split()
+RESEARCH_FALLBACK_USD = "${RESEARCH_FALLBACK_USD}"
+# @@else@@
+RESEARCH_FALLBACK_KEYS = []
+RESEARCH_FALLBACK_USD = ""
+# @@endif@@
 LIMITS = {"rpm_limit": 60, "max_parallel_requests": 4}
 
 # --- model allow-lists per key class ---------------------------------------------------------
@@ -151,6 +167,10 @@ FRONTIER_BUDGET_META = "frontier_budget_usd"
 # grows through frontier calls, and those stop at the soft budget, so the hard limit is reached only if the hook
 # fails; then LiteLLM blocks the key (every request, local ones too), which is the intended last resort.
 HARD_BUDGET_FACTOR = 2
+# Research fallback: a key with this metadata field (USD per BUDGET_DURATION) has its local-alias requests sent
+# to the hook's stand-in model while research mode is on (spark_hooks.py RESEARCH_BUDGET_META: the tests check
+# the two agree). The orchestrator is never one: it has the frontier routes and its own budget.
+RESEARCH_BUDGET_META = "research_budget_usd"
 KEY_CLASSES = {
     # coding harnesses: claude-code, codex, opencode, hermes (also the judge's and the evals' key)
     "agent": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
@@ -158,6 +178,8 @@ KEY_CLASSES = {
     "open-webui": SERVED + [LOCAL_WILDCARD],
     # the digest app calls DIGEST_MODEL (an alias, default coder) only
     "digest": list(SERVED),
+    # deckhead's console analyst (a separate repo) calls ANALYST_MODEL, an alias, only
+    "deckhead": list(SERVED),
     # people: they run the same harnesses on their own machines
     "user": SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
     # Open WebUI's lab connection (LAB_WEBUI): lab models only, nothing else
@@ -167,7 +189,7 @@ KEY_CLASSES = {
     # the orchestrator (FRONTIER_GATEWAY): the frontier routes and what an agent has; the only class with them
     "orchestrator": FRONTIER_ROUTES + SERVED + [LOCAL_WILDCARD, CLAUDE_WILDCARD] + HOST_ROUTES,
 }
-HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest",
+HARNESS_CLASS = {"open-webui": "open-webui", "digest": "digest", "deckhead": "deckhead",
                  "open-webui-lab": "open-webui-lab",
                  "lab-sandbox": "lab-sandbox",
                  "orchestrator": "orchestrator"}       # every other harness: agent
@@ -330,21 +352,52 @@ def desired_soft_budget(name, kind):
     return None
 
 
+def check_research_keys():
+    """Exit when RESEARCH_FALLBACK_KEYS cannot be honoured: a paid route is involved, so nothing is guessed."""
+    if not RESEARCH_FALLBACK_KEYS:
+        return
+    if not FRONTIER_GATEWAY:
+        sys.exit("provision-keys: RESEARCH_FALLBACK_KEYS is set but FRONTIER_GATEWAY is off: the stand-in is a "
+                 "frontier route (site.env)")
+    bad = [n for n in RESEARCH_FALLBACK_KEYS if n not in HARNESS_KEYS + SPARK_USERS or n in OPTIONAL_KEYS]
+    if bad:
+        sys.exit("provision-keys: RESEARCH_FALLBACK_KEYS names %s: each must be a name in HARNESS_KEYS or "
+                 "SPARK_USERS, and not a reserved key (site.env)" % ", ".join(bad))
+    desired_research_budget(RESEARCH_FALLBACK_KEYS[0], "harness")     # exits on a bad RESEARCH_FALLBACK_USD
+
+
+def desired_research_budget(name, kind):
+    """metadata.research_budget_usd a managed key should have (USD), or None for "the field is absent"."""
+    if not (FRONTIER_GATEWAY and name in RESEARCH_FALLBACK_KEYS and name not in OPTIONAL_KEYS):
+        return None
+    try:
+        usd = float(RESEARCH_FALLBACK_USD)
+    except ValueError:
+        usd = 0.0
+    if not 0 < usd < float("inf"):
+        sys.exit("provision-keys: RESEARCH_FALLBACK_USD must be a positive number of USD (site.env); got %r"
+                 % RESEARCH_FALLBACK_USD)
+    return usd
+
+
 def desired_budget(name, kind):
     """{max_budget, budget_duration} a managed key should have, or None when this script does not manage its
-    budget: only the orchestrator key has one, while FRONTIER_GATEWAY is on. max_budget is the hard backstop
-    (HARD_BUDGET_FACTOR x the soft budget), not the monthly budget itself."""
+    budget: the orchestrator key has one while FRONTIER_GATEWAY is on, and so has a research-fallback key.
+    max_budget is the hard backstop (HARD_BUDGET_FACTOR x the soft budget), not the monthly budget itself."""
     soft = desired_soft_budget(name, kind)
+    if soft is None:
+        soft = desired_research_budget(name, kind)
     if soft is not None:
         return {"max_budget": HARD_BUDGET_FACTOR * soft, "budget_duration": BUDGET_DURATION}
     return None
 
 
-def soft_budget_differs(meta, want):
-    """True when the key's metadata.frontier_budget_usd is not `want` (None: the field must be absent)."""
+def soft_budget_differs(meta, want, field=None):
+    """True when the key's metadata.frontier_budget_usd (or `field`) is not `want` (None: the field must be absent)."""
+    field = field or FRONTIER_BUDGET_META
     if want is None:
-        return FRONTIER_BUDGET_META in meta
-    cur = meta.get(FRONTIER_BUDGET_META)
+        return field in meta
+    cur = meta.get(field)
     if isinstance(cur, bool) or not isinstance(cur, (int, float)):
         return True
     return float(cur) != want
@@ -372,10 +425,13 @@ def fmt_budget(b):
 
 
 def fmt_budgets(name, kind):
-    """The orchestrator key's two budgets for the log, or "" for every other key."""
+    """The orchestrator key's two budgets for the log, a research-fallback key's, or "" for every other key."""
     budget = desired_budget(name, kind)
     if not budget:
         return ""
+    if desired_soft_budget(name, kind) is None:
+        return "research fallback: %s of paid stand-in per %s, then refused; hard limit %s" % (
+            fmt_usd(desired_research_budget(name, kind)), BUDGET_DURATION, fmt_budget(budget))
     return "soft budget %s, then local coder; hard limit %s" % (fmt_usd(desired_soft_budget(name, kind)),
                                                                 fmt_budget(budget))
 
@@ -446,7 +502,9 @@ def plan_update(name, kind, cur):
     # the soft budget: only ever on (or taken off) a key under the orchestrator alias
     soft = desired_soft_budget(name, kind)
     soft_changes = kind == "harness" and name == ORCHESTRATOR_ALIAS and soft_budget_differs(meta, soft)
-    if is_lab(meta) != lab or has_tools(meta) != tools or soft_changes:
+    research = desired_research_budget(name, kind)
+    research_changes = soft_budget_differs(meta, research, RESEARCH_BUDGET_META)
+    if is_lab(meta) != lab or has_tools(meta) != tools or soft_changes or research_changes:
         new_meta = dict(meta)
         new_meta["lab"] = lab
         if tools or "lab_tools" in meta:      # only the sandbox key ever carries the field
@@ -455,6 +513,10 @@ def plan_update(name, kind, cur):
             new_meta.pop(FRONTIER_BUDGET_META, None)
             if soft is not None:
                 new_meta[FRONTIER_BUDGET_META] = soft
+        if research_changes:
+            new_meta.pop(RESEARCH_BUDGET_META, None)
+            if research is not None:
+                new_meta[RESEARCH_BUDGET_META] = research
         body["metadata"] = new_meta
     budget = desired_budget(name, kind)
     if budget and budget_differs(cur, budget):
@@ -477,6 +539,9 @@ def describe(name, cur, body):
         soft_old, soft_new = meta.get(FRONTIER_BUDGET_META), body["metadata"].get(FRONTIER_BUDGET_META)
         if soft_old != soft_new:
             lab += "; soft budget %s -> %s" % (fmt_usd(soft_old), fmt_usd(soft_new))
+        res_old, res_new = meta.get(RESEARCH_BUDGET_META), body["metadata"].get(RESEARCH_BUDGET_META)
+        if res_old != res_new:
+            lab += "; research fallback %s -> %s" % (fmt_usd(res_old), fmt_usd(res_new))
     if body and "max_budget" in body:
         lab += "; hard limit %s -> %s" % (fmt_budget(cur), fmt_budget(body))
     return "%s: %s -> %s%s" % (name, fmt_models(old), fmt_models(new), lab)
@@ -614,6 +679,11 @@ def main():
     log("orchestrator key: FRONTIER_GATEWAY is %s" % (
         "off" if not FRONTIER_GATEWAY else
         "ON (paid frontier/ routes; %s)" % fmt_budgets(ORCHESTRATOR_ALIAS, "harness")))
+    check_research_keys()
+    log("research fallback: %s" % (
+        "off (no key sends anything outside in research mode)" if not RESEARCH_FALLBACK_KEYS else
+        "ON for %s (%s of paid stand-in per key per %s)" % (", ".join(RESEARCH_FALLBACK_KEYS),
+                                                           fmt_usd(RESEARCH_FALLBACK_USD), BUDGET_DURATION)))
     if SYNC_ONLY:
         if DRY:
             master = dry_master()
@@ -661,6 +731,8 @@ def main():
                 meta["lab_tools"] = True
             if desired_soft_budget(n, kind) is not None:     # the orchestrator key: its soft budget, for the hook
                 meta[FRONTIER_BUDGET_META] = desired_soft_budget(n, kind)
+            if desired_research_budget(n, kind) is not None:  # a research-fallback key: its budget, for the hook
+                meta[RESEARCH_BUDGET_META] = desired_research_budget(n, kind)
             body = dict(LIMITS, key_alias=n, models=models, metadata=meta)
             body.update(desired_budget(n, kind) or {})       # and its hard backstop: max_budget, budget_duration
             res = api("POST", "/key/generate", master, body)

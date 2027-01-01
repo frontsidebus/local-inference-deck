@@ -549,6 +549,26 @@ default: with `FRONTIER_GATEWAY` empty, `litellm.yaml` and `compose.yaml` render
    budget (`frontier_budget_usd`) off the `orchestrator` key (the key stays, as an agent key with its LiteLLM budget; delete it in LiteLLM and remove `keys/orchestrator.key`
    if you no longer want it). `frontier.env` stays where it is; remove it yourself.
 
+
+### Research fallback
+
+In research mode (`research-mode` on the hypervisor, [../hypervisor/inference/](../hypervisor/inference/README.md)) Walter has no GPU and every local model is off. By default every request for a local model then fails, and nothing leaves the machine. `RESEARCH_FALLBACK_KEYS` names the keys for which that is not good enough:
+
+```
+RESEARCH_FALLBACK_KEYS="digest deckhead"   # names from HARNESS_KEYS or SPARK_USERS
+RESEARCH_FALLBACK_USD=10                   # per key, per 30 days
+```
+
+While research mode is on, a named key's requests for `coder`, `coder-fast` or `vision` are answered by `frontier/gpt-6.3-astra`. **Everything such a key sends then goes to the provider**: name only keys whose content may. It needs `FRONTIER_GATEWAY="1"`; deploy and `provision-keys.py` refuse the list otherwise.
+
+- **The key never holds the paid route.** Its allow-list stays the local aliases. `spark_hooks.py` rewrites the model after LiteLLM has checked the key, and only while the flag below is valid, so the key cannot ask for the stand-in itself.
+- **The flag.** `research-mode` writes Walter's boot id to `/srv/gateway/research/on`, mounted read-only into the gateway. The hook compares it with the running boot id. Leaving research mode restarts Walter, so a flag can never outlive the mode. No file, an unreadable file, or another boot's id all mean "off".
+- **The budget.** `provision-keys.py` puts `research_budget_usd` in the key's metadata, and LiteLLM's own key budget at twice that as the backstop. At the budget, or when the budget or spend is unreadable, or when cost tracking is blind, the request is refused with 503. It is never sent to the provider, and the local model is off.
+- **What is rerouted.** Only the three aliases by exact name. `local/<id>`, lab models, `claude-*` and `host/qwen4` are untouched. Fields only llama-server understands (`chat_template_kwargs`, `top_k` and the like) are removed from a rerouted request.
+- **How to see it.** The response carries `x-spark-research-fallback: frontier/gpt-6.3-astra`, and the gateway logs one line per rerouted or refused request with the key alias and model names, never content.
+
+The harness is not on the list: it holds work while `coder` is away. Tested with the unit tests only (`walter/gateway/tests`); **not yet run against the provider**. The first live check: in research mode, one request with the digest key comes back with the header above, and the key's spend in LiteLLM is above zero afterwards.
+
 ## Secrets
 
 Generated on the host by `scripts/gen-secrets.sh walter` (spec: `scripts/secrets.d/walter.sh`).

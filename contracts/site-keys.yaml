@@ -67,6 +67,8 @@ keys:
   - {"name": "HOST_INFERENCE", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "FRONTIER_GATEWAY", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check", "note": "only \"1\" turns it on: walter/deploy.sh refuses any other non-empty value"}
   - {"name": "FRONTIER_MONTHLY_USD", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "50", "sanitize": "check", "note": "USD; required only while FRONTIER_GATEWAY is on"}
+  - {"name": "RESEARCH_FALLBACK_KEYS", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check", "note": "key names from HARNESS_KEYS or SPARK_USERS; needs FRONTIER_GATEWAY"}
+  - {"name": "RESEARCH_FALLBACK_USD", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "10", "sanitize": "check", "note": "USD per key per 30 days; required only while RESEARCH_FALLBACK_KEYS is set"}
   - {"name": "LAB_WEBUI", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "LAB_SANDBOX", "active": true, "owner": "walter", "consumers": ["walter"], "required": false, "default": "\"\"", "sanitize": "check"}
   - {"name": "TELEMETRY_GROUP", "active": true, "owner": "walter", "consumers": ["walter", "covenant"], "required": true, "default": "telemetry-viewers", "sanitize": "generic"}

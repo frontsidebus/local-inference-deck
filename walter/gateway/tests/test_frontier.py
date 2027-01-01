@@ -168,8 +168,8 @@ def test_only_the_orchestrator_class_holds_a_frontier_route(tmp_path, on, off):
                         LAB_KEY_ALIASES="alice", HARNESS_KEYS="claude-code codex hermes opencode open-webui digest"),
                  tmp_path)
     for mod in (on, every):
-        assert set(mod.KEY_CLASSES) == {"agent", "open-webui", "digest", "user", "open-webui-lab", "lab-sandbox",
-                                        "orchestrator"}
+        assert set(mod.KEY_CLASSES) == {"agent", "open-webui", "digest", "deckhead", "user", "open-webui-lab",
+                                        "lab-sandbox", "orchestrator"}
         for cls, models in mod.KEY_CLASSES.items():
             reach = [r for r in ROUTES if litellm_key_allows(r, models)]
             assert reach == (ROUTES if cls == "orchestrator" else []), cls
@@ -353,3 +353,75 @@ def test_dry_run_announces_the_key_and_its_budget(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "orchestrator key: FRONTIER_GATEWAY is off" in err
     assert "would create harness key orchestrator" not in err and "frontier/" not in err
+
+
+# --- research fallback: opted-in keys get a budget for the hook's stand-in, and never the route -----------------
+
+def research_pk(tmp_path, keys="digest deckhead", usd="10", **more):
+    over = dict(FRONTIER_GATEWAY="1", HARNESS_KEYS="claude-code open-webui digest deckhead",
+                RESEARCH_FALLBACK_KEYS=keys, RESEARCH_FALLBACK_USD=usd)
+    over.update(more)
+    return load(render(tmp_path, **over), tmp_path)
+
+
+def test_research_keys_get_the_budget_in_metadata_and_no_frontier_route(tmp_path):
+    pk = research_pk(tmp_path)
+    assert f'RESEARCH_BUDGET_META = "{pk.RESEARCH_BUDGET_META}"' in (GATEWAY / "hooks" / "spark_hooks.py").read_text()
+    for name in ("digest", "deckhead"):
+        models, _ = pk.desired(name, "harness")
+        assert sorted(models) == ["coder", "coder-fast", "vision"]           # the stand-in's name is not on the key
+        assert pk.desired_research_budget(name, "harness") == 10.0
+        assert pk.desired_budget(name, "harness") == {"max_budget": 20.0, "budget_duration": "30d"}
+        body = pk.plan_update(name, "harness", key_obj(name, models, metadata={"kind": "harness"}))
+        assert body["metadata"]["research_budget_usd"] == 10.0 and body["max_budget"] == 20.0
+        again = key_obj(name, models, metadata=body["metadata"])
+        again.update(max_budget=20.0, budget_duration="30d")
+        assert pk.plan_update(name, "harness", again) is None                # idempotent
+    # every other key: no field, and the orchestrator keeps its own budget only
+    for name, kind in (("claude-code", "harness"), ("open-webui", "harness"), ("alice", "user")):
+        assert pk.desired_research_budget(name, kind) is None
+    assert pk.desired_research_budget("orchestrator", "harness") is None
+    assert pk.desired_soft_budget("orchestrator", "harness") == 50.0
+
+
+def test_taking_a_key_off_the_list_removes_the_field(tmp_path):
+    pk = research_pk(tmp_path, keys="digest")
+    models, _ = pk.desired("deckhead", "harness")
+    cur = key_obj("deckhead", models, metadata={"kind": "harness", "lab": False, "research_budget_usd": 10.0})
+    body = pk.plan_update("deckhead", "harness", cur)
+    assert body == {"metadata": {"kind": "harness", "lab": False}}
+
+
+def test_the_example_site_has_no_research_keys(tmp_path):
+    pk = load(render(tmp_path), tmp_path)
+    assert pk.RESEARCH_FALLBACK_KEYS == []
+    assert pk.desired_research_budget("digest", "harness") is None
+    pk.check_research_keys()                                                 # nothing to refuse
+
+
+@pytest.mark.parametrize("over,msg", [
+    (dict(FRONTIER_GATEWAY=""), "FRONTIER_GATEWAY is off"),
+    (dict(keys="digest nobody"), "nobody"),
+    (dict(keys="orchestrator"), "orchestrator"),
+    (dict(usd="0"), "RESEARCH_FALLBACK_USD"),
+    (dict(usd="lots"), "RESEARCH_FALLBACK_USD"),
+])
+def test_a_research_list_that_cannot_be_honoured_stops_the_run(tmp_path, over, msg):
+    pk = research_pk(tmp_path, **over)
+    with pytest.raises(SystemExit) as e:
+        pk.check_research_keys()
+    assert msg in str(e.value)
+
+
+def test_the_stand_in_is_a_frontier_route_with_prices(tmp_path):
+    hook = (GATEWAY / "hooks" / "spark_hooks.py").read_text()
+    model = re.search(r'^RESEARCH_MODEL = "([^"]+)"$', hook, re.M).group(1)
+    assert model in ROUTES
+    cfg = yaml.safe_load(render_text(tmp_path, GATEWAY / "litellm.yaml.tmpl", FRONTIER_GATEWAY="1"))
+    entry = next(m for m in cfg["model_list"] if m["model_name"] == model)
+    assert entry["model_info"]["input_cost_per_token"] > 0 and entry["model_info"]["output_cost_per_token"] > 0
+
+
+def test_the_flag_directory_is_mounted_read_only(tmp_path):
+    compose = yaml.safe_load(render_text(tmp_path, GATEWAY / "compose.yaml.tmpl"))
+    assert "./research:/app/research:ro" in compose["services"]["litellm"]["volumes"]
