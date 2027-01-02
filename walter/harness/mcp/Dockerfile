@@ -2,7 +2,7 @@
 # Build context is this directory:  docker build -t walter-harness-mcp:local .
 # Same base digest and the same hash-pinned requirements as ../web (the traces console's file, unchanged).
 # The compose file chooses the server:  python -m spark_mcp.traces  |  python -m spark_mcp.telemetry
-ARG BASE=python:3.13-alpine@sha256:79e7a9b9ff1cbceff819f856fb374477792a5967759d94df266de7b7b4120e6f
+ARG BASE=python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
 
 FROM ${BASE} AS build
 COPY requirements.txt /tmp/requirements.txt

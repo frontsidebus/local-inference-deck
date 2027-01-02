@@ -1,5 +1,5 @@
 # Walter telemetry - small Starlette/uvicorn/httpx app. Base pinned by digest (python:3.13-alpine).
-ARG BASE=python:3.13-alpine@sha256:79e7a9b9ff1cbceff819f856fb374477792a5967759d94df266de7b7b4120e6f
+ARG BASE=python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
 
 FROM ${BASE} AS build
 COPY requirements.txt /tmp/requirements.txt
