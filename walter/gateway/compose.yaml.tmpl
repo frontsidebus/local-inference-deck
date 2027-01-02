@@ -2,8 +2,8 @@ name: gateway
 
 services:
   db:
-    # postgres:17 (pinned 2026-09-30)
-    image: postgres@sha256:d74eeac9a635390a49bc21bd49fccd973de707e2a53a76ac49b552b8712ec46f
+    # postgres:17
+    image: postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
@@ -21,8 +21,8 @@ services:
       start_period: 10s
 
   litellm:
-    # ghcr.io/berriai/litellm:v1.108.35 (LTS line, pinned 2026-12-30, cosign-verified)
-    image: ghcr.io/berriai/litellm@sha256:131a01b2ca3ae85d279c5d99b5e97de4aceaee3167d15de8fd344baef80d3556
+    # ghcr.io/berriai/litellm:v1.112.9
+    image: ghcr.io/berriai/litellm@sha256:ce8b88299038cd2edeead957e7dd93612b3598e6b33b41be98d85f91998f0ff9
     restart: unless-stopped
     depends_on:
       db:
